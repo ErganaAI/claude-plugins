@@ -15,7 +15,7 @@ expected = {
     ("PreToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
     ("Stop", None): ("check_done", 30, {"background_tasks": ".background_tasks"}),
     ("PostToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "working"}),
-    ("Notification", "permission_prompt"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id"}),
+    ("Notification", "permission_prompt"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
     ("UserPromptSubmit", None): ("session_state", 10, {"state": "working", "name": ".session_title"}),
     ("SessionEnd", "clear"): ("session_state", 10, {"state": "stopped"}),
     # A session's subagents (0.19.17): never a prompt or a subagent's message, only its id, type and description.
