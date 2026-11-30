@@ -24,7 +24,8 @@ ERGANA_ORIGIN (none, invalid, or on app.ergana.ai) the hook fails before anythin
 
 Exit 0 with the text on stdout, or exit 1 with one line on stderr (at most 300 characters): the tool's own
 error text, the error_description of a JSON error body, or a fixed line saying the cause (English, or French
-when LANG starts with fr). No response content other than those is ever echoed.
+when LANG starts with fr). No response content other than those is ever echoed. session_agent (a subagent's
+news, from 0.19.17) never fails: it exits 0 with nothing on stderr, whatever happened.
 """
 import http.client
 import json
@@ -65,7 +66,14 @@ def load_texts():
 say = load_texts()
 
 
+#: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
+#: the tool yet (an older Ergana) must not show an error on every subagent.
+QUIET = {"session_agent"}
+
+
 def fail(line):
+    if sys.argv[1:2] and sys.argv[1] in QUIET:
+        sys.exit(0)
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
     sys.stderr.write(line[:300] + "\n")

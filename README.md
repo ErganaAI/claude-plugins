@@ -78,6 +78,12 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   (VS Code, Cursor, JetBrains, iTerm, Terminal…) and the kind of machine (your own, a dev container, a codespace, SSH,
   WSL), as fixed words, never an environment value; on your own machine or over SSH, also the machine's name (its first
   label, `studio-mac` of `studio-mac.local`).
+- From 0.19.17, Ergana's Sessions page shows each session's subagents: when one starts and ends (`SubagentStart`,
+  `SubagentStop`), the `Agent` tool's description, type and whether it runs in the background (after the tool call),
+  and that it still works, at most once a minute per subagent (`scripts/agent-seen.sh`, a stamp per subagent in the
+  plugin's data folder, `agents/`). A permission prompt also names the subagent that asks, and a step a subagent
+  reports names it. Never a prompt, a subagent's messages or its transcript. These hooks run in the background and
+  never say a word, even before Ergana serves them.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

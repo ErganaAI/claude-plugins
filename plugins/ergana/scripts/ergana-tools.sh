@@ -1,7 +1,9 @@
 #!/bin/sh
 # Ergana's own tools, called by an agent, carry what code knows rather than what the agent typed:
-# - before_edit and session_state are for the plugin's hooks only (a hook's own call does not pass
-#   through PreToolUse), so an agent's direct call is denied;
+# - before_edit, session_state and session_agent are for the plugin's hooks only (a hook's own call
+#   does not pass through PreToolUse), so an agent's direct call is denied;
+# - report_step called inside a subagent carries that subagent's agent_id (the hook's own field),
+#   whatever the agent typed, so the step is the subagent's; the main conversation's carries none;
 # - check_done is the Stop hook's, and the main agent's after a refused stop: the agent's call
 #   carries the repository's fingerprint (fingerprint.sh) and the one the session started with
 #   (session-context.sh), computed here; the server lets the next stop through when the
@@ -53,7 +55,7 @@ outer=$(printf '%s\n' "$split" | sed -n 2p)
 [ -n "$outer" ] || outer=$input
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
-  before_edit | session_state)
+  before_edit | session_state | session_agent)
     deny "Ergana's $tool is called by Ergana's hooks only, never directly." ;;
   check_done)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"[^"]' &&
@@ -140,6 +142,11 @@ if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
   if printf '%s' "$key" | LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$'; then
     new=$(printf '%s' "$new" | sed 's/^{/{"relay_key":"'"$key"'",/')
   fi
+fi
+if [ "$tool" = report_step ]; then
+  new=$(printf '%s' "$new" | strip agent_id)
+  agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+  [ -z "$agent" ] || new=$(printf '%s' "$new" | sed 's/^{/{"agent_id":"'"$agent"'",/')
 fi
 new=$(printf '%s' "$new" | sed 's/^{/{"session_id":"'"$session"'",/; s/,}$/}/')
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"
