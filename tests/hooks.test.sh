@@ -6,17 +6,24 @@
 here=$(cd "$(dirname "$0")/.." && pwd)
 python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
 import json, shlex, sys
-allowed = {"agent_type", "file_path", "state", "name", "background_tasks", "questions"}
-tools = {"before_edit", "session_state", "check_done"}
+allowed = {"agent_type", "file_path", "state", "name", "background_tasks", "questions", "event", "agent_id",
+           "description", "background"}
+tools = {"before_edit", "session_state", "check_done", "session_agent"}
 # today's calls: (event, matcher) -> (tool, timeout, {field: literal, or a dotted path into the hook input})
 expected = {
     ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): ("before_edit", 30, {"agent_type": ".agent_type", "file_path": ".tool_input.file_path"}),
     ("PreToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
     ("Stop", None): ("check_done", 30, {"background_tasks": ".background_tasks"}),
     ("PostToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "working"}),
-    ("Notification", "permission_prompt"): ("session_state", 10, {"state": "waiting"}),
+    ("Notification", "permission_prompt"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id"}),
     ("UserPromptSubmit", None): ("session_state", 10, {"state": "working", "name": ".session_title"}),
     ("SessionEnd", "clear"): ("session_state", 10, {"state": "stopped"}),
+    # A session's subagents (0.19.17): never a prompt or a subagent's message, only its id, type and description.
+    ("SubagentStart", None): ("session_agent", 10, {"event": "start", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("SubagentStop", None): ("session_agent", 10, {"event": "stop", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("PostToolUse", "Agent"): ("session_agent", 10, {
+        "event": "described", "agent_id": ".tool_response.agentId", "agent_type": ".tool_input.subagent_type",
+        "description": ".tool_input.description", "background": ".tool_input.run_in_background"}),
 }
 bad = []
 found = {}

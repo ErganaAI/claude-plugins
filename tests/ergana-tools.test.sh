@@ -120,4 +120,18 @@ expect cwd-stripped-with-session "$(CLAUDE_PLUGIN_DATA= raw report_step '{"sessi
 expect cwd-stripped-no-session "$(raw find_decisions '{"repository":"r","cwd":"/Users/a/r"}')" \
   '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"repository":"r"}}}'
 expect no-cwd-untouched "$(raw find_decisions '{"repository":"r"}')" ''
+# report_step in a subagent carries its agent_id, the hook's own field, whatever the agent typed; the main
+# conversation's carries none, and an agent_id the agent typed is dropped.
+sub() {
+  printf '{"session_id":"s1","cwd":"%s","agent_id":"%s","agent_type":"general-purpose","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":%s}' \
+    "$repo" "$1" "$2" "$3" | CLAUDE_PLUGIN_DATA= sh "$script"
+}
+expect agent-id-added "$(sub a6fef1ed3ba23feb1 report_step '{"session_id":"x","step":"Build","status":"running"}')" \
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","step":"Build","status":"running"}}}'
+expect agent-id-replaced "$(sub a6fef1ed3ba23feb1 report_step '{"agent_id":"evil","session_id":"x","task":"t"}')" \
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","task":"t"}}}'
+expect agent-id-main-none "$(CLAUDE_PLUGIN_DATA= raw report_step '{"session_id":"x","agent_id":"evil","task":"t"}')" \
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","task":"t"}}}'
+hasnt agent-id-other-tool "$(sub a6fef1ed3ba23feb1 list_sessions '{"session_id":"x"}')" agent_id
+has session-agent-denied "$(call session_agent "")" "Ergana's session_agent is called by Ergana's hooks only, never directly."
 exit $failed

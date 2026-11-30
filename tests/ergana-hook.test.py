@@ -354,5 +354,28 @@ for name, env, app, place in (
 run(srv.origin, r, EDIT, extra_env={"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"})
 check("where-before_edit-none", not {"app", "place", "host"} & set(last(srv)["body"]["params"]["arguments"]))
 
+# S: session_agent sends the subagent's id, type, description and background flag as the hook input gives them, and
+# never says a word, even when Ergana does not serve the tool yet (an older server) or cannot be reached
+AGENT = ["event=described", "agent_id=.tool_response.agentId", "agent_type=.tool_input.subagent_type",
+         "description=.tool_input.description", "background=.tool_input.run_in_background"]
+described = {"session_id": "s1", "tool_name": "Agent", "tool_input": {
+    "description": "Map Aha! fields", "prompt": "secret prompt", "subagent_type": "general-purpose",
+    "run_in_background": True}, "tool_response": {"status": "async_launched", "agentId": "ac25c675b76b584a3"}}
+srv.mcp = (200, ok_body("{}"), [("Content-Type", "application/json")])
+p, _ = run(srv.origin, r, AGENT, tool="session_agent", hook=described)
+a = last(srv)["body"]["params"]["arguments"]
+check("agent-arguments", a == {"session_id": "s1", "event": "described", "agent_id": "ac25c675b76b584a3",
+                               "agent_type": "general-purpose", "description": "Map Aha! fields",
+                               "background": True, "plugin_version": VERSION}, a)
+check("agent-no-prompt", "secret prompt" not in json.dumps(last(srv)["body"]))
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Unknown tool"}})
+p, _ = run(srv.origin, r, AGENT, tool="session_agent", hook=described)
+check("agent-quiet-unknown-tool", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
+p, _ = run("http://127.0.0.1:9", r, AGENT, tool="session_agent", hook=described)
+check("agent-quiet-unreachable", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
+p, _ = run(srv.origin, r, ["state=working"], tool="session_state")
+check("state-still-speaks", p.returncode == 1 and p.stderr != "", (p.returncode, p.stderr))
+srv.mcp = (200, ok_body("hello"), [("Content-Type", "application/json")])
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
