@@ -1,9 +1,11 @@
 #!/bin/sh
 # Ergana's own tools, called by an agent, carry what code knows rather than what the agent typed:
-# - before_edit, session_state and session_agent are for the plugin's hooks only (a hook's own call
-#   does not pass through PreToolUse), so an agent's direct call is denied;
-# - report_step called inside a subagent carries that subagent's agent_id (the hook's own field),
-#   whatever the agent typed, so the step is the subagent's; the main conversation's carries none;
+# - before_edit, session_state, session_agent and subagent_stop are for the plugin's hooks only (a
+#   hook's own call does not pass through PreToolUse), so an agent's direct call is denied;
+# - report_step, next_step and record_step called inside a subagent carry that subagent's agent_id
+#   (the hook's own field), whatever the agent typed, so the step is the subagent's, and a subagent
+#   driving a change is served the execute step it can run; the main conversation's carry none;
+# - check_done also carries its checkout's branch and origin (credentials dropped), plain values only;
 # - check_done is the Stop hook's, and the main agent's after a refused stop: the agent's call
 #   carries the repository's fingerprint (fingerprint.sh) and the one the session started with
 #   (session-context.sh), computed here; the server lets the next stop through when the
@@ -55,7 +57,7 @@ outer=$(printf '%s\n' "$split" | sed -n 2p)
 [ -n "$outer" ] || outer=$input
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
-  before_edit | session_state | session_agent)
+  before_edit | session_state | session_agent | subagent_stop)
     deny "Ergana's $tool is called by Ergana's hooks only, never directly." ;;
   check_done)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"[^"]' &&
@@ -136,6 +138,20 @@ if [ "$tool" = check_done ]; then
   new=$(printf '%s' "$new" | strip fingerprint | strip start_fingerprint | strip origin)
   new=$(printf '%s' "$new" | sed 's/^{/{"fingerprint":"'"$sum"'"'"$start"',"origin":'"$origin"',/')
 fi
+if [ "$tool" = check_done ] || [ "$tool" = record_check ]; then
+  # The checkout's branch and origin (credentials dropped): the main conversation's own branch
+  # decides whether it holds a change, at its stop and at a passing check (John, 1 Dec 2026).
+  # Only plain values are sent.
+  new=$(printf '%s' "$new" | strip branch | strip repo)
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+  if [ "$branch" != HEAD ] && printf '%s' "$branch" | LC_ALL=C grep -Eq '^[A-Za-z0-9._/+@-]{1,255}$'; then
+    new=$(printf '%s' "$new" | sed 's|^{|{"branch":"'"$branch"'",|')
+  fi
+  url=$(git remote get-url origin 2>/dev/null | sed -E 's#^([a-z+]+://)[^/@]*@#\1#')
+  if [ ${#url} -le 500 ] && printf '%s' "$url" | LC_ALL=C grep -Eq '^[A-Za-z0-9._/:@+~%-]+$'; then
+    new=$(printf '%s' "$new" | sed 's|^{|{"repo":"'"$url"'",|')
+  fi
+fi
 if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
   new=$(printf '%s' "$new" | strip relay_key)
   key=$(cat "${CLAUDE_PLUGIN_DATA:-/nonexistent}/inbox/$session.key" 2>/dev/null)
@@ -143,7 +159,9 @@ if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
     new=$(printf '%s' "$new" | sed 's/^{/{"relay_key":"'"$key"'",/')
   fi
 fi
-if [ "$tool" = report_step ]; then
+if [ "$tool" = report_step ] || [ "$tool" = next_step ] || [ "$tool" = record_step ]; then
+  # A subagent driving a change cannot start an agent per task: Ergana serves it the inline
+  # execute step and records its tasks as its own (John, 1 Dec 2026).
   new=$(printf '%s' "$new" | strip agent_id)
   agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
   [ -z "$agent" ] || new=$(printf '%s' "$new" | sed 's/^{/{"agent_id":"'"$agent"'",/')
