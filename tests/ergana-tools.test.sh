@@ -147,6 +147,8 @@ done_=$(call check_done "")
 has check-done-branch "$done_" '"branch":"feat/login"'
 has check-done-repo "$done_" '"repo":"https://github.com/acme/server.git"'
 hasnt check-done-no-credentials "$done_" ghp_secret
+call begin_check >/dev/null
+has record-check-branch "$(call record_check)" '"branch":"feat/login"'
 git -C "$repo" checkout -q --detach
 hasnt check-done-detached "$(call check_done "")" '"branch"'
 exit $failed

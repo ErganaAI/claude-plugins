@@ -137,8 +137,11 @@ if [ "$tool" = check_done ]; then
   if git remote get-url origin >/dev/null 2>&1; then origin=true; else origin=false; fi
   new=$(printf '%s' "$new" | strip fingerprint | strip start_fingerprint | strip origin)
   new=$(printf '%s' "$new" | sed 's/^{/{"fingerprint":"'"$sum"'"'"$start"',"origin":'"$origin"',/')
+fi
+if [ "$tool" = check_done ] || [ "$tool" = record_check ]; then
   # The checkout's branch and origin (credentials dropped): the main conversation's own branch
-  # decides whether it holds a change (John, 1 Dec 2026). Only plain values are sent.
+  # decides whether it holds a change, at its stop and at a passing check (John, 1 Dec 2026).
+  # Only plain values are sent.
   new=$(printf '%s' "$new" | strip branch | strip repo)
   branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
   if [ "$branch" != HEAD ] && printf '%s' "$branch" | LC_ALL=C grep -Eq '^[A-Za-z0-9._/+@-]{1,255}$'; then
