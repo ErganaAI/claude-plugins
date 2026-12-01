@@ -417,6 +417,14 @@ a = last(srv)["body"]["params"]["arguments"]
 check("stop-checkout", co.get("branch") == "fix/login" and co.get("repo") == "https://github.com/acme/server.git"
       and re.fullmatch(r"[0-9a-f]{64}", co.get("fingerprint", "")) is not None and co.get("empty") is False, a)
 check("stop-block-printed", p.returncode == 0 and p.stdout == block, (p.returncode, p.stdout, p.stderr))
+check("stop-no-claude-code-version-unknown", "claude_code" not in a, a)
+# Claude Code's version from AI_AGENT, so the server answers hook feedback only where Claude Code reads it.
+for agent, sent in (("claude-code_2-1-333_agent", "2.1.333"), ("claude-code_2-1-163", "2.1.163"),
+                    ("cursor_1-0-0", None), ("claude-code_2-1-x_agent", None)):
+    run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a1"},
+        extra_env={"CLAUDE_PLUGIN_DATA": data, "AI_AGENT": agent})
+    a = last(srv)["body"]["params"]["arguments"]
+    check("stop-claude-code-" + agent, a.get("claude_code") == sent, a)
 n = len(srv.calls)
 p, _ = run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a2"},
            extra_env={"CLAUDE_PLUGIN_DATA": data})

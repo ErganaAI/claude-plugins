@@ -290,6 +290,11 @@ def main():
         if checkouts is None:
             return 0  # it edited nothing of its own: nothing to gate
         arguments["checkouts"] = checkouts
+        # Claude Code's version (AI_AGENT, claude-code_2-1-333_agent), so Ergana refuses the finish as hook
+        # feedback where Claude Code reads it (2.1.163), and with a block elsewhere (0.21.0).
+        m = re.fullmatch(r"claude-code_(\d{1,4})-(\d{1,4})-(\d{1,6})(?:_.*)?", os.environ.get("AI_AGENT", ""))
+        if m:
+            arguments["claude_code"] = ".".join(m.groups())
     try:
         with open(os.path.join(here, "..", ".claude-plugin", "plugin.json")) as f:
             version = json.load(f)["version"]

@@ -21,9 +21,23 @@ run() {
 }
 # expect <name> <got> <want>
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; failed=1; fi; }
-en='{"decision":"block","reason":"Ergana › Checking the change before finishing."}'
-fr='{"decision":"block","reason":"Ergana › Vérification du changement avant de terminer."}'
+# Hook feedback, never decision:block, which Claude Code shows as "Stop hook reported a problem" (0.21.0).
+en='{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Ergana › Run Ergana'"'"'s rules check before finishing."}}'
+fr='{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Ergana › Lancer la vérification des règles d'"'"'Ergana avant de terminer."}}'
 reset() { rm -rf "$tmp/data"; mkdir -p "$tmp/data/start" "$tmp/data/cleared" "$tmp/data/refused"; }
+export AI_AGENT=claude-code_2-1-333_agent
+# A Claude Code too old for Stop feedback (before 2.1.163), or of unknown version, still gets the block: it would
+# ignore additionalContext and let the stop through.
+block='{"decision":"block","reason":"Ergana › Run Ergana'"'"'s rules check before finishing."}'
+for agent in claude-code_2-1-162_agent "" cursor_1-0-0 claude-code_x-1-200 claude-code_2-1; do
+  reset
+  got=$(AI_AGENT=$agent run "$repo" false)
+  expect "claude-code-old-or-unknown:$agent" "$got" "$block"
+done
+for agent in claude-code_2-1-163_agent claude-code_2-2-0_harness claude-code_3-0-0; do
+  reset
+  expect "claude-code-new:$agent" "$(AI_AGENT=$agent run "$repo" false)" "$en"
+done
 
 reset
 "$fp" "$repo" >"$tmp/data/start/s1"
