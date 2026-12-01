@@ -420,7 +420,8 @@ check("stop-block-printed", p.returncode == 0 and p.stdout == block, (p.returnco
 check("stop-no-claude-code-version-unknown", "claude_code" not in a, a)
 # Claude Code's version from AI_AGENT, so the server answers hook feedback only where Claude Code reads it.
 for agent, sent in (("claude-code_2-1-333_agent", "2.1.333"), ("claude-code_2-1-163", "2.1.163"),
-                    ("cursor_1-0-0", None), ("claude-code_2-1-x_agent", None)):
+                    ("cursor_1-0-0", None), ("claude-code_2-1-x_agent", None),
+                    ("claude-code_2-1-12345_agent", None)):
     run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a1"},
         extra_env={"CLAUDE_PLUGIN_DATA": data, "AI_AGENT": agent})
     a = last(srv)["body"]["params"]["arguments"]

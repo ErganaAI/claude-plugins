@@ -292,7 +292,7 @@ def main():
         arguments["checkouts"] = checkouts
         # Claude Code's version (AI_AGENT, claude-code_2-1-333_agent), so Ergana refuses the finish as hook
         # feedback where Claude Code reads it (2.1.163), and with a block elsewhere (0.21.0).
-        m = re.fullmatch(r"claude-code_(\d{1,4})-(\d{1,4})-(\d{1,6})(?:_.*)?", os.environ.get("AI_AGENT", ""))
+        m = re.fullmatch(r"claude-code_(\d{1,4})-(\d{1,4})-(\d{1,4})(?:_.*)?", os.environ.get("AI_AGENT", ""))
         if m:
             arguments["claude_code"] = ".".join(m.groups())
     try:
