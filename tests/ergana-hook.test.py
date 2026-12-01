@@ -377,5 +377,55 @@ p, _ = run(srv.origin, r, ["state=working"], tool="session_state")
 check("state-still-speaks", p.returncode == 1 and p.stderr != "", (p.returncode, p.stderr))
 srv.mcp = (200, ok_body("hello"), [("Content-Type", "application/json")])
 
+# B: a change belongs to a branch (John, 1 Dec 2026). before_edit sends the edited file's own checkout: its
+# branch, its origin without credentials and its root's hash (never the root); a subagent's checkout is
+# remembered, and its finish (subagent_stop) sends each one's branch, origin and fingerprint.
+import hashlib  # noqa: E402
+
+wt = repo()
+git_env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+for cmd in (["commit", "-q", "--allow-empty", "-m", "init"], ["checkout", "-q", "-b", "fix/login"],
+            ["remote", "add", "origin", "https://bob:ghp_secret@github.com/acme/server.git"]):
+    subprocess.run(["git", "-C", wt] + cmd, check=True, env=git_env)
+top = subprocess.run(["git", "-C", wt, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+data = os.path.join(TMP, "plugin-data")
+SUB = ["agent_type=.agent_type", "agent_id=.agent_id", "file_path=.tool_input.file_path"]
+sub_edit = {"session_id": "s1", "agent_id": "a1", "agent_type": "general-purpose",
+            "tool_input": {"file_path": os.path.join(wt, "app", "new.py")}}  # a new file in a new folder
+run(srv.origin, r, SUB, hook=sub_edit, extra_env={"CLAUDE_PLUGIN_DATA": data})
+a = last(srv)["body"]["params"]["arguments"]
+check("branch-sent", a.get("branch") == "fix/login" and a.get("agent_id") == "a1", a)
+check("origin-without-credentials", a.get("repo") == "https://github.com/acme/server.git", a)
+check("root-hash-not-root", a.get("root_hash") == hashlib.sha256(top.encode()).hexdigest()
+      and top not in json.dumps(last(srv)["body"]).replace(a["file_path"], ""), a)
+check("checkout-remembered", open(os.path.join(data, "checkouts", "s1", "a1")).read() == top + "\n")
+run(srv.origin, r, SUB, hook=sub_edit, extra_env={"CLAUDE_PLUGIN_DATA": data})
+check("remembered-once", open(os.path.join(data, "checkouts", "s1", "a1")).read() == top + "\n")
+subprocess.run(["git", "-C", wt, "checkout", "-q", "--detach"], check=True, env=git_env)
+run(srv.origin, r, SUB, hook=sub_edit, extra_env={"CLAUDE_PLUGIN_DATA": data})
+check("detached-no-branch", "branch" not in last(srv)["body"]["params"]["arguments"])
+subprocess.run(["git", "-C", wt, "checkout", "-q", "fix/login"], check=True, env=git_env)
+
+STOP = ["agent_id=.agent_id", "agent_type=.agent_type"]
+block = json.dumps({"decision": "block", "reason": "record the change"})
+srv.mcp = (200, ok_body(block), [("Content-Type", "application/json")])
+p, _ = run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a1"},
+           extra_env={"CLAUDE_PLUGIN_DATA": data})
+a = last(srv)["body"]["params"]["arguments"]
+(co,) = a.get("checkouts") or [{}]
+check("stop-checkout", co.get("branch") == "fix/login" and co.get("repo") == "https://github.com/acme/server.git"
+      and re.fullmatch(r"[0-9a-f]{64}", co.get("fingerprint", "")) is not None and co.get("empty") is False, a)
+check("stop-block-printed", p.returncode == 0 and p.stdout == block, (p.returncode, p.stdout, p.stderr))
+n = len(srv.calls)
+p, _ = run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a2"},
+           extra_env={"CLAUDE_PLUGIN_DATA": data})
+check("stop-no-edit-no-call", len(srv.calls) == n and p.returncode == 0 and p.stdout == "", p)
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Unknown tool"}})
+p, _ = run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", "agent_id": "a1"},
+           extra_env={"CLAUDE_PLUGIN_DATA": data})
+check("stop-quiet-older-server", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
+srv.mcp = (200, ok_body("hello"), [("Content-Type", "application/json")])
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)

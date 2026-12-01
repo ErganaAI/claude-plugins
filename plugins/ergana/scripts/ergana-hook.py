@@ -27,6 +27,7 @@ error text, the error_description of a JSON error body, or a fixed line saying t
 when LANG starts with fr). No response content other than those is ever echoed. session_agent (a subagent's
 news, from 0.19.17) never fails: it exits 0 with nothing on stderr, whatever happened.
 """
+import hashlib
 import http.client
 import json
 import os
@@ -68,7 +69,120 @@ say = load_texts()
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
 #: the tool yet (an older Ergana) must not show an error on every subagent.
-QUIET = {"session_agent"}
+QUIET = {"session_agent", "subagent_stop"}
+
+ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+#: A branch or an origin URL sent as is: one line, no space or control character.
+ONE_TOKEN = re.compile(r"[^\s\x00-\x1f\x7f]{1,500}")
+#: The checkouts a subagent's finish fingerprints, at most (each takes up to 5 s).
+MAX_CHECKOUTS = 4
+
+
+def git(cwd, args, until):
+    """git's output in cwd, stripped, or None (an error, or no time left before `until`)."""
+    left = until - time.monotonic()
+    if left < 0.2:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True, timeout=left)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def checkout_of(path, until):
+    """(top level, branch, origin) of the git checkout holding `path` (a file that may not exist yet): the branch
+    None when detached, the origin None when there is none, its credentials dropped. None outside a checkout."""
+    folder = path
+    while not os.path.isdir(folder):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    out = git(folder, ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], until)
+    lines = out.split("\n") if out else []
+    if len(lines) != 2 or not lines[0]:
+        return None
+    top, branch = lines
+    origin = git(top, ["remote", "get-url", "origin"], until)
+    origin = re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", origin) if origin else None
+    branch = branch if branch != "HEAD" and ONE_TOKEN.fullmatch(branch) else None
+    return top, branch, origin if origin and ONE_TOKEN.fullmatch(origin) else None
+
+
+def agents_file(sid, agent):
+    """Where a subagent's checkouts are remembered between its edits and its finish, or None."""
+    data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if not data or not ID.fullmatch(sid) or not isinstance(agent, str) or not ID.fullmatch(agent):
+        return None
+    return os.path.join(data, "checkouts", sid, agent)
+
+
+def remember(path, top):
+    """Add `top` to a subagent's checkouts, once. Never fails the edit."""
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "a+", encoding="utf-8") as f:
+            f.seek(0)
+            if top not in f.read().split("\n"):
+                f.write(top + "\n")
+    except OSError:
+        pass
+
+
+def edited_checkout(arguments, sid, until):
+    """before_edit: the edited file's own checkout (John, 1 Dec 2026: a change belongs to a branch), its branch,
+    origin and root's hash (the binder places the file by it; the root itself never leaves the machine), and a
+    subagent's checkout remembered for its finish."""
+    path = arguments.get("file_path")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return
+    found = checkout_of(path, until)
+    if found is None:
+        return
+    top, branch, origin = found
+    arguments["root_hash"] = hashlib.sha256(top.encode()).hexdigest()
+    if branch:
+        arguments["branch"] = branch
+    if origin:
+        arguments["repo"] = origin
+    where = agents_file(sid, arguments.get("agent_id"))
+    if where:
+        remember(where, top)
+
+
+def finished_checkouts(arguments, sid, here, until):
+    """subagent_stop: each checkout the subagent edited, with its branch, origin and fingerprint (fingerprint.sh,
+    as the Stop hook takes it) and whether it has nothing to check. None when it edited nothing: no call."""
+    where = agents_file(sid, arguments.get("agent_id"))
+    try:
+        with open(where, encoding="utf-8") as f:
+            tops = [t for t in f.read().split("\n") if t][:MAX_CHECKOUTS]
+    except (OSError, TypeError):
+        return None
+    checkouts = []
+    for top in tops:
+        found = checkout_of(top, until)
+        if found is None:
+            continue
+        _, branch, origin = found
+        script = os.path.join(here, "fingerprint.sh")
+        left = max(until - time.monotonic(), 0.2)
+        try:
+            empty = subprocess.run(["/bin/sh", script, "--empty", top], capture_output=True,
+                                   timeout=left).returncode == 0
+            r = subprocess.run(["/bin/sh", script, top], capture_output=True, text=True,
+                               timeout=max(until - time.monotonic(), 0.2))
+            fingerprint = r.stdout.strip() if re.fullmatch(r"[0-9a-f]{64}", r.stdout.strip()) else "unknown"
+        except (OSError, subprocess.SubprocessError):
+            empty, fingerprint = False, "unknown"
+        checkout = {"fingerprint": fingerprint, "empty": empty}
+        if branch:
+            checkout["branch"] = branch
+        if origin:
+            checkout["repo"] = origin
+        checkouts.append(checkout)
+    return checkouts
 
 
 def fail(line):
@@ -169,6 +283,13 @@ def main():
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", host):
                 arguments["host"] = host.lower()
     here = os.path.dirname(os.path.abspath(__file__))
+    if tool == "before_edit":
+        edited_checkout(arguments, sid, min(deadline, start + 3))
+    elif tool == "subagent_stop":
+        checkouts = finished_checkouts(arguments, sid, here, min(deadline, start + 15))
+        if checkouts is None:
+            return 0  # it edited nothing of its own: nothing to gate
+        arguments["checkouts"] = checkouts
     try:
         with open(os.path.join(here, "..", ".claude-plugin", "plugin.json")) as f:
             version = json.load(f)["version"]

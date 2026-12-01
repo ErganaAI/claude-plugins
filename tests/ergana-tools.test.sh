@@ -134,4 +134,19 @@ expect agent-id-main-none "$(CLAUDE_PLUGIN_DATA= raw report_step '{"session_id":
   '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","task":"t"}}}'
 hasnt agent-id-other-tool "$(sub a6fef1ed3ba23feb1 list_sessions '{"session_id":"x"}')" agent_id
 has session-agent-denied "$(call session_agent "")" "Ergana's session_agent is called by Ergana's hooks only, never directly."
+# A change belongs to a branch (John, 1 Dec 2026): next_step and record_step carry a subagent's agent_id too,
+# subagent_stop is the hooks' own, and check_done carries its checkout's branch and origin, credentials dropped.
+expect agent-id-next-step "$(sub a6fef1ed3ba23feb1 next_step '{"session_id":"x","change_id":"c"}')" \
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","change_id":"c"}}}'
+has agent-id-record-step "$(sub a6fef1ed3ba23feb1 record_step '{"session_id":"x","agent_id":"evil"}')" \
+  '"agent_id":"a6fef1ed3ba23feb1"'
+has subagent-stop-denied "$(call subagent_stop "")" "Ergana's subagent_stop is called by Ergana's hooks only, never directly."
+git -C "$repo" checkout -q -b feat/login
+git -C "$repo" remote set-url origin https://bob:ghp_secret@github.com/acme/server.git
+done_=$(call check_done "")
+has check-done-branch "$done_" '"branch":"feat/login"'
+has check-done-repo "$done_" '"repo":"https://github.com/acme/server.git"'
+hasnt check-done-no-credentials "$done_" ghp_secret
+git -C "$repo" checkout -q --detach
+hasnt check-done-detached "$(call check_done "")" '"branch"'
 exit $failed

@@ -84,6 +84,12 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   plugin's data folder, `agents/`). A permission prompt also names the subagent that asks, and a step a subagent
   reports names it. Never a prompt, a subagent's messages or its transcript. These hooks run in the background and
   never say a word, even before Ergana serves them.
+- From 0.20.0 a change belongs to a branch, not to a session: the rules before an edit come with the edited file's
+  own checkout (its branch, its origin without credentials and the sha256 of its root, never the root) and the
+  subagent's id, so each subagent working on its own branch is asked to record its change there. A subagent that
+  changed a branch holding no change is refused once when it finishes (`SubagentStop`, `subagent_stop`), from the
+  roots its edits named, kept in the plugin's data folder (`checkouts/`). That hook never says a word on an error.
+  `next_step` and `record_step` carry the subagent's id, and `check_done` its checkout's branch and origin.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
