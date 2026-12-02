@@ -233,7 +233,11 @@ def where(env):
         app = "jetbrains"
     else:
         app = TERMINALS.get(term, "terminal")
-    if env.get("CODESPACES") == "true":
+    if env.get("CLAUDE_CODE_REMOTE") == "true":  # Claude Code on the web: Anthropic's cloud
+        place = "remote"
+    elif env.get("CI"):  # a CI runner: every CI service sets CI
+        place = "ci"
+    elif env.get("CODESPACES") == "true":
         place = "codespace"
     elif env.get("REMOTE_CONTAINERS") == "true" or os.path.exists("/.dockerenv"):
         place = "devcontainer"

@@ -151,6 +151,14 @@ expect agent-id-next-step "$(sub a6fef1ed3ba23feb1 next_step '{"session_id":"x",
   '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","change_id":"c"}}}'
 has agent-id-record-step "$(sub a6fef1ed3ba23feb1 record_step '{"session_id":"x","agent_id":"evil"}')" \
   '"agent_id":"a6fef1ed3ba23feb1"'
+# The change tools carry a subagent's agent_id too (Q59, 2 Dec 2026): the Sessions page folds a subagent and
+# the plan it drives from the change's events, even when it edits another repository or only through Bash.
+for tool in open_change report_change abandon_change; do
+  has "agent-id-$tool" "$(sub a6fef1ed3ba23feb1 $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" \
+    '"agent_id":"a6fef1ed3ba23feb1"'
+  hasnt "agent-id-$tool-typed" "$(sub a6fef1ed3ba23feb1 $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" evil
+  hasnt "agent-id-$tool-main" "$(CLAUDE_PLUGIN_DATA= raw $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" agent_id
+done
 has subagent-stop-denied "$(call subagent_stop "")" "Ergana's subagent_stop is called by Ergana's hooks only, never directly."
 git -C "$repo" checkout -q -b feat/login
 git -C "$repo" remote set-url origin https://bob:ghp_secret@github.com/acme/server.git

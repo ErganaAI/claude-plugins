@@ -2,8 +2,10 @@
 # Ergana's own tools, called by an agent, carry what code knows rather than what the agent typed:
 # - before_edit, session_state, session_agent and subagent_stop are for the plugin's hooks only (a
 #   hook's own call does not pass through PreToolUse), so an agent's direct call is denied;
-# - report_step, next_step and record_step called inside a subagent carry that subagent's agent_id
-#   (the hook's own field), whatever the agent typed, so the step is the subagent's, and a subagent
+# - report_step, next_step, record_step, open_change, report_change and abandon_change called inside
+#   a subagent carry that subagent's agent_id (the hook's own field), whatever the agent typed, so
+#   the step or the change's event is the subagent's (the Sessions page folds a subagent and the
+#   plan it drives, even when it edits another repository or only through Bash), and a subagent
 #   driving a change is served the execute step it can run; the main conversation's carry none;
 # - check_done also carries its checkout's branch and origin (credentials dropped), plain values only;
 # - check_done is the Stop hook's, and the main agent's after a refused stop: the agent's call
@@ -165,12 +167,13 @@ if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
     new=$(printf '%s' "$new" | sed 's/^{/{"relay_key":"'"$key"'",/')
   fi
 fi
-if [ "$tool" = report_step ] || [ "$tool" = next_step ] || [ "$tool" = record_step ]; then
+case $tool in report_step | next_step | record_step | open_change | report_change | abandon_change)
   # A subagent driving a change cannot start an agent per task: Ergana serves it the inline
   # execute step and records its tasks as its own (John, 1 Dec 2026).
   new=$(printf '%s' "$new" | strip agent_id)
   agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
   [ -z "$agent" ] || new=$(printf '%s' "$new" | sed 's/^{/{"agent_id":"'"$agent"'",/')
-fi
+  ;;
+esac
 new=$(printf '%s' "$new" | sed 's/^{/{"session_id":"'"$session"'",/; s/,}$/}/')
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"
