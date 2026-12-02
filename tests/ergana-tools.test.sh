@@ -15,29 +15,40 @@ repo="$tmp/repo"
 git init -q "$repo" && git -C "$repo" commit -q --allow-empty -m init
 mkdir -p "$tmp/data"
 
-# call <tool> [agent_type]
+# call <tool> [agent_type] [cwd]
 call() {
   printf '{"session_id":"s1","cwd":"%s","agent_type":"%s","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":{"x":"y"}}' \
-    "$repo" "${2-ergana:check}" "$1" | sh "$script"
+    "${3:-$repo}" "${2-ergana:check}" "$1" | sh "$script"
 }
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; failed=1; fi; }
 has() { case $2 in *"$3"*) echo "ok   $1" ;; *) echo "FAIL $1: '$2' lacks '$3'"; failed=1 ;; esac; }
 
 sum=$("$fp" "$repo")
+key=$("$fp" --key "$repo")
 call begin_check >/dev/null
-expect begin-writes-sent "$(cat "$tmp/data/sent/s1.begin_check")" "$sum"
+expect begin-writes-sent "$(cat "$tmp/data/sent/s1.$key.begin_check")" "$sum"
 has record-same "$(call record_check)" '"updatedInput"'
-expect record-writes-sent "$(cat "$tmp/data/sent/s1.record_check")" "$sum"
+expect record-writes-sent "$(cat "$tmp/data/sent/s1.$key.record_check")" "$sum"
 echo changed >"$repo/new"
 has record-moved "$(call record_check)" 'The repository changed while the check ran: call begin_check again and judge the new diff.'
 has record-moved-denied "$(call record_check)" '"permissionDecision":"deny"'
 call begin_check >/dev/null
 has record-after-new-begin "$(call record_check)" '"updatedInput"'
+# A check another agent of the session runs meanwhile in another checkout (a worktree nested in
+# this one, 2 Dec 2026) keeps its own fingerprints: this checkout's check is not denied.
+printf '.claude/worktrees/\n' >>"$repo/.git/info/exclude"
+nested="$repo/.claude/worktrees/agent-x"
+git -C "$repo" worktree add -q -b agent-x "$nested" && echo n >"$nested/n"
+call begin_check >/dev/null
+call begin_check ergana:check "$nested" >/dev/null
+expect nested-begin-writes-its-own "$(cat "$tmp/data/sent/s1.$("$fp" --key "$nested").begin_check")" "$("$fp" "$nested")"
+has record-while-a-nested-check-runs "$(call record_check)" '"updatedInput"'
+rm -f "$repo/new"
 
 has origin-false "$(call check_done "")" '"origin":false'
 git -C "$repo" remote add origin https://example.com/r.git
 has origin-true "$(call check_done "")" '"origin":true'
-expect check-done-writes-sent "$(cat "$tmp/data/sent/s1.check_done")" "$("$fp" "$repo")"
+expect check-done-writes-sent "$(cat "$tmp/data/sent/s1.$key.check_done")" "$("$fp" "$repo")"
 
 # report_step and get_messages carry the session's relay key from inbox/s1.key, and only they do; the agent's
 # own relay_key is dropped; a malformed key file is replaced by a good one.

@@ -72,6 +72,38 @@ same "the same change committed (the base is origin's)" "$pending" "$("$fp" "$cl
 git -C "$clone" update-ref refs/remotes/origin/HEAD HEAD
 differs "origin/HEAD moved onto the commit" "$pending" "$("$fp" "$clone")"
 
+# A worktree nested in the checkout (Claude Code's .claude/worktrees/agent-*, ignored), where another
+# agent of the session commits, pushes its branch and fetches: the session checkout's fingerprint
+# stays, since it hashes only that checkout's base, diff and untracked files (DR-0032.D1).
+git clone -q "$clone" "$tmp/session"
+session="$tmp/session"
+git -C "$session" switch -q -c feature
+printf 'print(7)\n' >"$session/app.py" && git -C "$session" commit -qam seven
+printf 'pending\n' >"$session/pending.md"
+printf '.claude/worktrees/\n' >>"$session/.git/info/exclude"
+git -C "$session" worktree add -q -b agent-x "$session/.claude/worktrees/agent-x"
+outer=$("$fp" "$session")
+nested="$session/.claude/worktrees/agent-x"
+printf 'print(8)\n' >"$nested/app.py" && git -C "$nested" commit -qam eight
+git -C "$nested" push -q origin agent-x 2>/dev/null
+git -C "$nested" fetch -q origin
+printf 'dirty\n' >"$nested/wip.md"
+same "a nested worktree commits, pushes and fetches" "$outer" "$("$fp" "$session")"
+differs "the nested worktree has its own fingerprint" "$outer" "$("$fp" "$nested")"
+printf 'more\n' >>"$session/pending.md"
+differs "the session checkout itself changed" "$outer" "$("$fp" "$session")"
+# With no exclude listing it, a nested worktree or repository is an untracked "dir/": left out, so the
+# fingerprint neither changes nor fails, and an otherwise empty checkout stays empty.
+bare="$tmp/bare"
+git clone -q "$clone" "$bare"
+alone=$("$fp" "$bare")
+git -C "$bare" worktree add -q -b agent-y "$bare/.claude/worktrees/agent-y"
+git init -q "$bare/vendor/lib" && printf 'x\n' >"$bare/vendor/lib/f"
+same "a nested worktree and repository no exclude lists" "$alone" "$("$fp" "$bare")"
+if "$fp" --empty "$bare"; then echo "ok   --empty: only nested checkouts"; else echo "FAIL --empty: only nested checkouts"; failed=1; fi
+printf 'x\n' >"$bare/notes.md"
+differs "an untracked file beside them" "$alone" "$("$fp" "$bare")"
+
 mkdir "$tmp/plain"
 if "$fp" "$tmp/plain" >/dev/null; then echo "FAIL outside git: printed"; failed=1; else echo "ok   outside git"; fi
 git init -q "$tmp/empty"

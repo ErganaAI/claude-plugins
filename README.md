@@ -99,6 +99,11 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.21.1 a subagent stopped with Claude Code's `TaskStop` ends on Ergana's Sessions page too: Claude Code runs no
   `SubagentStop` then, so a `PostToolUse` hook on `TaskStop` sends the stopped task's id, which is the subagent's id,
   when the task is a subagent (`task_type` `local_agent`); a stopped shell sends nothing.
+- From 0.21.2 the done gate keeps its fingerprints per checkout (`sent/<session>.<checkout>.<tool>` and
+  `cleared/<session>.<checkout>`, the checkout's key from `scripts/fingerprint.sh --key`): a rules check that
+  another agent of the session runs in a worktree nested in the session's checkout no longer replaces that
+  checkout's cleared fingerprint, so the session's own stop is no longer refused again after its passing check.
+  The fingerprint leaves out nested checkouts git lists as untracked folders (`dir/`), where it failed before.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

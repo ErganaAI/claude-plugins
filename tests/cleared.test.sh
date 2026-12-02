@@ -1,22 +1,34 @@
 #!/bin/sh
-# plugins/ergana/scripts/cleared.sh: an answer naming the sent fingerprint as cleared, plain or
-# JSON-escaped, copies it to cleared/<session>; a quoted "through" never does:
+# plugins/ergana/scripts/cleared.sh: an answer naming the fingerprint sent from the same checkout as
+# cleared, plain or JSON-escaped, copies it to cleared/<session>.<checkout>; a quoted "through" never
+# does, and another checkout's clear never replaces it:
 #   sh tests/cleared.test.sh
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 script="$here/plugins/ergana/scripts/cleared.sh"
+fp="$here/plugins/ergana/scripts/fingerprint.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export CLAUDE_PLUGIN_DATA="$tmp/data"
 sum=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+repo="$tmp/repo"
+git init -q "$repo" && git -C "$repo" commit -q --allow-empty -m init
+key=$("$fp" --key "$repo")
+cleared="$tmp/data/cleared/s1.$key"
 
+# post <tool> <tool_response JSON text> [cwd]: the PostToolUse hook's input
+post() {
+  printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__%s","tool_response":%s}' \
+    "${3:-$repo}" "$1" "$2" | sh "$script"
+}
 # try <name> <tool> <tool_response JSON text> <want: cleared|none>
 try() {
   rm -rf "$tmp/data"; mkdir -p "$tmp/data/sent"
-  printf '%s\n' "$sum" >"$tmp/data/sent/s1.$2"
-  printf '{"session_id":"s1","tool_name":"mcp__plugin_ergana_ergana__%s","tool_response":%s}' "$2" "$3" | sh "$script"
-  if [ -s "$tmp/data/cleared/s1" ]; then got=cleared; else got=none; fi
+  printf '%s\n' "$sum" >"$tmp/data/sent/s1.$key.$2"
+  post "$2" "$3"
+  if [ -s "$cleared" ]; then got=cleared; else got=none; fi
   if [ "$got" = "$4" ]; then echo "ok   $1"; else echo "FAIL $1: got $got, want $4"; failed=1; fi
 }
 c='"cleared":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
@@ -32,16 +44,36 @@ try no-field check_done '{"ok":true}' none
 
 # the copied value is the one sent
 try copies-sent check_done "{\"through\":true,$c}" cleared
-[ "$(cat "$tmp/data/cleared/s1")" = "$sum" ] && echo "ok   copies-sent-value" || { echo "FAIL copies-sent-value"; failed=1; }
+[ "$(cat "$cleared")" = "$sum" ] && echo "ok   copies-sent-value" || { echo "FAIL copies-sent-value"; failed=1; }
 # nothing sent, nothing cleared
 rm -rf "$tmp/data"; mkdir -p "$tmp/data/sent"
-printf '{"session_id":"s1","tool_name":"mcp__plugin_ergana_ergana__check_done","tool_response":{"through":true,%s}}' "$c" | sh "$script"
-[ ! -e "$tmp/data/cleared/s1" ] && echo "ok   no-sent" || { echo "FAIL no-sent"; failed=1; }
+post check_done "{\"through\":true,$c}"
+[ ! -e "$cleared" ] && echo "ok   no-sent" || { echo "FAIL no-sent"; failed=1; }
+
+# Another checkout of the session (a worktree nested in it, where another agent runs its own check)
+# reads its own sent file and writes its own cleared file: this checkout's stays (2 Dec 2026).
+nested="$repo/.claude/worktrees/agent-x"
+git -C "$repo" worktree add -q -b agent-x "$nested"
+other=$("$fp" --key "$nested")
+[ "$other" != "$key" ] && echo "ok   a-nested-worktree-is-another-checkout" || { echo "FAIL a-nested-worktree-is-another-checkout"; failed=1; }
+rm -rf "$tmp/data"; mkdir -p "$tmp/data/sent"
+printf '%s\n' "$sum" >"$tmp/data/sent/s1.$key.record_check"
+post record_check "{\"through\":true,$c}"
+b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+printf '%s\n' "$b" >"$tmp/data/sent/s1.$other.record_check"
+post record_check "{\"through\":true,\"cleared\":\"$b\"}" "$nested"
+[ "$(cat "$cleared")" = "$sum" ] && echo "ok   another-checkouts-clear-keeps-this-one" || { echo "FAIL another-checkouts-clear-keeps-this-one: $(cat "$cleared")"; failed=1; }
+[ "$(cat "$tmp/data/cleared/s1.$other")" = "$b" ] && echo "ok   another-checkouts-clear-is-its-own" || { echo "FAIL another-checkouts-clear-is-its-own"; failed=1; }
+# a hook input with no readable cwd clears nothing
+rm -rf "$tmp/data"; mkdir -p "$tmp/data/sent"
+printf '%s\n' "$sum" >"$tmp/data/sent/s1.$key.check_done"
+post check_done "{\"through\":true,$c}" "$tmp/nowhere"
+[ ! -e "$cleared" ] && echo "ok   no-cwd" || { echo "FAIL no-cwd"; failed=1; }
 
 # files older than 30 days are removed from the four folders
 rm -rf "$tmp/data"; mkdir -p "$tmp/data/start" "$tmp/data/sent" "$tmp/data/cleared" "$tmp/data/refused"
 for d in start sent cleared refused; do touch -t 202001010000 "$tmp/data/$d/old"; touch "$tmp/data/$d/new"; done
-printf '{"session_id":"s1","tool_name":"mcp__plugin_ergana_ergana__check_done","tool_response":{}}' | sh "$script"
+post check_done '{}'
 left=$(cd "$tmp/data" && ls */* | tr '\n' ' ')
 [ "$left" = "cleared/new refused/new sent/new start/new " ] && echo "ok   cleanup" || { echo "FAIL cleanup: $left"; failed=1; }
 exit $failed

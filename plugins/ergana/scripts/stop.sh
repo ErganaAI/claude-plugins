@@ -3,9 +3,10 @@
 # the session's folder has nothing to check (fingerprint.sh --empty: a merge base with origin/HEAD,
 # no diff from it and no untracked file git does not ignore, so the rules check would judge nothing,
 # whatever the session's start was; DR-0028.D1 amended), is as it was at the session's start
-# (start/<session>, session-context.sh), or is as the last check the server cleared left it
-# (cleared/<session>, cleared.sh). Otherwise it is refused once per fingerprint (DR-0033.D1): a
-# continued stop passes only while the repository is exactly the one refused (refused/<session>); the
+# (start/<session>, session-context.sh), or is as the last check the server cleared for this
+# checkout left it (cleared/<session>.<checkout>, cleared.sh: a check another agent of the session
+# runs in another checkout, such as a worktree nested in this one, never replaces it). Otherwise it
+# is refused once per fingerprint (DR-0033.D1): a continued stop passes only while the repository is exactly the one refused (refused/<session>); the
 # agent's check_done then gates. Outside a git checkout, or in one with no commit, nothing is gated
 # (DR-0032.D1), nor while the check agent runs.
 # A fingerprint that cannot be computed is "unknown": changed, fail closed. No jq: the hook input is
@@ -28,7 +29,8 @@ sum=$("$here/fingerprint.sh" .) &&
 data=${CLAUDE_PLUGIN_DATA:-}
 [ -n "$data" ] && mkdir -p "$data/refused" 2>/dev/null || exit 0
 [ "$(cat "$data/start/$session" 2>/dev/null)" = "$sum" ] && exit 0
-[ "$(cat "$data/cleared/$session" 2>/dev/null)" = "$sum" ] && exit 0
+checkout=$("$here/fingerprint.sh" --key .) &&
+  [ "$(cat "$data/cleared/$session.$checkout" 2>/dev/null)" = "$sum" ] && exit 0
 if printf '%s' "$input" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' &&
   [ "$(cat "$data/refused/$session" 2>/dev/null)" = "$sum" ]; then
   exit 0
