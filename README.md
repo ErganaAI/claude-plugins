@@ -96,6 +96,9 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `decision: block`, with the same continuation rules). Claude Code reads that feedback from 2.1.163: on an older
   one, or when `AI_AGENT` does not give its version, the stop is still blocked. A subagent's finish sends that
   version (`claude_code`) to `subagent_stop`, so Ergana answers it the same way.
+- From 0.21.1 a subagent stopped with Claude Code's `TaskStop` ends on Ergana's Sessions page too: Claude Code runs no
+  `SubagentStop` then, so a `PostToolUse` hook on `TaskStop` sends the stopped task's id, which is the subagent's id,
+  when the task is a subagent (`task_type` `local_agent`); a stopped shell sends nothing.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
