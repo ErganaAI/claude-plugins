@@ -9,10 +9,10 @@
 # - check_done is the Stop hook's, and the main agent's after a refused stop: the agent's call
 #   carries the repository's fingerprint (fingerprint.sh) and the one the session started with
 #   (session-context.sh), computed here; the server lets the next stop through when the
-#   repository is as its last passing check, or with no check its start, left it;
+#   repository is as its last check of that fingerprint, if it passed, or its start, left it;
 # - begin_check and record_check are for the ergana:check subagent only; each keeps the fingerprint
-#   it carries (sent/<session>.<tool>) for cleared.sh, and record_check is denied when the repository
-#   moved since begin_check; check_done also says whether the repository has an origin remote;
+#   it carries (sent/<session>.<checkout>.<tool>) for cleared.sh, and record_check is denied when
+#   the repository moved since begin_check; check_done also says whether the repository has an origin remote;
 # - cwd, the agent's own working folder, is removed from every call (the hook's own cwd, read from the
 #   hook input, stays here): the server never receives a local path from an agent's call, except what
 #   this script cannot read, which passes untouched and which the server then reduces;
@@ -103,12 +103,18 @@ if [ "$tool" = record_check ] || [ "$tool" = check_done ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   [ -n "$cwd" ] && cd "$cwd" 2>/dev/null || fail "no working folder"
 fi
-# The fingerprint this call carries is kept (sent/<session>.<tool>): cleared.sh turns it into the
-# session's cleared fingerprint when the server answers through:true, and record_check compares
-# it with the one begin_check sent.
+# The fingerprint this call carries is kept per checkout (sent/<session>.<checkout>.<tool>, the
+# key fingerprint.sh --key gives): cleared.sh turns it into that checkout's cleared fingerprint
+# when the server answers through:true, and record_check compares it with the one begin_check
+# sent. Per checkout, as one session's agents can run checks in several at once (worktrees nested
+# in its own, 2 Dec 2026), and one's never stands for another's. Read from the current folder.
+kept() {
+  checkout=$("$here/fingerprint.sh" --key .) && [ -n "$checkout" ] &&
+    printf '%s/sent/%s.%s.%s' "${CLAUDE_PLUGIN_DATA:-/nonexistent}" "$session" "$checkout" "$1"
+}
 sent() {
-  [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && mkdir -p "$CLAUDE_PLUGIN_DATA/sent" 2>/dev/null &&
-    printf '%s\n' "$1" >"$CLAUDE_PLUGIN_DATA/sent/$session.$tool"
+  [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && file=$(kept "$tool") &&
+    mkdir -p "$CLAUDE_PLUGIN_DATA/sent" 2>/dev/null && printf '%s\n' "$1" >"$file"
 }
 if [ "$tool" = begin_check ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
@@ -120,7 +126,7 @@ if [ "$tool" = record_check ]; then
   base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null) ||
     fail "no git repository"
   sum=$("$here/fingerprint.sh" .) && hex64 "$sum" || fail "no diff hash"
-  begun=$(cat "${CLAUDE_PLUGIN_DATA:-/nonexistent}/sent/$session.begin_check" 2>/dev/null)
+  begun=$(cat "$(kept begin_check)" 2>/dev/null)
   [ -z "$begun" ] || [ "$begun" = "$sum" ] ||
     deny "The repository changed while the check ran: call begin_check again and judge the new diff."
   sent "$sum"

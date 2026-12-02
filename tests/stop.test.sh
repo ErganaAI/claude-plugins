@@ -53,9 +53,22 @@ expect continued-newer "$(run "$repo" true)" "$en"
 expect continued-newer-then-same "$(run "$repo" true)" ""
 # a stop that is not a continuation is refused again, even on the refused fingerprint
 expect not-continued "$(run "$repo" false)" "$en"
-# a cleared fingerprint passes
-"$fp" "$repo" >"$tmp/data/cleared/s1"
+# a fingerprint cleared for another checkout (a worktree nested in this one, where another agent of
+# the session ran its check) does not pass; one cleared for this checkout does, whatever another's is
+printf '.claude/worktrees/\n' >>"$repo/.git/info/exclude"
+git -C "$repo" worktree add -q -b agent-x "$repo/.claude/worktrees/agent-x"
+nested="$repo/.claude/worktrees/agent-x"
+echo n >"$nested/n"
+"$fp" "$nested" >"$tmp/data/cleared/s1.$("$fp" --key "$nested")"
+expect cleared-for-another-checkout "$(run "$repo" false)" "$en"
+"$fp" "$repo" >"$tmp/data/cleared/s1.$("$fp" --key "$repo")"
 expect cleared "$(run "$repo" false)" ""
+"$fp" "$nested" >"$tmp/data/cleared/s1.$("$fp" --key "$nested")"
+expect cleared-then-another-checkout-cleared "$(run "$repo" false)" ""
+# the file of earlier plugins, one per session, is no longer read
+reset
+"$fp" "$repo" >"$tmp/data/cleared/s1"
+expect cleared-file-per-session "$(run "$repo" false)" "$en"
 # a running check agent
 reset
 expect check-agent "$(run "$repo" false '{"agent_type":"ergana:check"}')" ""
