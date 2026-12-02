@@ -111,6 +111,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   conversation's processes, so `scripts/shells.py` remembers each process a subagent starts under its own
   `agent_id` (`PostToolUse`, `shells/<session>.<agent>` in the plugin's data folder) and names only those. A
   foreground subagent hears nothing: Claude Code ends its processes with it. Nothing is sent to Ergana.
+- From 0.21.4 `open_change`, `report_change` and `abandon_change` carry the subagent's id too, as the step tools do:
+  Ergana's Sessions page folds a subagent and the plan it drives into one row, even when the subagent works in
+  another repository or changes files only through Bash. The session's place is "remote" for Claude Code on the
+  web (`CLAUDE_CODE_REMOTE=true`) and "ci" on a CI runner (`CI` set), both read before a codespace.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

@@ -344,6 +344,10 @@ for name, env, app, place in (
         ("ssh", {"CLAUDE_CODE_ENTRYPOINT": "cli", "TERM_PROGRAM": "tmux", "SSH_CONNECTION": "1 2 3 4"},
          "terminal", "devcontainer" if docker else "ssh"),
         ("codespace", {"CLAUDE_CODE_ENTRYPOINT": "cli", "CODESPACES": "true"}, "terminal", "codespace"),
+        # Claude Code on the web, and a CI runner, before a codespace (Q59 faces, 2 Dec 2026)
+        ("remote", {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_REMOTE": "true", "CODESPACES": "true"},
+         "terminal", "remote"),
+        ("ci", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CI": "true", "CODESPACES": "true"}, "headless", "ci"),
         ("jetbrains", {"TERMINAL_EMULATOR": "JetBrains-JediTerm"}, "jetbrains", bare),
         ("headless", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, "headless", bare)):
     run(srv.origin, r, ["state=working"], tool="session_state", extra_env=env)
