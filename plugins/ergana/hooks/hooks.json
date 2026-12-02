@@ -103,7 +103,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/ergana-hook.py session_agent 10 ?tool_response.task_type=local_agent event=stop agent_id=.tool_response.task_id",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/ergana-hook.py session_agent 10 '?tool_response.task_type=local_agent' event=stop agent_id=.tool_response.task_id",
             "timeout": 10,
             "async": true
           }
