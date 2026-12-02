@@ -235,3 +235,27 @@ ERGANA_AUTH_TEST=1 claude --plugin-dir /path/to/claude-plugins/plugins/ergana --
   the second, and refuses every tool call.
 - Every copy of the plugin the session loads must be 0.19.9 or later, the installed one included
   (`claude plugin update ergana@ergana`): an older one still calls production under the switch.
+
+## Before and after screenshots
+
+A pull request that changes what a person sees of the plugin in Claude Code shows it before and after
+(DR-0140.D1), with what changes, why, and how to see it under the images:
+
+```
+sh scripts/screens.sh scripts/screens/stop-line.sh [base-ref, default origin/main]
+```
+
+- It runs Claude Code in a detached tmux session twice, with the base's plugin and with this working tree's
+  (uncommitted changes included), drives the scenario, and renders each terminal to a PNG. It prints the
+  Markdown to paste, with the Claude Code version, and `What changes:`, `Why:` and `How to see it:` to fill.
+- It makes a model call (haiku) with your own Claude Code sign-in, so it runs on your machine, not in CI. The
+  sessions load only the project's settings, run with `ERGANA_AUTH_TEST=1` and a refused local origin, so
+  nothing reaches Ergana, and refuse a plugin older than 0.19.9.
+- A scenario (`scripts/screens/<name>.sh`) has its title on its first line, `HOW` (the steps a person follows)
+  and `scenario()`, which drives the session with `send <text>`, `key <tmux keys>` and
+  `wait_for <regex> [seconds]`. Every tool asks first: the scenario approves it.
+- Look at the images, then `sh scripts/screens.sh publish <out-dir> <pr-number>` puts them on the
+  `screenshots` branch (this repository is public) and prints the Markdown with their links.
+
+Each pull request also gets a comment with what the hooks print on main and on the branch for the same inputs
+(`scripts/hook-output.py`, `tests/fixtures/hook-inputs.json`, workflow `hook output`), when it differs.

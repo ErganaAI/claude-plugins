@@ -1,0 +1,21 @@
+{
+  "SessionStart": [{"source": "startup"}],
+  "UserPromptSubmit": [{"prompt": "Run echo hi > hello.txt"}],
+  "PreToolUse": [
+    {"tool_name": "Edit", "tool_input": {"file_path": "hello.txt", "old_string": "a", "new_string": "b"}},
+    {"tool_name": "Bash", "tool_input": {"command": "echo hi > hello.txt"}},
+    {"tool_name": "Bash", "agent_type": "ergana:check", "agent_id": "a1", "tool_input": {"command": "echo hi > hello.txt"}},
+    {"tool_name": "mcp__plugin_ergana_ergana__report_step", "tool_input": {"cwd": "/somewhere", "step": "test"}},
+    {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}
+  ],
+  "PostToolUse": [
+    {"tool_name": "AskUserQuestion", "tool_input": {}, "tool_response": {}},
+    {"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "description": "Look around"}, "tool_response": {"agentId": "a2"}},
+    {"tool_name": "mcp__plugin_ergana_ergana__check_done", "tool_input": {}, "tool_response": {"cleared": true}}
+  ],
+  "Notification": [{"notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}],
+  "Stop": [{"stop_hook_active": false, "background_tasks": []}],
+  "SubagentStart": [{"agent_id": "a2", "agent_type": "general-purpose"}],
+  "SubagentStop": [{"agent_id": "a2", "agent_type": "general-purpose", "stop_hook_active": false}],
+  "SessionEnd": [{"reason": "clear"}]
+}
