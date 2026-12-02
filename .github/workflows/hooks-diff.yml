@@ -1,0 +1,83 @@
+name: hook output
+
+# What the plugin's hooks print on main and on the branch for the same inputs (scripts/hook-output.py),
+# commented on the pull request when it differs. Text only: scripts/screens.sh shows how Claude Code draws it.
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: hooks-diff-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Runs the branch's code, so it holds no write token and keeps no credentials.
+  hook-output:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      diff: ${{ steps.diff.outputs.diff }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: main
+          persist-credentials: false
+      - name: Production unreachable
+        run: echo "127.0.0.1 app.ergana.ai" | sudo tee -a /etc/hosts
+      - id: diff
+        # The branch's script and inputs on both sides; base64 keeps the output one line.
+        run: |
+          python3 -I branch/scripts/hook-output.py main/plugins/ergana branch/tests/fixtures/hook-inputs.json >main.txt
+          python3 -I branch/scripts/hook-output.py branch/plugins/ergana branch/tests/fixtures/hook-inputs.json >branch.txt
+          diff -u --label main --label branch main.txt branch.txt >hook-output.diff || true
+          cat hook-output.diff
+          # a job's outputs hold at most 1 MB; the comment cuts it further
+          echo "diff=$(head -c 200000 hook-output.diff | base64 -w0)" >>"$GITHUB_OUTPUT"
+
+  # Checks out nothing: it only posts the diff. A fork's pull request gets no write token, so it is skipped.
+  hook-output-comment:
+    needs: hook-output
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      DIFF: ${{ needs.hook-output.outputs.diff }}
+    steps:
+      - run: |
+          printf '%s' "$DIFF" | base64 -d >hook-output.diff
+          marker='<!-- hook-output -->'
+          id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
+            -q ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ ! -s hook-output.diff ] && [ -z "$id" ]; then exit 0; fi
+          python3 -I - "$marker" <<'EOF' >body.md
+          import re, sys
+          diff = open("hook-output.diff", encoding="utf-8", errors="replace").read()
+          if len(diff) > 50000:  # a comment holds at most 65,536 characters
+              diff = diff[:50000] + "\n... cut: the whole diff is in the hook-output job's log\n"
+          print(sys.argv[1])
+          if not diff:
+              print("The plugin's hooks print the same on this branch as on main.")
+          else:
+              fence = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", diff)), default=0))
+              print("What the plugin's hooks print, main against this branch, for the same inputs "
+                    "(`scripts/hook-output.py`). How Claude Code draws it: `scripts/screens.sh`.\n")
+              print(fence + "diff\n" + diff.rstrip("\n") + "\n" + fence)
+          EOF
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -F body=@body.md >/dev/null
+          else
+            gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@body.md >/dev/null
+          fi
