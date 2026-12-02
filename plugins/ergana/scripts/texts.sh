@@ -21,8 +21,8 @@ say() {
     fr.sign_in_question) _say_f='Se connecter à Ergana ?' ;;
     en.sign_in) _say_f='Sign in' ;;
     fr.sign_in) _say_f='Se connecter' ;;
-    en.stop_checking) _say_f='Ergana › Checking the change before finishing.' ;;
-    fr.stop_checking) _say_f='Ergana › Vérification du changement avant de terminer.' ;;
+    en.stop_checking) _say_f="Ergana › Run Ergana's rules check before finishing." ;;
+    fr.stop_checking) _say_f="Ergana › Lancer la vérification des règles d'Ergana avant de terminer." ;;
     *) return 1 ;;
   esac
   # shellcheck disable=SC2059 # the format is one of the constants above

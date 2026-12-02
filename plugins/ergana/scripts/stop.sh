@@ -37,5 +37,24 @@ find "$data/refused" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 printf '%s\n' "$sum" >"$data/refused/$session" 2>/dev/null || exit 0
 . "$here/texts.sh"
 line=$(say stop_checking)
-printf '{"decision":"block","reason":"%s"}\n' "$line"
+# Hook feedback, not decision:block: Claude Code shows a block as "Stop hook reported a problem", while
+# additionalContext continues the turn the same way (stop_hook_active, the continuation cap) as a normal step
+# (0.21.0, John, 1 Dec 2026). Claude Code reads it on Stop from 2.1.163 and ignores it before, which would let
+# the stop through: with no version known from AI_AGENT (claude-code_2-1-333_..., which Claude Code sets for its
+# hooks), the stop is still blocked.
+feedback() {
+  v=${AI_AGENT:-}
+  case $v in claude-code_[0-9]*-[0-9]*-[0-9]*) ;; *) return 1 ;; esac
+  v=${v#claude-code_}
+  v=${v%%_*}
+  major=${v%%-*} rest=${v#*-}
+  minor=${rest%%-*} patch=${rest#*-}
+  for n in "$major" "$minor" "$patch"; do case $n in '' | *[!0-9]*) return 1 ;; esac; done
+  [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && { [ "$minor" -gt 1 ] || { [ "$minor" -eq 1 ] && [ "$patch" -ge 163 ]; }; }; }
+}
+if feedback; then
+  printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"%s"}}\n' "$line"
+else
+  printf '{"decision":"block","reason":"%s"}\n' "$line"
+fi
 exit 0

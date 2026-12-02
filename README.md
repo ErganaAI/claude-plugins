@@ -90,6 +90,12 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   changed a branch holding no change is refused once when it finishes (`SubagentStop`, `subagent_stop`), from the
   roots its edits named, kept in the plugin's data folder (`checkouts/`). That hook never says a word on an error.
   `next_step` and `record_step` carry the subagent's id, and `check_done` and `record_check` their checkout's branch and origin.
+- From 0.21.0 the done gate's refused stop is hook feedback, not a hook error: Claude Code shows "Stop hook says:
+  Ergana › Run Ergana's rules check before finishing." in grey and Claude goes on, where it showed "Stop hook
+  reported a problem" (`scripts/stop.sh` answers `hookSpecificOutput.additionalContext` instead of
+  `decision: block`, with the same continuation rules). Claude Code reads that feedback from 2.1.163: on an older
+  one, or when `AI_AGENT` does not give its version, the stop is still blocked. A subagent's finish sends that
+  version (`claude_code`) to `subagent_stop`, so Ergana answers it the same way.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
