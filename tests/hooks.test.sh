@@ -32,9 +32,18 @@ expected = {
 }
 bad = []
 found = {}
+# A subagent's background processes, remembered as it starts them and named at its finish (0.21.3): local, synchronous.
+shells = {("PostToolUse", "Bash|Monitor", "started"), ("SubagentStop", None, "stop")}
 for event, groups in json.load(open(sys.argv[1]))["hooks"].items():
     for g in groups:
         for h in g["hooks"]:
+            if h["type"] == "command" and "shells.py" in h["command"]:
+                key = (event, g.get("matcher"), h["command"].split()[-1])
+                if key in shells and h.get("timeout") == 5 and not h.get("async"):
+                    shells.discard(key)
+                else:
+                    bad.append(f"{event}: unexpected shells.py hook {h}")
+                continue
             if h["type"] == "mcp_tool":
                 bad.append(f"{event}: mcp_tool hook {h.get('tool')}")
                 continue
@@ -53,6 +62,8 @@ for event, groups in json.load(open(sys.argv[1]))["hooks"].items():
                 if k.lstrip("?").split(".")[0] not in allowed | {"tool_response"}:
                     bad.append(f"{event}/{tool}: field {k} not allowed")
             found[(event, g.get("matcher"), tool)] = (tool, h.get("timeout"), fields)
+if shells:
+    bad.append(f"shells.py hooks missing: {shells}")
 if found != expected:
     bad.append(f"calls differ from today's:\n    found    {found}\n    expected {expected}")
 if bad:

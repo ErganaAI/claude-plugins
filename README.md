@@ -104,6 +104,13 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   another agent of the session runs in a worktree nested in the session's checkout no longer replaces that
   checkout's cleared fingerprint, so the session's own stop is no longer refused again after its passing check.
   The fingerprint leaves out nested checkouts git lists as untracked folders (`dir/`), where it failed before.
+- From 0.21.3 a subagent running in the background that finishes while background processes it started still run
+  (a `Bash` run in the background, a `Monitor`) is told so once, as feedback (`additionalContext`), never blocked:
+  each is listed with its command and id, with the ask to stop the ones no longer needed or to say in the final
+  report why each kept one stays. Claude Code's `background_tasks` names no owner and also lists the main
+  conversation's processes, so `scripts/shells.py` remembers each process a subagent starts under its own
+  `agent_id` (`PostToolUse`, `shells/<session>.<agent>` in the plugin's data folder) and names only those. A
+  foreground subagent hears nothing: Claude Code ends its processes with it. Nothing is sent to Ergana.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

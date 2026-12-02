@@ -237,6 +237,14 @@ MESSAGES = {
         "en": 'Ergana › unreadable answer',
         "fr": 'Ergana › réponse illisible',
     },
+    'shells.still_running': {
+        "en": 'Ergana › Background processes this agent started are still running:',
+        "fr": 'Ergana › Des processus lancés en arrière-plan par cet agent tournent encore :',
+    },
+    'shells.stop_or_say_why': {
+        "en": 'Stop the ones no longer needed with TaskStop, or say in the final report why each kept one stays, for example "Storybook on :6012 kept for the mock-up pick".',
+        "fr": "Arrêter ceux qui ne servent plus avec TaskStop, ou dire dans le rapport final pourquoi chacun reste, par exemple « Storybook sur :6012 gardé pour le choix de la maquette ».",
+    },
 }
 
 
