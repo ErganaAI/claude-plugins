@@ -368,6 +368,20 @@ check("agent-arguments", a == {"session_id": "s1", "event": "described", "agent_
                                "agent_type": "general-purpose", "description": "Map Aha! fields",
                                "background": True, "plugin_version": VERSION}, a)
 check("agent-no-prompt", "secret prompt" not in json.dumps(last(srv)["body"]))
+# T: a subagent stopped with TaskStop ends (SubagentStop does not fire then, Claude Code 2.1.334): its task_id is
+# the agentId; a stopped shell (local_bash) sends nothing
+STOP = ["?tool_response.task_type=local_agent", "event=stop", "agent_id=.tool_response.task_id"]
+stopped = {"session_id": "s1", "tool_name": "TaskStop", "tool_input": {"task_id": "ac25c675b76b584a3"},
+           "tool_response": {"task_id": "ac25c675b76b584a3", "task_type": "local_agent", "command": "Map Aha! fields"}}
+n = len(srv.calls)
+p, _ = run(srv.origin, r, STOP, tool="session_agent", hook=stopped)
+a = last(srv)["body"]["params"]["arguments"]
+check("taskstop-agent-ends", len(srv.calls) == n + 1 and a == {
+    "session_id": "s1", "event": "stop", "agent_id": "ac25c675b76b584a3", "plugin_version": VERSION}, a)
+shell = {**stopped, "tool_response": {"task_id": "bdjn7bsrd", "task_type": "local_bash", "command": "sleep 9"}}
+n = len(srv.calls)
+p, _ = run(srv.origin, r, STOP, tool="session_agent", hook=shell)
+check("taskstop-shell-nothing", p.returncode == 0 and p.stderr == "" and len(srv.calls) == n, (p.stderr, srv.calls[n:]))
 srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Unknown tool"}})
 p, _ = run(srv.origin, r, AGENT, tool="session_agent", hook=described)
 check("agent-quiet-unknown-tool", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))

@@ -10,7 +10,8 @@ tool's text on stdout exactly as a command hook's output, so deny decisions, add
 block behave as before.
 
 A value starting with `.` is a dotted path into the hook input (a missing one is left out); any other value
-is a literal. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
+is a literal. A key starting with `?` is a condition, not a field: `?tool_response.task_type=local_agent` sends
+nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
 manifest. For session_state only, unattended is a boolean: CLAUDE_CODE_ENTRYPOINT is sdk-cli or ERGANA_UNATTENDED
 is 1 (no environment value is sent); app and place are tokens of fixed sets read from the environment (where), and
 host the machine's first name label, on the person's own machine or over SSH only. No Authorization header (no workspace): exit 0, nothing sent, the token never leaves this process.
@@ -267,6 +268,10 @@ def main():
     arguments = {"session_id": sid}
     for pair in sys.argv[3:]:
         key, _, val = pair.partition("=")
+        if key.startswith("?"):  # a condition, not a field: nothing is sent unless the input's value is this one
+            if dig(hook, key[1:]) != val:
+                return 0
+            continue
         v = dig(hook, val[1:]) if val.startswith(".") else val
         if key and v is not None:
             arguments[key] = v

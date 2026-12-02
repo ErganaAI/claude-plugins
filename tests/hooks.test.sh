@@ -8,22 +8,27 @@ python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
 import json, shlex, sys
 allowed = {"agent_type", "file_path", "state", "name", "background_tasks", "questions", "event", "agent_id",
            "description", "background"}
-tools = {"before_edit", "session_state", "check_done", "session_agent"}
-# today's calls: (event, matcher) -> (tool, timeout, {field: literal, or a dotted path into the hook input})
+tools = {"before_edit", "session_state", "check_done", "session_agent", "subagent_stop"}
+# today's calls: (event, matcher, tool) -> (tool, timeout, {field: literal, or a dotted path into the hook input})
 expected = {
-    ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): ("before_edit", 30, {"agent_type": ".agent_type", "file_path": ".tool_input.file_path"}),
-    ("PreToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
-    ("Stop", None): ("check_done", 30, {"background_tasks": ".background_tasks"}),
-    ("PostToolUse", "AskUserQuestion"): ("session_state", 10, {"state": "working"}),
-    ("Notification", "permission_prompt"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
-    ("UserPromptSubmit", None): ("session_state", 10, {"state": "working", "name": ".session_title"}),
-    ("SessionEnd", "clear"): ("session_state", 10, {"state": "stopped"}),
+    ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", "before_edit"): ("before_edit", 30, {"agent_type": ".agent_type", "agent_id": ".agent_id", "file_path": ".tool_input.file_path"}),
+    ("PreToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
+    ("Stop", None, "check_done"): ("check_done", 30, {"background_tasks": ".background_tasks"}),
+    ("PostToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "working"}),
+    ("Notification", "permission_prompt", "session_state"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("UserPromptSubmit", None, "session_state"): ("session_state", 10, {"state": "working", "name": ".session_title"}),
+    ("SessionEnd", "clear", "session_state"): ("session_state", 10, {"state": "stopped"}),
     # A session's subagents (0.19.17): never a prompt or a subagent's message, only its id, type and description.
-    ("SubagentStart", None): ("session_agent", 10, {"event": "start", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
-    ("SubagentStop", None): ("session_agent", 10, {"event": "stop", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
-    ("PostToolUse", "Agent"): ("session_agent", 10, {
+    ("SubagentStart", None, "session_agent"): ("session_agent", 10, {"event": "start", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    # A subagent's finish is refused once while a branch it changed holds no change (0.20.0).
+    ("SubagentStop", None, "subagent_stop"): ("subagent_stop", 30, {"agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("SubagentStop", None, "session_agent"): ("session_agent", 10, {"event": "stop", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("PostToolUse", "Agent", "session_agent"): ("session_agent", 10, {
         "event": "described", "agent_id": ".tool_response.agentId", "agent_type": ".tool_input.subagent_type",
         "description": ".tool_input.description", "background": ".tool_input.run_in_background"}),
+    # A subagent stopped with TaskStop ends too (SubagentStop does not fire then); a stopped shell sends nothing.
+    ("PostToolUse", "TaskStop", "session_agent"): ("session_agent", 10, {
+        "?tool_response.task_type": "local_agent", "event": "stop", "agent_id": ".tool_response.task_id"}),
 }
 bad = []
 found = {}
@@ -45,9 +50,9 @@ for event, groups in json.load(open(sys.argv[1]))["hooks"].items():
                 bad.append(f"{event}/{tool}: argv timeout {timeout} != hook timeout {h.get('timeout')}")
             fields = dict(p.split("=", 1) for p in pairs)
             for k in fields:
-                if k not in allowed:
+                if k.lstrip("?").split(".")[0] not in allowed | {"tool_response"}:
                     bad.append(f"{event}/{tool}: field {k} not allowed")
-            found[(event, g.get("matcher"))] = (tool, h.get("timeout"), fields)
+            found[(event, g.get("matcher"), tool)] = (tool, h.get("timeout"), fields)
 if found != expected:
     bad.append(f"calls differ from today's:\n    found    {found}\n    expected {expected}")
 if bad:
@@ -55,6 +60,7 @@ if bad:
     sys.exit(1)
 print(f"ok   {len(found)} Ergana calls are command hooks with today's tool, fields, values and timeout, no cwd")
 PY
+[ $? -eq 0 ] || exit 1
 # skills/login/SKILL.md: no question before the browser, login runs with no --workspace (DR-0040.D1)
 skill="$here/plugins/ergana/skills/login/SKILL.md"
 if grep -q AskUserQuestion "$skill" || ! grep -qF 'ergana-auth.py" login' "$skill"; then
