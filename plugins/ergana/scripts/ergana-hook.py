@@ -14,7 +14,8 @@ is a literal. A key starting with `?` is a condition, not a field: `?tool_respon
 nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
 manifest. For session_state only, unattended is a boolean: CLAUDE_CODE_ENTRYPOINT is sdk-cli or ERGANA_UNATTENDED
 is 1 (no environment value is sent); app and place are tokens of fixed sets read from the environment (where), and
-host the machine's first name label, on the person's own machine or over SSH only. No Authorization header (no workspace): exit 0, nothing sent, the token never leaves this process. The not-connected
+host the machine's first name label, on the person's own machine or over SSH only. A session_state with a reason (SessionEnd)
+also sends empty: true only when fingerprint.sh --empty says the checkout holds nothing beyond the default branch. No Authorization header (no workspace): exit 0, nothing sent, the token never leaves this process. The not-connected
 bearer (a workspace not signed in on this machine, from 0.21.5): exit 0, nothing sent and nothing said, on every hook.
 
 One monotonic deadline covers the whole process: start + timeout - 1 s. The headers helper gets all of it and
@@ -331,6 +332,16 @@ def main():
     headers = {k: v for k, v in headers.items() if isinstance(v, str)}
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})
+
+    if tool == "session_state" and "reason" in arguments:
+        # SessionEnd: whether the checkout holds nothing beyond the default branch (fingerprint.sh --empty),
+        # so an exit or a logout closes its change with no pull request; a doubt or an error is not empty.
+        try:
+            arguments["empty"] = subprocess.run(
+                ["/bin/sh", os.path.join(here, "fingerprint.sh"), "--empty", cwd], capture_output=True,
+                timeout=max(deadline - MIN_LEFT - time.monotonic(), 0.1)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            arguments["empty"] = False
 
     left = deadline - time.monotonic()
     if left < MIN_LEFT:

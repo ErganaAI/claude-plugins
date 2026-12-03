@@ -170,11 +170,10 @@
     ],
     "SessionEnd": [
       {
-        "matcher": "clear",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/ergana-hook.py session_state 10 state=stopped",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/ergana-hook.py session_state 10 state=stopped reason=.reason",
             "timeout": 10
           }
         ]

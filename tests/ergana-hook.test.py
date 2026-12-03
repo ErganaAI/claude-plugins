@@ -472,5 +472,41 @@ p, _ = run(srv.origin, r, STOP, tool="subagent_stop", hook={"session_id": "s1", 
 check("stop-quiet-older-server", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
 srv.mcp = (200, ok_body("hello"), [("Content-Type", "application/json")])
 
+# E: SessionEnd fires for every reason and sends it, with empty: true only when the session's checkout holds
+# nothing beyond the default branch (fingerprint.sh --empty); a doubt is not empty. The server closes a change with
+# no pull request only on an exit or a logout with an empty checkout (server #1594, John's Q105).
+END = ["state=stopped", "reason=.reason"]
+home = repo()
+for cmd in (["add", ".ergana"], ["commit", "-q", "-m", "init"], ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]):
+    subprocess.run(["git", "-C", home] + cmd, check=True, env=git_env)
+
+
+def ended(reason="prompt_input_exit", cwd=home):
+    run(srv.origin, cwd, END, tool="session_state", hook={"session_id": "s1", "cwd": cwd, "reason": reason})
+    return last(srv)["body"]["params"]["arguments"]
+
+
+for reason in ("prompt_input_exit", "logout", "clear", "resume", "other"):
+    a = ended(reason)
+    check("end-" + reason, a.get("state") == "stopped" and a.get("reason") == reason and a.get("empty") is True, a)
+a = ended(None)
+check("end-no-reason", a.get("state") == "stopped" and "reason" not in a and "empty" not in a, a)
+run(srv.origin, home, ["state=working"], tool="session_state")
+check("end-only-sessionend-empty", "empty" not in last(srv)["body"]["params"]["arguments"])
+with open(os.path.join(home, "notes.txt"), "w") as f:
+    f.write("draft\n")
+check("end-untracked-not-empty", ended().get("empty") is False)
+os.remove(os.path.join(home, ".ergana"))
+check("end-uncommitted-not-empty", ended().get("empty") is False)
+for cmd in (["checkout", "-q", ".ergana"], ["checkout", "-q", "-b", "fix/x"], ["add", "notes.txt"],
+            ["commit", "-q", "-m", "work"]):
+    subprocess.run(["git", "-C", home] + cmd, check=True, env=git_env)
+check("end-committed-not-empty", ended().get("empty") is False)
+subprocess.run(["git", "-C", home, "reset", "-q", "--hard", "origin/main"], check=True, env=git_env)
+check("end-back-to-empty", ended().get("empty") is True)
+subprocess.run(["git", "-C", home, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD"], check=True)
+check("end-no-origin-head-not-empty", ended().get("empty") is False)
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
