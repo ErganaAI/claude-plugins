@@ -138,6 +138,11 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `/ergana:login --later`) run the sign-in script with no permission prompt (the skill's `allowed-tools`).
 - From 0.21.6 the skills' line for when Ergana's tools are missing says `/ergana:login`, never `/mcp` then
   `Authenticate`: only `/ergana:login` gives the hooks their token.
+- From 0.21.7 the session's end reaches Ergana for every reason, not only `/clear`: the `SessionEnd` hook sends
+  Claude Code's reason (`prompt_input_exit`, `logout`, `clear`, `resume`, `other`) and whether the session's checkout
+  is empty (`scripts/fingerprint.sh --empty`: no difference from the default branch, committed or not, and no
+  untracked file; `false` whenever git cannot tell). An exit or a logout with an empty checkout lets Ergana close the
+  session's change that has no pull request, without code; a `/clear` or a resume closes nothing.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
