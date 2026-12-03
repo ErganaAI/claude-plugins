@@ -115,7 +115,7 @@ has offer-bare-empty "$out" 'Se connecter à Ergana ?'
 has offer-bare-empty-go "$out" '"Se connecter" first'
 has offer-bare-empty-later "$out" '"Plus tard" second'
 has offer-bare-empty-login "$out" '/ergana:login skill with no argument'
-has offer-bare-marker "$out" 'ergana-auth.py" later'
+has offer-bare-marker "$out" '/ergana:login skill with the argument --later'
 out=$(ctx "$tmp/bare" en_US.UTF-8)
 has offer-bare-en "$out" 'Sign in to Ergana?'
 has offer-bare-en-go "$out" '"Sign in" first'
@@ -134,6 +134,24 @@ done
 hasnt later-bare "$(ctx "$tmp/bare" fr_FR.UTF-8)" '/ergana:login'
 hasnt later-ergana "$(ctx "$tmp/notoken" fr_FR.UTF-8)" '/ergana:login'
 has later-still-names-workspace "$(ctx "$tmp/notoken" fr_FR.UTF-8)" 'Espace Ergana : acme'
+
+# A .ergana this machine is not signed in to (0.21.5): one line the person sees (systemMessage), with the context
+# lines as additionalContext, until "Later" is chosen there. Signed in, or no .ergana: plain lines.
+# msg <output>: the systemMessage, or nothing when the output is not that JSON
+msg() { printf '%s' "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["systemMessage"]); assert "GitHub: gh=" in d["hookSpecificOutput"]["additionalContext"]' 2>/dev/null; }
+en_notice='Ergana › This repository uses the Ergana workspace acme, which is not signed in on this machine. Run /ergana:login to turn on its rules.'
+fr_notice="Ergana › Ce dépôt utilise l'espace Ergana acme, qui n'est pas connecté sur cette machine. Lancer /ergana:login pour activer ses règles."
+expect_msg() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; failed=1; fi; }
+mkrepo signedout yes
+expect_msg not-signed-in-en "$(msg "$(ctx "$tmp/signedout" en_US.UTF-8)")" "$en_notice"
+expect_msg not-signed-in-fr "$(msg "$(ctx "$tmp/signedout" fr_FR.UTF-8)")" "$fr_notice"
+has not-signed-in-offer "$(ctx "$tmp/signedout" en_US.UTF-8)" 'has no sign-in on this machine'
+hasnt not-signed-in-after-later "$(ctx "$tmp/notoken" en_US.UTF-8)" 'systemMessage'
+printf 'app.ergana.ai acme\n' >"$idx"
+out=$(ctx "$tmp/signedout" en_US.UTF-8)
+hasnt signed-in-no-notice "$out" 'systemMessage'
+hasnt signed-in-no-notice-line "$out" 'not signed in'
+hasnt no-ergana-no-notice "$(ctx "$tmp/bare" en_US.UTF-8)" 'systemMessage'
 
 # The relay key (inbox/<session>.key): 43 base64url characters, mode 0600, made once and kept, one per
 # session, and the output never shows it. The full PATH: the key needs base64 and od-free tools.

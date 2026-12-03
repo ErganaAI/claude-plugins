@@ -116,3 +116,15 @@ ergana_slug() {
 }
 
 ergana_index() { printf '%s' "${HOME:-/nonexistent}/.config/ergana/workspaces"; }
+
+# ergana_signed_in, after ergana_find: whether this machine has a sign-in for the repository's workspace: the
+# .ergana's workspace is in the index, or, with no .ergana, the index holds exactly one workspace for the origin
+# (DR-0055.D1). The index only, no network. The caller sets $here, the scripts folder.
+ergana_signed_in() {
+  if [ -n "$ergana" ]; then
+    _slug=$(ergana_slug "$ergana")
+    [ -n "$_slug" ] && grep -q " $_slug\$" "$(ergana_index)" 2>/dev/null
+  else
+    [ -n "$(python3 -I "$here/ergana-auth.py" only 2>/dev/null)" ]
+  fi
+}

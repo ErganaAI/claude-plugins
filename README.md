@@ -115,6 +115,14 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   Ergana's Sessions page folds a subagent and the plan it drives into one row, even when the subagent works in
   another repository or changes files only through Bash. The session's place is "remote" for Claude Code on the
   web (`CLAUDE_CODE_REMOTE=true`) and "ci" on a CI runner (`CI` set), both read before a codespace.
+- From 0.21.5 a repository whose `.ergana` names a workspace this machine is not signed in to shows no hook error:
+  the session start says it once, in one line the person sees ("This repository uses the Ergana workspace <slug>,
+  which is not signed in on this machine. Run /ergana:login to turn on its rules."), with the sign-in offer, until
+  « Plus tard » / "Later" is chosen in that repository. Every other hook then sends nothing and says nothing
+  (`ergana-hook.py` stops at the `ergana-not-connected` bearer), and the done gate (`scripts/stop.sh`) refuses no
+  stop in a repository with no workspace signed in on this machine (no `.ergana` and not exactly one workspace
+  signed in, or a `.ergana` not signed in): no check could run there. `/ergana:login` and "Later" (now
+  `/ergana:login --later`) run the sign-in script with no permission prompt (the skill's `allowed-tools`).
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
