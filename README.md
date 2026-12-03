@@ -9,7 +9,9 @@
    /plugin install ergana@ergana
    ```
 
-2. Run `/mcp`, choose `plugin:ergana:ergana`, then `Authenticate`. Sign in with your company's Google Workspace account.
+2. In the repository, run `/ergana:login` and sign in with your company's Google Workspace account in the browser
+   that opens. It turns on the rules before each edit, the Ergana check before the agent says it is done, and the
+   session's state on Ergana's Sessions page. `/mcp` then `Authenticate` alone connects the tools without any of these.
 
 3. Turn on updates: run `/plugin`, open the **Marketplaces** tab, select `ergana` and turn auto-update on. Claude
    Code does not update a plugin from this marketplace otherwise. With it on, a new version installs during a
@@ -17,8 +19,17 @@
 
 ## A whole team
 
-Commit this to the repository's `.claude/settings.json`. Everyone who trusts the folder gets the marketplace with
-auto-update already on, and still runs `/plugin install ergana@ergana` and step 2 once:
+Ergana's Integrations page gives these two files, with your workspace's name, to commit at the root of each
+repository. Everyone who trusts the folder gets the plugin with auto-update on and Ergana's tools allowed without a
+prompt, and still runs `/ergana:login` once. When `.claude/settings.json` exists, add the keys to it.
+
+`.ergana`:
+
+```
+workspace = <your workspace>
+```
+
+`.claude/settings.json`:
 
 ```json
 {
@@ -27,7 +38,9 @@ auto-update already on, and still runs `/plugin install ergana@ergana` and step 
       "source": { "source": "github", "repo": "ErganaAI/claude-plugins" },
       "autoUpdate": true
     }
-  }
+  },
+  "enabledPlugins": { "ergana@ergana": true },
+  "permissions": { "allow": ["mcp__plugin_ergana_ergana"] }
 }
 ```
 
@@ -115,6 +128,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   Ergana's Sessions page folds a subagent and the plan it drives into one row, even when the subagent works in
   another repository or changes files only through Bash. The session's place is "remote" for Claude Code on the
   web (`CLAUDE_CODE_REMOTE=true`) and "ci" on a CI runner (`CI` set), both read before a codespace.
+- From 0.21.5 the skills' line for when Ergana's tools are missing says `/ergana:login`, never `/mcp` then
+  `Authenticate`: only `/ergana:login` gives the hooks their token.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
