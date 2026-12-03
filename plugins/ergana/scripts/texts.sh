@@ -23,6 +23,8 @@ say() {
     fr.sign_in) _say_f='Se connecter' ;;
     en.stop_checking) _say_f="Ergana › Run Ergana's rules check before finishing." ;;
     fr.stop_checking) _say_f="Ergana › Lancer la vérification des règles d'Ergana avant de terminer." ;;
+    en.not_signed_in) _say_f="Ergana › This repository uses the Ergana workspace %s, which is not signed in on this machine. Run /ergana:login to turn on its rules." ;;
+    fr.not_signed_in) _say_f="Ergana › Ce dépôt utilise l'espace Ergana %s, qui n'est pas connecté sur cette machine. Lancer /ergana:login pour activer ses règles." ;;
     *) return 1 ;;
   esac
   # shellcheck disable=SC2059 # the format is one of the constants above

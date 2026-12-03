@@ -14,7 +14,8 @@ is a literal. A key starting with `?` is a condition, not a field: `?tool_respon
 nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
 manifest. For session_state only, unattended is a boolean: CLAUDE_CODE_ENTRYPOINT is sdk-cli or ERGANA_UNATTENDED
 is 1 (no environment value is sent); app and place are tokens of fixed sets read from the environment (where), and
-host the machine's first name label, on the person's own machine or over SSH only. No Authorization header (no workspace): exit 0, nothing sent, the token never leaves this process.
+host the machine's first name label, on the person's own machine or over SSH only. No Authorization header (no workspace): exit 0, nothing sent, the token never leaves this process. The not-connected
+bearer (a workspace not signed in on this machine, from 0.21.5): exit 0, nothing sent and nothing said, on every hook.
 
 One monotonic deadline covers the whole process: start + timeout - 1 s. The headers helper gets all of it and
 is never cut short (it ends within about 8 s by itself, DR-0056.D1); the socket timeout and a SIGALRM watchdog
@@ -325,6 +326,8 @@ def main():
         return 0
     if not isinstance(headers, dict) or not isinstance(headers.get("Authorization"), str):
         return 0  # no workspace: nothing is sent
+    if headers["Authorization"] == "Bearer ergana-not-connected":
+        return 0  # a workspace not signed in on this machine: session start said so once, no hook repeats it
     headers = {k: v for k, v in headers.items() if isinstance(v, str)}
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})

@@ -10,6 +10,10 @@ trap 'rm -rf "$tmp"' EXIT
 failed=0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export CLAUDE_PLUGIN_DATA="$tmp/data"
+# The machine's one workspace signed in (DR-0055.D1): the gate is on in a repository with no .ergana.
+unset ERGANA_AUTH_TEST ERGANA_ORIGIN
+export HOME="$tmp/home"
+mkdir -p "$HOME/.config/ergana" && printf 'app.ergana.ai acme\n' >"$HOME/.config/ergana/workspaces"
 repo="$tmp/repo"
 git init -q "$repo" && git -C "$repo" commit -q --allow-empty -m init && echo a >"$repo/f"
 mkdir "$tmp/plain" "$tmp/empty" && git init -q "$tmp/empty"
@@ -80,7 +84,7 @@ expect no-commit "$(run "$tmp/empty" false)" ""
 fake="$tmp/fake/plugins/ergana/scripts"
 mkdir -p "$fake"
 cp "$script" "$fake/stop.sh"
-cp "$here/plugins/ergana/scripts/texts.sh" "$fake/texts.sh"
+for f in texts.sh ergana-repo.sh ergana-auth.py texts.py; do cp "$here/plugins/ergana/scripts/$f" "$fake/$f"; done
 printf '#!/bin/sh\nexit 1\n' >"$fake/fingerprint.sh"
 chmod +x "$fake"/*.sh
 got=$(printf '{"session_id":"s1","cwd":"%s","stop_hook_active":false}' "$repo" | LANG=en_US.UTF-8 sh "$fake/stop.sh")
@@ -149,4 +153,17 @@ git -C "$nohead" switch -q -c feature
 printf 'b\n' >>"$nohead/app.py" && git -C "$nohead" commit -qam agent
 reset
 expect no-origin-head-committed-on-a-branch "$(run "$nohead" false)" "$en"
+# No workspace signed in for the repository on this machine (0.21.5): no check can run, nothing is gated.
+reset
+echo d >"$repo/i"
+expect gated-signed-in "$(run "$repo" false)" "$en"
+reset
+expect no-workspace "$(HOME="$tmp/nobody" run "$repo" false)" ""
+printf 'app.ergana.ai acme\napp.ergana.ai other\n' >"$HOME/.config/ergana/workspaces"
+expect two-workspaces-no-ergana "$(run "$repo" false)" ""
+printf 'workspace = nobody\n' >"$repo/.ergana" && git -C "$repo" add .ergana && git -C "$repo" commit -qm ergana
+echo e >"$repo/j"
+expect ergana-not-signed-in "$(run "$repo" false)" ""
+printf 'app.ergana.ai nobody\n' >"$HOME/.config/ergana/workspaces"
+expect ergana-signed-in "$(run "$repo" false)" "$en"
 exit $failed

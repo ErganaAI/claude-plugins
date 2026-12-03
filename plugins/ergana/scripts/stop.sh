@@ -8,7 +8,8 @@
 # runs in another checkout, such as a worktree nested in this one, never replaces it). Otherwise it
 # is refused once per fingerprint (DR-0033.D1): a continued stop passes only while the repository is exactly the one refused (refused/<session>); the
 # agent's check_done then gates. Outside a git checkout, or in one with no commit, nothing is gated
-# (DR-0032.D1), nor while the check agent runs.
+# (DR-0032.D1), nor while the check agent runs, nor without a workspace signed in for the repository on this
+# machine (0.21.5).
 # A fingerprint that cannot be computed is "unknown": changed, fail closed. No jq: the hook input is
 # matched as text. The line follows LANG only (DR-0029.D1).
 input=$(cat)
@@ -22,6 +23,13 @@ git rev-parse --verify -q HEAD >/dev/null 2>&1 || exit 0
 
 here=$(cd "$(dirname "$0")" && pwd)
 "$here/fingerprint.sh" --empty . && exit 0
+# No workspace signed in for this repository on this machine (none linked, or a .ergana not signed in): no
+# check can run, so nothing is gated (0.21.5).
+dir=$PWD
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+. "$here/ergana-repo.sh"
+ergana_find
+ergana_signed_in || exit 0
 sum=$("$here/fingerprint.sh" .) &&
   printf '%s' "$sum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || sum=unknown
 # Without a data folder it can write, the stop cannot be refused once per fingerprint: it goes

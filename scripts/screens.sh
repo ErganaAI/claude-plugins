@@ -124,6 +124,8 @@ for side in before after; do
     commit -q --no-verify --allow-empty -m init
   git -C "$proj" remote add origin https://github.com/example/project.git
   : >"$proj/.git/info/ergana-later"
+  # A scenario's scenario_setup <project> (optional): the project as it needs it before Claude Code starts.
+  if command -v scenario_setup >/dev/null 2>&1; then scenario_setup "$proj"; fi
   tmux -L "$sock" kill-server 2>/dev/null || true
   tmux -L "$sock" -f "$work/tmux.conf" new-session -d -s s -x 120 -y 40 -c "$proj" \
     env ERGANA_AUTH_TEST=1 ERGANA_ORIGIN=http://127.0.0.1:9 COLORTERM=truecolor \

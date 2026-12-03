@@ -7,6 +7,7 @@ repository with .ergana and a stored secret:
 import json
 import re
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -201,12 +202,29 @@ check("403-description", p.returncode == 1 and p.stderr.strip() == "Autre espace
 srv.mcp = (500, b"boom", [])
 p, _ = run(srv.origin, r, EDIT)
 check("http-status", p.returncode == 1 and "500" in p.stderr and "boom" not in p.stderr, p.stderr)
-# a workspace with no token: the call is made with the not-connected bearer
+# a workspace with no token (a committed .ergana, not signed in on this machine): nothing is sent, nothing
+# said, on every hook (0.21.5): session start says it once
 srv.mcp = json_reply(401, {"error": "invalid_token", "error_description": "Espace non connecté"})
 n = len(srv.calls)
 p, _ = run(srv.origin, repo("nobody"), EDIT)
-check("not-connected", p.returncode == 1 and p.stderr.strip() == "Espace non connecté" and len(srv.calls) == n + 1
-      and last(srv)["headers"].get("Authorization") == "Bearer ergana-not-connected", (p.stderr, srv.calls[n:]))
+check("not-connected", p.returncode == 0 and p.stdout == "" and p.stderr == "" and len(srv.calls) == n,
+      (p.stderr, srv.calls[n:]))
+# every hook of hooks.json that calls Ergana, in a repository with a committed .ergana not signed in here
+nobody = repo("nobody")
+subprocess.run(["git", "-C", nobody, "add", ".ergana"], check=True)
+hooks = json.load(open(os.path.join(ROOT, "plugins", "ergana", "hooks", "hooks.json")))["hooks"]
+calls = [(event, h["command"].split(None, 3)[3]) for event, groups in hooks.items() for g in groups
+         for h in g["hooks"] if "ergana-hook.py" in h["command"]]
+check("not-connected-hooks-found", len(calls) >= 10, calls)
+for event, words in calls:
+    tool, timeout, *fields = shlex.split(words)
+    hook = {"session_id": "s1", "cwd": nobody, "hook_event_name": event, "agent_id": "a1", "agent_type": "main",
+            "tool_input": {"file_path": os.path.join(nobody, "x.py"), "questions": []}, "background_tasks": [],
+            "tool_response": {"task_type": "local_agent", "task_id": "a1", "agentId": "a1"}}
+    n = len(srv.calls)
+    p, _ = run(srv.origin, nobody, fields, hook=hook, tool=tool, timeout=float(timeout))
+    check("not-connected-%s-%s" % (event, tool), p.returncode == 0 and p.stdout == "" and p.stderr == ""
+          and len(srv.calls) == n, (p.returncode, p.stderr, srv.calls[n:]))
 # no .ergana, no workspace: nothing is sent
 shutil.rmtree(os.path.join(HOME, ".config"))
 n = len(srv.calls)
