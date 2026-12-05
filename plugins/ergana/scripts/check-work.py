@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PostToolUse of begin_check: hands the batch's code to the judge (the ergana:check subagent).
 
-Ergana's begin_check answers with the batch (`judge`: [{path, sha256, rules}], in the order to
+Ergana's begin_check answers with the batch (`judge`: [{path, sha256}], in the order to
 judge) and says its code follows the answer, as Ergana's plugin prepared it (check-prepare.py, the
 check folder $CLAUDE_PLUGIN_DATA/check/<session>.<checkout>/). This hook replaces the answer with
 the answer followed by that code (updatedToolOutput, and updatedMCPToolOutput for a Claude Code that

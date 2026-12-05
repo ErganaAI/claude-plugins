@@ -87,6 +87,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   deleted after the check is recorded, or within a day. A verdict that does not carry the nonce of the code the subagent
   was handed is refused. `check-input.py` builds the two check tools' input from known fields only, so the file list
   and the check's id never come from the agent.
+  Ergana remembers, per connection and for 7 days, which file and rule pairs complied, keyed by hashes (never a path or code), so
+  a re-check judges only what changed; it forgets them at once when the connection is revoked.
 - While a session is idle, a background listener (`scripts/inbox.sh`, started by the Stop hook, one per session) holds a
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
   another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
