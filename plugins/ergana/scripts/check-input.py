@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""PreToolUse (through ergana-tools.sh) of begin_check and record_check: builds the call's input.
+
+Usage: python3 -I check-input.py <begin_check|record_check> --session <id> --cwd <folder>
+           [--agent-id <id>] [--fingerprint <64 hex>]
+with the input the shell script built on stdin. It prints the hook's answer: updatedInput, or a deny
+with its reason. The input is rebuilt from known fields only, so what the agent typed under any other
+name, and any `files`, `left_out`, `left_out_count`, `diff`, `check_id` or `agent_id` whatever its
+JSON type, never reaches Ergana: those come from the plugin.
+
+begin_check: runs check-prepare.py (its refusal denies the call with its reason), clears the stored
+nonce (a new batch is served a new one), then adds `files`, `left_out`, `left_out_count` and `diff`
+from the check folder, `check_id` once the folder holds one, and `agent_id` from the hook input.
+record_check: denied when the folder holds no files.json (begin_check was not called, or the check
+was recorded already); a record_check with verdicts is denied unless its `code_nonce` is the nonce
+check-work.py stored for the batch it served (the judge saw no code otherwise); one with no verdicts
+(nothing left to judge) needs none; `code_nonce` is dropped. It adds `files`, `diff` and `check_id`.
+Both are denied when the serialized input would pass 240,000 bytes: Ergana's /mcp takes 262,144,
+and a full batch's verdicts need the room left.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+LIMIT_BYTES = 240_000
+HERE = os.path.dirname(os.path.abspath(__file__))
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def deny(reason):
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    )
+    return 0
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_str(value):
+    return isinstance(value, str)
+
+
+# The fields an agent's call may carry, with their JSON types (Ergana's BeginCheckInput and
+# RecordCheckInput; branch and repo are the shell script's, not the agent's).
+BEGIN = {"session_id": is_str, "part": is_int, "full": lambda v: isinstance(v, bool)}
+RECORD = {
+    "session_id": is_str,
+    "edit_seq": is_int,
+    "diff_sha256": is_str,
+    "base_sha": is_str,
+    "verdicts": lambda v: isinstance(v, list),
+    "code_nonce": is_str,
+    "branch": is_str,
+    "repo": is_str,
+}
+
+
+def read(folder, name):
+    try:
+        with open(os.path.join(folder, name), encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def folder_of(data, session, cwd):
+    try:
+        key = subprocess.run(
+            [os.path.join(HERE, "fingerprint.sh"), "--key", "."],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return os.path.join(data, "check", f"{session}.{key}") if key.isdigit() else None
+
+
+def prepare(session, cwd, fingerprint):
+    """check-prepare.py's answer (a dict) or a reason (a string)."""
+    argv = [sys.executable, "-I", os.path.join(HERE, "check-prepare.py"), "--session", session]
+    argv += ["--cwd", cwd]
+    if fingerprint:
+        argv += ["--fingerprint", fingerprint]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=58)
+    except (OSError, subprocess.SubprocessError):
+        return "Ergana's plugin could not prepare the change's files in time: try again."
+    try:
+        out = json.loads(done.stdout)
+    except ValueError:
+        return "Ergana's plugin could not prepare the change's files: try again."
+    if done.returncode != 0 or not isinstance(out, dict) or "error" in out:
+        reason = out.get("error") if isinstance(out, dict) else None
+        return f"Ergana's check could not prepare the change: {reason or 'unknown error'}"
+    return out
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tool", choices=("begin_check", "record_check"))
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--cwd", default="")
+    parser.add_argument("--agent-id", default="")
+    parser.add_argument("--fingerprint", default="")
+    args = parser.parse_args(argv)
+    try:
+        given = json.loads(sys.stdin.read())
+    except ValueError:
+        given = None
+    if not isinstance(given, dict):
+        return deny("Ergana could not read this call: its input is not an object. Try again.")
+    data = os.environ.get("CLAUDE_PLUGIN_DATA", "")
+    if not data:
+        return deny("Ergana's plugin has no data folder, so the check cannot run.")
+    if not (args.cwd and os.path.isdir(args.cwd)):
+        return deny("Ergana could not read this call: no working folder. Try again.")
+    folder = folder_of(data, args.session, args.cwd)
+    if folder is None:
+        return deny("Ergana's check needs a git repository: this folder is in none.")
+    known = BEGIN if args.tool == "begin_check" else RECORD
+    new = {k: v for k, v in given.items() if k in known and known[k](v)}
+    new["session_id"] = args.session
+    if args.tool == "begin_check":
+        prepared = prepare(args.session, args.cwd, args.fingerprint)
+        if isinstance(prepared, str):
+            return deny(prepared)
+        try:
+            os.remove(os.path.join(folder, "nonce"))  # the stored nonce is of the last batch
+        except OSError:
+            pass
+        new["files"] = prepared["files"]
+        new["left_out"] = prepared["left_out"]
+        new["left_out_count"] = prepared["left_out_count"]
+        if prepared.get("diff") is not None:
+            new["diff"] = prepared["diff"]
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.agent_id or ""):
+            new["agent_id"] = args.agent_id
+    else:
+        stored = read(folder, "files.json")
+        try:
+            files = json.loads(stored)["files"] if stored else None
+        except (ValueError, KeyError, TypeError):
+            files = None
+        if files is None:
+            return deny(
+                "Ergana's plugin holds no prepared files for this check (begin_check was not"
+                " called for this change, or it was recorded already): call begin_check first."
+            )
+        verdicts = new.get("verdicts")
+        nonce = (read(folder, "nonce") or "").strip()
+        if verdicts:
+            typed = new.get("code_nonce")
+            if not nonce or typed != nonce:
+                return deny(
+                    "Ergana's plugin refuses verdicts that do not carry the nonce of the code you"
+                    " were given: judge the code that follows begin_check's answer (or the file it"
+                    " names), then pass its nonce as code_nonce. If no code followed, call"
+                    " begin_check again."
+                )
+        new.pop("code_nonce", None)
+        new["files"] = files
+        diff = read(folder, "diff.txt")
+        if diff:
+            new["diff"] = diff
+    check_id = (read(folder, "check_id") or "").strip()
+    if check_id:
+        new["check_id"] = check_id
+    text = json.dumps(new, ensure_ascii=True, separators=(",", ":"))
+    size = len(text.encode("utf-8"))
+    if size > LIMIT_BYTES:
+        return deny(
+            f"This check's request would be {size} bytes, past the {LIMIT_BYTES} Ergana takes: the"
+            " change holds too many files or verdicts for one check. Split the change, or leave"
+            " out files that are not part of it."
+        )
+    print(
+        json.dumps(
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}},
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

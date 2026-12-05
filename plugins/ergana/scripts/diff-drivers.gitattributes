@@ -1,0 +1,50 @@
+# Git's built-in diff drivers by extension, so that `git diff --function-context` (check-prepare.py)
+# finds the function or class a change sits in. It is passed as core.attributesFile: the
+# repository's own .gitattributes still come first. A driver a git version lacks falls back to
+# git's default.
+*.py diff=python
+*.pyi diff=python
+*.go diff=golang
+*.java diff=java
+*.kt diff=kotlin
+*.kts diff=kotlin
+*.rs diff=rust
+*.c diff=cpp
+*.h diff=cpp
+*.cc diff=cpp
+*.cpp diff=cpp
+*.cxx diff=cpp
+*.hh diff=cpp
+*.hpp diff=cpp
+*.hxx diff=cpp
+*.js diff=cpp
+*.jsx diff=cpp
+*.mjs diff=cpp
+*.cjs diff=cpp
+*.ts diff=cpp
+*.tsx diff=cpp
+*.mts diff=cpp
+*.cts diff=cpp
+*.vue diff=cpp
+*.svelte diff=cpp
+*.cs diff=csharp
+*.php diff=php
+*.rb diff=ruby
+*.rake diff=ruby
+*.gemspec diff=ruby
+*.m diff=objc
+*.mm diff=objc
+*.pl diff=perl
+*.pm diff=perl
+*.sh diff=bash
+*.bash diff=bash
+*.html diff=html
+*.htm diff=html
+*.css diff=css
+*.scss diff=css
+*.md diff=markdown
+*.ex diff=elixir
+*.exs diff=elixir
+*.tex diff=tex
+*.f90 diff=fortran
+*.scm diff=scheme
