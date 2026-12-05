@@ -88,3 +88,93 @@ if [ -z "$c" ] || [ -z "$b" ] || [ "$c" -ge "$b" ]; then
   exit 1
 fi
 echo "ok   login skill checks the connection before the browser sentence"
+# The check tools (0.22.0, N6): the general Ergana entry leaves begin_check and record_check to their own
+# entry, which waits 60 seconds for the plugin to prepare the change and blocks on a failure; each Ergana tool
+# is matched by exactly one ergana-tools.sh entry; the code the check agent reads is the plugin's.
+python3 - "$here/plugins/ergana/hooks/hooks.json" "$here/plugins/ergana/agents/check.md" <<'PY'
+import json, re, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+tools = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent", "subagent_stop",
+         "report_step", "next_step", "record_step", "open_change", "report_change", "abandon_change", "get_messages",
+         "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks"]
+entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
+bad = []
+for tool in tools:
+    name = "mcp__plugin_ergana_ergana__" + tool
+    # Claude Code's matcher: a regular expression, tried on the whole name or searched in it
+    for how in (re.search, re.fullmatch):
+        hit = [g["matcher"] for g in entries if how(g["matcher"], name)]
+        want = 1
+        if len(hit) != want:
+            bad.append(f"{tool} ({how.__name__}): {len(hit)} ergana-tools.sh entries match: {hit}")
+checks = [g for g in entries if re.search(g["matcher"], "mcp__plugin_ergana_ergana__begin_check")]
+if len(checks) != 1 or not re.search(checks[0]["matcher"], "mcp__plugin_ergana_ergana__record_check"):
+    bad.append("begin_check and record_check do not share one entry")
+else:
+    hook = checks[0]["hooks"][0]
+    if hook.get("timeout") != 60 or hook.get("onFailure") != "block" or hook.get("type") != "command":
+        bad.append(f"the check tools' entry is not a 60-second blocking command hook: {hook}")
+general = [g for g in entries if g is not checks[0]]
+if len(general) != 1 or general[0]["hooks"][0].get("timeout") != 10:
+    bad.append(f"the general entry changed: {general}")
+post = [g for g in hooks["PostToolUse"] if "check-work.py" in json.dumps(g)]
+if len(post) != 1 or post[0]["matcher"] != "mcp__plugin_ergana_ergana__begin_check" or any(
+        re.search(g.get("matcher", "^$"), "mcp__plugin_ergana_ergana__begin_check") and "cleared.sh" in json.dumps(g)
+        for g in hooks["PostToolUse"]):
+    bad.append(f"check-work.py is not begin_check's own PostToolUse hook: {post}")
+reads = [g for g in hooks["PreToolUse"] if g.get("matcher") == "Read"]
+if len(reads) != 1 or "check-read.sh" not in reads[0]["hooks"][0]["command"]:
+    bad.append(f"no Read hook for the check agent: {reads}")
+agent = open(sys.argv[2]).read()
+tools_line = re.search(r"^tools: (.*)$", agent, re.M).group(1)
+if tools_line != "Read, mcp__plugin_ergana_ergana__begin_check, mcp__plugin_ergana_ergana__record_check":
+    bad.append(f"the check agent's tools are not Read and the two check tools: {tools_line}")
+if bad:
+    print("FAIL check hooks:", *bad, sep="\n  ")
+    sys.exit(1)
+print("ok   one ergana-tools.sh entry per tool; the check tools' own is a 60-second blocking hook; check-work.py on begin_check; the check agent has Read and the two check tools only")
+PY
+[ $? -eq 0 ] || exit 1
+# check-read.sh: the check agent reads only the prepared code of this session's check folders
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+data="$tmp/data"
+mkdir -p "$data/check/s1.111" "$data/check/s2.222" "$tmp/elsewhere"
+printf 'code\n' >"$data/check/s1.111/work.md"
+printf 'code\n' >"$data/check/s1.111/abc.diff"
+printf 'code\n' >"$data/check/s2.222/work.md"
+printf 'secret\n' >"$tmp/elsewhere/secret.txt"
+ln -s "$tmp/elsewhere/secret.txt" "$data/check/s1.111/link.md"
+ln -s "$tmp/elsewhere" "$data/check/s1.111/linkdir"
+read_hook() { # <agent_type> <file_path> [session]
+  printf '{"session_id":"%s","cwd":"%s","agent_type":"%s","tool_name":"Read","tool_input":{"file_path":"%s"}}' \
+    "${3:-s1}" "$tmp" "$1" "$2" | CLAUDE_PLUGIN_DATA="$data" sh "$here/plugins/ergana/scripts/check-read.sh"
+}
+failed=0
+want() { # <name> <output> <allow|deny|silent>
+  case $3 in
+    allow) case $2 in *'"permissionDecision":"allow"'*) echo "ok   $1"; return ;; esac ;;
+    deny) case $2 in *'"permissionDecision":"deny"'*) echo "ok   $1"; return ;; esac ;;
+    silent) [ -z "$2" ] && { echo "ok   $1"; return; } ;;
+  esac
+  echo "FAIL $1: got '$2', want $3"; failed=1
+}
+want read-work-md-allowed "$(read_hook ergana:check "$data/check/s1.111/work.md")" allow
+want read-prepared-diff-allowed "$(read_hook ergana:check "$data/check/s1.111/abc.diff")" allow
+want read-other-session-denied "$(read_hook ergana:check "$data/check/s2.222/work.md")" deny
+want read-elsewhere-denied "$(read_hook ergana:check "$tmp/elsewhere/secret.txt")" deny
+want read-etc-passwd-denied "$(read_hook ergana:check /etc/passwd)" deny
+want read-dotdot-denied "$(read_hook ergana:check "$data/check/s1.111/../../../elsewhere/secret.txt")" deny
+want read-dotdot-into-other-session-denied "$(read_hook ergana:check "$data/check/s1.111/../s2.222/work.md")" deny
+want read-symlink-out-denied "$(read_hook ergana:check "$data/check/s1.111/link.md")" deny
+want read-symlinked-folder-denied "$(read_hook ergana:check "$data/check/s1.111/linkdir/secret.txt")" deny
+want read-folder-itself-denied "$(read_hook ergana:check "$data/check/s1.111")" deny
+want read-missing-denied "$(read_hook ergana:check "$data/check/s1.111/nope.md")" deny
+want read-the-check-root-denied "$(read_hook ergana:check "$data/check")" deny
+want read-relative-denied "$(read_hook ergana:check "work.md")" deny
+want read-session-prefix-not-enough "$(read_hook ergana:check "$data/check/s1.111/work.md" s)" deny
+want read-no-path-denied "$(printf '{"session_id":"s1","agent_type":"ergana:check","tool_input":{}}' | CLAUDE_PLUGIN_DATA="$data" sh "$here/plugins/ergana/scripts/check-read.sh")" deny
+want read-other-agents-untouched "$(read_hook general-purpose /etc/passwd)" silent
+want read-main-conversation-untouched "$(read_hook "" /etc/passwd)" silent
+want read-garbage-input-silent "$(printf 'nope' | CLAUDE_PLUGIN_DATA="$data" sh "$here/plugins/ergana/scripts/check-read.sh")" silent
+[ $failed -eq 0 ]

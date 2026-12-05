@@ -73,6 +73,20 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - Your team's rules reach your agent before it changes code, so it follows them from the first edit.
 - Before finishing, your agent checks its change against those rules. If something is off, it fixes it first. A
   checkout with nothing to check (no change from its base, no new file) finishes without it, from 0.19.6.
+- From 0.22.0 the check is made file by file, and the plugin prepares the code for it on your machine
+  (`scripts/check-prepare.py`, standard library and git 2.28 or later). When the check starts it lists the change
+  (git's diff from the base, `git merge-base HEAD origin/HEAD` else HEAD, and the untracked files git does not ignore),
+  leaves out lock files, files the base commit's `.gitattributes` mark `linguist-generated` (so mark the path of
+  generated code there, ahead of time: a file's own header counts only at the base commit), files whose first lines at
+  the base say auto-generated, `@generated`, "Code generated" or DO NOT EDIT, and files that were binary at the base,
+  and prepares each other file's diff with git's function context (every changed function whole). A new binary file
+  (not a source code extension) shows its header only. The prepared code is kept in the plugin's data folder
+  (`check/<session>.<checkout>/`, readable by you alone), handed to the `ergana:check` subagent with Ergana's answer
+  (or as a file it reads, `work.md`, past 40,000 characters; a file past 1,000,000 characters refuses the check, naming
+  it), read by nothing else (the subagent's tools are Read, limited to that folder, and Ergana's two check tools), and
+  deleted after the check is recorded, or within a day. A verdict that does not carry the nonce of the code the subagent
+  was handed is refused. `check-input.py` builds the two check tools' input from known fields only, so the file list
+  and the check's id never come from the agent.
 - While a session is idle, a background listener (`scripts/inbox.sh`, started by the Stop hook, one per session) holds a
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
   another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
@@ -178,7 +192,12 @@ Besides the tool calls, a session sends Ergana:
 - its git branch, the session's name and the name of the session's folder (none for a home folder);
 - the path of each file the agent edits, as Claude Code gives it: Ergana reduces it on arrival to its place in the
   repository and never keeps or logs it;
-- hashes of the checkout and of its changes, never the code itself.
+- hashes of the checkout and of its changes, never the code itself;
+- from 0.22.0, with the rules check: each changed file's path, the sha256 and length of its prepared diff, the names
+  of the files left out and why (lock, generated, binary) and, only when the change suppresses a linter code or edits a
+  linter's configuration, the lines that say so (each file's `+++ b/` line, the added lines carrying `noqa` or
+  `eslint-disable`, and the lines naming `ruff` in `ruff.toml`, `.ruff.toml`, `eslint.config.*` and `pyproject.toml`).
+  The code of the change reaches the checking subagent's conversation, as the rest of the session does, and nothing else.
 
 From 0.15.0 no other absolute path leaves the machine.
 From 0.17.0 the repository's headers (origin, branch, root hash, folder name) go only with a workspace token, or when
