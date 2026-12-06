@@ -143,6 +143,12 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   is empty (`scripts/fingerprint.sh --empty`: no difference from the default branch, committed or not, and no
   untracked file; `false` whenever git cannot tell). An exit or a logout with an empty checkout lets Ergana close the
   session's change that has no pull request, without code; a `/clear` or a resume closes nothing.
+- From 0.21.8 a pull into the session's checkout no longer makes the done gate refuse its stop: with no diff from
+  `git merge-base HEAD origin/HEAD`, the fingerprint (`scripts/fingerprint.sh`) hashes `-` in place of that base, so
+  a fast-forward that only moves the base, by this session or another one sharing the checkout, leaves it as it was
+  at the session's start, untracked files included. A diff keeps its base, and so does the `HEAD` fallback with no
+  `origin/HEAD`, where a commit shows only as `HEAD` that moved. A session running when the plugin updates may see
+  one refused stop, since its start was taken by 0.21.7.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

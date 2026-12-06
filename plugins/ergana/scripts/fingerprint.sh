@@ -2,7 +2,8 @@
 # The repository's fingerprint: the sha256 of its working state as Ergana's rules check judges it,
 # so the done gate lets a stop through when nothing changed since the last passing check (server
 # docs/done-gate.md, F1). Usage: fingerprint.sh [folder]. It hashes, from the checkout's top level:
-# the top level's path and the base's sha (base: `git merge-base HEAD origin/HEAD`, else HEAD),
+# the top level's path and the base's sha (base: `git merge-base HEAD origin/HEAD`, else HEAD; "-"
+# in place of a merge base with no diff from it, so a pull that only moves the base changes nothing),
 # one per line, then `git diff --binary <base>` (committed on the branch and not committed yet),
 # then the untracked files git does not ignore: their names, then their blob hashes. A write
 # outside the checkout, or to an ignored file, leaves it as it was, and so does any work in another
@@ -20,7 +21,8 @@
 # tell refuses. It has no HEAD fallback: with no origin/HEAD (a remote never fetched since it was
 # added, or no remote), or when git finds no merge base (a shallow clone, unrelated histories), HEAD
 # as the base would hide committed work, so it exits 1 (review R1, R2). The fingerprint keeps its
-# HEAD fallback, unchanged: it is compared byte for byte with the session's start and the server's
+# HEAD fallback, and on it the base's sha even with no diff (a commit shows only as HEAD that moved):
+# it is compared byte for byte with the session's start and the server's
 # check hash.
 set -u
 if [ "${1:-}" = --timed ]; then
@@ -56,11 +58,22 @@ if [ -n "$empty" ]; then
   left=$(printf '%s\n' "$untracked" | files) && [ -z "$left" ] || exit 1
   exit 0
 fi
-base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git rev-parse --verify -q HEAD) || exit 1
+if base=$(git merge-base HEAD origin/HEAD 2>/dev/null) && [ -n "$base" ]; then
+  # With no diff from a real merge base, the checkout holds nothing beyond origin's default branch,
+  # whatever that base is (as --empty judges it): a pull or a fetch that only moves the base is no
+  # change, so the base is hashed as "-" (0.21.8). A diff keeps its base, since a rebase changes it.
+  # A git error here is not "no diff": the base stays, and the diff below fails on its own.
+  shown=$base
+  git diff --quiet --no-ext-diff --no-textconv "$base" 2>/dev/null && shown=-
+else
+  # The HEAD fallback keeps its base: there, a commit shows only as a base that moved.
+  base=$(git rev-parse --verify -q HEAD) || exit 1
+  shown=$base
+fi
 state=$(mktemp) && names=$(mktemp) && paths=$(mktemp) || exit 1
 trap 'rm -f "$state" "$names" "$paths"' EXIT
 {
-  printf '%s\n%s\n' "$top" "$base" &&
+  printf '%s\n%s\n' "$top" "$shown" &&
     git diff --binary --no-ext-diff --no-textconv "$base" &&
     git ls-files --others --exclude-standard >"$names" && files <"$names" &&
     git ls-files --others --exclude-standard -z >"$names" && files -z <"$names" >"$paths" &&
