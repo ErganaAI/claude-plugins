@@ -261,16 +261,18 @@ rm -f "$r2/fixtures big.json"
 # other agents' calls and the main conversation never reach check-input
 has check-tool-not-for-main-conversation "$(printf '{"session_id":"s1","cwd":"%s","agent_type":"","tool_name":"mcp__plugin_ergana_ergana__begin_check","tool_input":{"session_id":"x"}}' "$r2" | sh "$script")" 'ergana:check subagent only'
 # the request limit: long paths near the cap pass, past 240,000 bytes the call is denied with its reason
+# (three 240-character folders: macOS refuses absolute paths past 1,024 characters, and its
+# temporary folder alone takes about 100)
 long=$(awk 'BEGIN { for (i = 0; i < 240; i++) printf "d"; }')
-deep="$r2/$long/$long/$long/$long"
+deep="$r2/$long/$long/$long"
 mkdir -p "$deep"
 n=0
-while [ $n -lt 150 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
+while [ $n -lt 200 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
 out=$(chk begin_check '{"session_id":"x"}')
 size=$(py "$out" 'len(json.dumps(d["hookSpecificOutput"]["updatedInput"],separators=(",",":")).encode())')
 [ "$size" -gt 150000 ] && [ "$size" -lt 240000 ] && has begin-long-paths-near-the-cap-pass "$out" '"updatedInput"' || { echo "FAIL begin-long-paths-near-the-cap-pass: $size"; failed=1; }
-n=150
-while [ $n -lt 330 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
+n=200
+while [ $n -lt 320 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
 out=$(chk begin_check '{"session_id":"x"}')
 has begin-past-240000-denied "$out" '"permissionDecision":"deny"'
 has begin-past-240000-says-why "$out" 'past the 240000'
