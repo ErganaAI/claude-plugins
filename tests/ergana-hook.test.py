@@ -508,7 +508,7 @@ check("end-back-to-empty", ended().get("empty") is True)
 subprocess.run(["git", "-C", home, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD"], check=True)
 check("end-no-origin-head-not-empty", ended().get("empty") is False)
 
-# 9 a commit, a push or a pull request from the shell (0.22.0): its kind and its checkout's branch, origin and root
+# 9 a commit, a push or a pull request from the shell (0.23.0): its kind and its checkout's branch, origin and root
 # hash, found through -C or a leading cd; the command line never leaves the machine
 srv.mcp = (200, ok_body("{}"), [("Content-Type", "application/json")])
 store(srv.origin)
