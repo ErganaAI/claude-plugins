@@ -1,6 +1,7 @@
 #!/bin/sh
 # plugins/ergana/scripts/ergana-tools.sh: the fingerprints kept for cleared.sh, record_check denied
-# when the repository moved since begin_check, and check_done's origin flag:
+# when the repository moved since begin_check, check_done's origin flag, and the two check tools' input
+# (check-input.py: the prepared files, the check's id, the nonce of the code, the size limit):
 #   sh tests/ergana-tools.test.sh
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -170,4 +171,119 @@ call begin_check >/dev/null
 has record-check-branch "$(call record_check)" '"branch":"feat/login"'
 git -C "$repo" checkout -q --detach
 hasnt check-done-detached "$(call check_done "")" '"branch"'
+
+# ---- the check tools' input (0.22.0): prepared by the plugin, never typed by the agent ----------------
+# chk <tool> <tool_input JSON> [cwd]: the hook's answer for the ergana:check subagent, agent id "ag1"
+chk() {
+  printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","agent_type":"ergana:check","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":%s}' \
+    "${3:-$r2}" "$1" "$2" | sh "$script"
+}
+# py <json> <python expression over d>: the expression's value, printed as JSON
+py() { printf '%s' "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(eval(sys.argv[1])))' "$2"; }
+r2="$tmp/r2"
+git init -q "$r2" && git -C "$r2" commit -q --allow-empty -m init
+export CLAUDE_PLUGIN_DATA="$tmp/data2"
+mkdir -p "$CLAUDE_PLUGIN_DATA"
+printf 'x = 1\n' >"$r2/a.py"
+printf 'lock\n' >"$r2/uv.lock"
+key2=$("$fp" --key "$r2")
+folder="$CLAUDE_PLUGIN_DATA/check/s1.$key2"
+# agent-typed fields of every JSON type are dropped, the plugin's values are put instead; known fields stay
+out=$(chk begin_check '{"session_id":"x","part":2,"files":"evil","left_out":5,"left_out_count":"x","diff":{"a":1},"check_id":123,"agent_id":["a"],"full":true,"cwd":"/a","other":1}')
+expect begin-files-are-the-plugins "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["files"][0]["path"]')" '"a.py"'
+expect begin-left-out-is-the-plugins "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["left_out"]')" '[{"path": "uv.lock", "why": "lock"}]'
+expect begin-left-out-count "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["left_out_count"]')" '1'
+expect begin-known-fields-only "$(py "$out" 'sorted(d["hookSpecificOutput"]["updatedInput"])')" '["agent_id", "files", "full", "left_out", "left_out_count", "part", "session_id"]'
+expect begin-agent-id-from-the-hook "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["agent_id"]')" '"ag1"'
+expect begin-session-is-this-ones "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["session_id"]')" '"s1"'
+expect begin-no-diff-without-suppression "$(py "$out" '"diff" in d["hookSpecificOutput"]["updatedInput"]')" 'false'
+expect begin-no-check-id-yet "$(py "$out" '"check_id" in d["hookSpecificOutput"]["updatedInput"]')" 'false'
+hasnt begin-no-evil "$out" evil
+sha=$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["files"][0]["sha256"]' | tr -d '"')
+[ -f "$folder/$sha.diff" ] && echo "ok   begin-prepared-the-folder" || { echo "FAIL begin-prepared-the-folder"; failed=1; }
+# the check's id follows the calls once the folder holds one (check-work.py keeps it); the agent's is dropped
+printf '0b7f1f3e-7a43-4c63-8a39-5b2c7f6f0a11\n' >"$folder/check_id"
+out=$(chk begin_check '{"session_id":"x","check_id":"11111111-1111-1111-1111-111111111111"}')
+expect check-id-follows "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["check_id"]')" '"0b7f1f3e-7a43-4c63-8a39-5b2c7f6f0a11"'
+# a stale nonce is cleared by the next begin_check
+printf '0123456789abcdef\n' >"$folder/nonce"
+chk begin_check '{"session_id":"x"}' >/dev/null
+[ ! -e "$folder/nonce" ] && echo "ok   begin-clears-the-stored-nonce" || { echo "FAIL begin-clears-the-stored-nonce"; failed=1; }
+# suppression lines go as diff, from diff.txt
+printf 'y = 2  # noqa: E501\n' >"$r2/b.py"
+out=$(chk begin_check '{"session_id":"x"}')
+has begin-diff-carries-suppressions "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"].get("diff")')" 'noqa: E501'
+rm -f "$r2/b.py"
+# record_check: the prepared files, the check's id and the diff go with it; verdicts need the nonce of the code
+V='[{"rule":"DR-1@1","verdict":"complies","file":"a.py"}]'
+chk begin_check '{"session_id":"x"}' >/dev/null
+printf '0b7f1f3e-7a43-4c63-8a39-5b2c7f6f0a11\n' >"$folder/check_id"
+out=$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$V"',"files":"evil","check_id":"nope","diff":"evil","code_nonce":"0123456789abcdef"}')
+has record-verdicts-without-served-nonce-denied "$out" '"permissionDecision":"deny"'
+has record-denial-says-why "$out" 'nonce of the code'
+printf '0123456789abcdef\n' >"$folder/nonce"
+out=$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$V"',"files":"evil","check_id":"nope","diff":"evil","code_nonce":"0123456789abcdef"}')
+expect record-with-the-nonce-passes "$(py "$out" 'sorted(d["hookSpecificOutput"]["updatedInput"])')" '["base_sha", "branch", "check_id", "diff_sha256", "edit_seq", "files", "session_id", "verdicts"]'
+expect record-files-are-the-plugins "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["files"][0]["path"]')" '"a.py"'
+expect record-check-id-is-the-plugins "$(py "$out" 'd["hookSpecificOutput"]["updatedInput"]["check_id"]')" '"0b7f1f3e-7a43-4c63-8a39-5b2c7f6f0a11"'
+hasnt record-code-nonce-dropped "$out" code_nonce
+hasnt record-no-evil "$out" evil
+has record-wrong-nonce-denied "$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$V"',"code_nonce":"ffffffffffffffff"}')" '"permissionDecision":"deny"'
+has record-missing-nonce-denied "$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$V"'}')" '"permissionDecision":"deny"'
+rm -f "$folder/nonce"
+has record-no-nonce-stored-denied "$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$V"',"code_nonce":"0123456789abcdef"}')" '"permissionDecision":"deny"'
+out=$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":[]}')
+has record-nothing-left-passes-without-nonce "$out" '"updatedInput"'
+has record-nothing-left-carries-files "$out" '"files":[{"path":"a.py"'
+out=$(chk record_check '{"session_id":"x","edit_seq":3}')
+hasnt record-no-verdicts-field-not-denied "$out" deny
+# record_check without its prepared list is refused
+rm -rf "$CLAUDE_PLUGIN_DATA/check"
+out=$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":[]}')
+has record-without-files-json-denied "$out" '"permissionDecision":"deny"'
+has record-without-files-json-says-why "$out" 'begin_check first'
+# a preparation that fails refuses begin_check with its reason
+notgit="$tmp/notgit"
+mkdir -p "$notgit"
+out=$(chk begin_check '{"session_id":"x"}' "$notgit")
+has begin-no-repository-denied "$out" '"permissionDecision":"deny"'
+has begin-no-repository-reason "$out" 'git repository'
+out=$(chk begin_check '{"session_id":"x"}' "$tmp/does-not-exist")
+has begin-no-folder-denied "$out" '"permissionDecision":"deny"'
+# a file past the limit refuses it, naming the file; the reason is valid JSON
+awk 'BEGIN { for (i = 0; i < 13000; i++) print "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" }' >"$r2/fixtures big.json"
+out=$(chk begin_check '{"session_id":"x"}')
+has begin-too-large-denied "$out" '"permissionDecision":"deny"'
+has begin-too-large-names-the-file "$out" 'fixtures big.json'
+expect begin-too-large-json-valid "$(py "$out" '"fixtures big.json" in d["hookSpecificOutput"]["permissionDecisionReason"]')" 'true'
+[ ! -d "$CLAUDE_PLUGIN_DATA/check/s1.$key2" ] && echo "ok   failed-preparation-leaves-no-folder" || { echo "FAIL failed-preparation-leaves-no-folder"; failed=1; }
+rm -f "$r2/fixtures big.json"
+# other agents' calls and the main conversation never reach check-input
+has check-tool-not-for-main-conversation "$(printf '{"session_id":"s1","cwd":"%s","agent_type":"","tool_name":"mcp__plugin_ergana_ergana__begin_check","tool_input":{"session_id":"x"}}' "$r2" | sh "$script")" 'ergana:check subagent only'
+# the request limit: long paths near the cap pass, past 240,000 bytes the call is denied with its reason
+# (three 240-character folders: macOS refuses absolute paths past 1,024 characters, and its
+# temporary folder alone takes about 100)
+long=$(awk 'BEGIN { for (i = 0; i < 240; i++) printf "d"; }')
+deep="$r2/$long/$long/$long"
+mkdir -p "$deep"
+n=0
+while [ $n -lt 200 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
+out=$(chk begin_check '{"session_id":"x"}')
+size=$(py "$out" 'len(json.dumps(d["hookSpecificOutput"]["updatedInput"],separators=(",",":")).encode())')
+[ "$size" -gt 150000 ] && [ "$size" -lt 240000 ] && has begin-long-paths-near-the-cap-pass "$out" '"updatedInput"' || { echo "FAIL begin-long-paths-near-the-cap-pass: $size"; failed=1; }
+n=200
+while [ $n -lt 320 ]; do printf 'x\n' >"$deep/f$n.txt"; n=$((n + 1)); done
+out=$(chk begin_check '{"session_id":"x"}')
+has begin-past-240000-denied "$out" '"permissionDecision":"deny"'
+has begin-past-240000-says-why "$out" 'past the 240000'
+rm -rf "$r2/$long"
+# a record_check whose verdicts would pass the limit is denied too
+chk begin_check '{"session_id":"x"}' >/dev/null
+printf '0123456789abcdef\n' >"$folder/nonce"
+big=$(awk 'BEGIN { printf "["; for (i = 0; i < 400; i++) { if (i) printf ","; printf "{\"rule\":\"DR-1@1\",\"verdict\":\"violates\",\"file\":\"a.py\",\"line\":1,\"reason\":\""; for (j = 0; j < 700; j++) printf "r"; printf "\"}" } printf "]" }')
+out=$(chk record_check '{"session_id":"x","edit_seq":3,"verdicts":'"$big"',"code_nonce":"0123456789abcdef"}')
+has record-past-240000-denied "$out" '"permissionDecision":"deny"'
+has record-past-240000-says-why "$out" 'past the 240000'
+unset CLAUDE_PLUGIN_DATA
+export CLAUDE_PLUGIN_DATA="$tmp/data"
 exit $failed

@@ -26,7 +26,13 @@
 #   read adds none;
 # - record_check's base_sha and diff_sha256 are computed here: the base is
 #   `git merge-base HEAD origin/HEAD` (else HEAD), the hash the repository's fingerprint, so a
-#   stop's fingerprint equals its check's when nothing changed.
+#   stop's fingerprint equals its check's when nothing changed;
+# - the two check tools' input is finally built by check-input.py (0.22.0), from known fields only:
+#   begin_check prepares the change's files (check-prepare.py) and is denied, with the reason, when
+#   that fails; both carry the files, the left-out list and the suppression lines the plugin
+#   prepared, the check's id and (begin_check) the agent's id, whatever the agent typed; a
+#   record_check with verdicts must carry the nonce of the code the judge was handed
+#   (check-work.py); an input past 240,000 bytes is denied.
 # The changed input goes back as updatedInput, which replaces the tool's whole input, so the
 # input is rewritten as text: no jq. A key matched only after `{` or `,` cannot sit inside a JSON
 # string (a quote there is escaped). The hook's own fields are read with the tool's input cut
@@ -118,6 +124,7 @@ sent() {
   [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && file=$(kept "$tool") &&
     mkdir -p "$CLAUDE_PLUGIN_DATA/sent" 2>/dev/null && printf '%s\n' "$1" >"$file"
 }
+sum=
 if [ "$tool" = begin_check ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   if [ -n "$cwd" ] && cd "$cwd" 2>/dev/null; then
@@ -176,4 +183,13 @@ case $tool in report_step | next_step | record_step | open_change | report_chang
   ;;
 esac
 new=$(printf '%s' "$new" | sed 's/^{/{"session_id":"'"$session"'",/; s/,}$/}/')
+if [ "$tool" = begin_check ] || [ "$tool" = record_check ]; then
+  cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
+  agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+  command -v python3 >/dev/null 2>&1 || deny "Ergana's check needs python3 on this machine."
+  printf '%s' "$new" | python3 -I "$here/check-input.py" "$tool" --session "$session" \
+    --cwd "$cwd" --agent-id "$agent" --fingerprint "$sum" ||
+    deny "Ergana's plugin could not build this check call. Try again."
+  exit 0
+fi
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"

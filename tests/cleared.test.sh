@@ -1,7 +1,9 @@
 #!/bin/sh
 # plugins/ergana/scripts/cleared.sh: an answer naming the fingerprint sent from the same checkout as
 # cleared, plain or JSON-escaped, copies it to cleared/<session>.<checkout>; a quoted "through" never
-# does, and another checkout's clear never replaces it:
+# does, and another checkout's clear never replaces it; the check's prepared code (check/<session>.<checkout>/)
+# is deleted after a record_check that answers a recorded outcome, never after a refusal, and any folder
+# older than a day goes too:
 #   sh tests/cleared.test.sh
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -76,4 +78,24 @@ for d in start sent cleared refused; do touch -t 202001010000 "$tmp/data/$d/old"
 post check_done '{}'
 left=$(cd "$tmp/data" && ls */* | tr '\n' ' ')
 [ "$left" = "cleared/new refused/new sent/new start/new " ] && echo "ok   cleanup" || { echo "FAIL cleanup: $left"; failed=1; }
+
+# The check folder: deleted when record_check answers a recorded outcome (pass or fail, plain or JSON-escaped),
+# kept after a refusal, while pairs are left, after check_done, and for another checkout.
+folder="$tmp/data/check/s1.$key"
+mkfolder() { rm -rf "$tmp/data"; mkdir -p "$folder" "$tmp/data/check/s1.999" "$tmp/data/check/s2.$key"; printf '{}' >"$folder/files.json"; }
+gone() { [ ! -e "$folder" ] && echo "ok   $1" || { echo "FAIL $1: folder kept"; failed=1; }; }
+kept_() { [ -d "$folder" ] && echo "ok   $1" || { echo "FAIL $1: folder deleted"; failed=1; }; }
+mkfolder; post record_check '{"structuredContent":{"outcome":"pass","violations":0,"through":true}}'; gone check-folder-deleted-after-pass
+mkfolder; post record_check '{"structuredContent":{"outcome":"fail","violations":2,"through":false}}'; gone check-folder-deleted-after-fail
+mkfolder; post record_check "\"{\\\"outcome\\\": \\\"pass\\\", \\\"through\\\": true}\""; gone check-folder-deleted-after-escaped-outcome
+mkfolder; post record_check '[{"type":"text","text":"Recorded: pass"}]'; kept_ check-folder-kept-without-an-outcome
+mkfolder; post record_check '{"structuredContent":{"check_id":"x","pairs_left":3,"text":"3 pairs are left"}}'; kept_ check-folder-kept-while-pairs-are-left
+mkfolder; post record_check '{"isError":true,"content":[{"type":"text","text":"stale_check"}]}'; kept_ check-folder-kept-after-a-refusal
+mkfolder; post check_done '{"structuredContent":{"outcome":"pass"}}'; kept_ check-folder-kept-after-check-done
+mkfolder; post record_check '{"structuredContent":{"outcome":"pass"}}'
+[ -d "$tmp/data/check/s1.999" ] && [ -d "$tmp/data/check/s2.$key" ] && echo "ok   other-check-folders-kept" || { echo "FAIL other-check-folders-kept"; failed=1; }
+mkfolder; post record_check '{"structuredContent":{"outcome":"pass"}}' "$tmp/nowhere"; kept_ check-folder-kept-without-cwd
+# a folder older than a day is removed on any call, a newer one is kept
+mkfolder; touch -t 202001010000 "$tmp/data/check/s1.999"; post check_done '{}'
+[ ! -e "$tmp/data/check/s1.999" ] && [ -d "$folder" ] && [ -d "$tmp/data/check/s2.$key" ] && echo "ok   check-folders-older-than-a-day-removed" || { echo "FAIL check-folders-older-than-a-day-removed"; failed=1; }
 exit $failed
