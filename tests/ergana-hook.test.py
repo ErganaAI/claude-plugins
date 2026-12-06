@@ -546,6 +546,8 @@ for name, command, cwd, kind, top, branch, origin in [
 ]:
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
+    # git's own top (on macOS a temporary folder is /private/var, not /var): what the hook hashes
+    top = subprocess.run(["git", "-C", top, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     root = hashlib.sha256(top.encode()).hexdigest()
     check(name, n == 1 and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
           and a.get("root_hash") == root and a.get("session_id") == "s1" and "command" not in a
