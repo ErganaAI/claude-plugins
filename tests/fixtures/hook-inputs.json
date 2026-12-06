@@ -4,6 +4,9 @@
   "PreToolUse": [
     {"tool_name": "Edit", "tool_input": {"file_path": "hello.txt", "old_string": "a", "new_string": "b"}},
     {"tool_name": "Bash", "tool_input": {"command": "echo hi > hello.txt"}},
+    {"tool_name": "Bash", "tool_input": {"command": "git commit -m 'Add the greeting'"}, "stub": "recording_first"},
+    {"tool_name": "Bash", "tool_input": {"command": "git -C . push origin HEAD"}, "stub": "recording_first"},
+    {"tool_name": "Bash", "tool_input": {"command": "cd . && gh pr create --head fix/greeting --fill"}, "stub": "recording_first"},
     {"tool_name": "Bash", "agent_type": "ergana:check", "agent_id": "a1", "tool_input": {"command": "echo hi > hello.txt"}},
     {"tool_name": "mcp__plugin_ergana_ergana__report_step", "tool_input": {"cwd": "/somewhere", "step": "test"}},
     {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}
@@ -17,5 +20,14 @@
   "Stop": [{"stop_hook_active": false, "background_tasks": []}],
   "SubagentStart": [{"agent_id": "a2", "agent_type": "general-purpose"}],
   "SubagentStop": [{"agent_id": "a2", "agent_type": "general-purpose", "stop_hook_active": false}],
-  "SessionEnd": [{"reason": "clear"}]
+  "SessionEnd": [{"reason": "clear"}],
+  "stubs": {
+    "recording_first": {
+      "reason": {
+        "en": "Recording the change before the first edit.",
+        "fr": "Enregistrement du changement avant la première modification."
+      },
+      "context": "The command was refused because the branch \"main\" holds no change yet. Pick its path by the rules below, record it with open_change (branch: \"main\", repo: its origin remote URL), then run the same command again."
+    }
+  }
 }

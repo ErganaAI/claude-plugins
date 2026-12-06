@@ -508,5 +508,99 @@ check("end-back-to-empty", ended().get("empty") is True)
 subprocess.run(["git", "-C", home, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD"], check=True)
 check("end-no-origin-head-not-empty", ended().get("empty") is False)
 
+# 9 a commit, a push or a pull request from the shell (0.23.0): its kind and its checkout's branch, origin and root
+# hash, found through -C or a leading cd; the command line never leaves the machine
+srv.mcp = (200, ok_body("{}"), [("Content-Type", "application/json")])
+store(srv.origin)
+SHELL = ["agent_type=.agent_type", "agent_id=.agent_id", "command=.tool_input.command"]
+work = repo()
+other = os.path.join(work, "other")
+os.mkdir(other)
+subprocess.run(["git", "init", "-q", "-b", "feat/other", other], check=True)
+for d in (work, other):  # a checkout with a commit: HEAD names its branch
+    subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"],
+                   check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+subprocess.run(["git", "-C", other, "remote", "add", "origin", "https://user:pw@github.com/acme/other.git"], check=True)
+subprocess.run(["git", "-C", work, "checkout", "-q", "-b", "feat/work"], check=True)
+subprocess.run(["git", "-C", work, "remote", "add", "origin", "git@github.com:acme/work.git"], check=True)
+
+
+def shell(command, cwd=None, agent_type="main", extra=None):
+    n = len(srv.calls)
+    hook = {"session_id": "s1", "cwd": cwd or work, "tool_name": "Bash", "tool_input": {"command": command},
+            "agent_type": agent_type, "agent_id": "a1"}
+    p, _ = run(srv.origin, work, SHELL, hook=hook, extra_env=extra)
+    return p, (srv.calls[n:] or [None])[-1], len(srv.calls) - n
+
+
+import hashlib
+for name, command, cwd, kind, top, branch, origin in [
+    ("shell-commit", "git commit -m 'Add it'", work, "commit", work, "feat/work", "git@github.com:acme/work.git"),
+    ("shell-push-C", "git -C other push origin HEAD", work, "push", other, "feat/other", "https://github.com/acme/other.git"),
+    ("shell-pr-cd", "cd other && gh pr create --head fix/named --fill", work, "pr", other, "fix/named",
+     "https://github.com/acme/other.git"),
+    ("shell-commit-chain", "git add -A && git commit -m x && git push", work, "commit", work, "feat/work",
+     "git@github.com:acme/work.git"),
+    ("shell-commit-options", "git -c user.name=x --no-pager commit -m x", work, "commit", work, "feat/work",
+     "git@github.com:acme/work.git"),
+]:
+    p, c, n = shell(command, cwd)
+    a = c["body"]["params"]["arguments"] if c else {}
+    # git's own top (on macOS a temporary folder is /private/var, not /var): what the hook hashes
+    top = subprocess.run(["git", "-C", top, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    root = hashlib.sha256(top.encode()).hexdigest()
+    check(name, n == 1 and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
+          and a.get("root_hash") == root and a.get("session_id") == "s1" and "command" not in a
+          and "file_path" not in a and command not in json.dumps(c["body"]), a)
+    check(name + "-no-path", all(top not in str(v) for v in a.values()), a)
+p, c, n = shell("echo a && git commit -m 'quoted secret-word'")
+check("shell-no-command-anywhere", "secret-word" not in json.dumps(c["body"]) and "echo" not in json.dumps(c["body"]))
+# a PR body's text is data: an -H inside it is never read as the branch, and nothing of it is sent
+p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
+a = c["body"]["params"]["arguments"] if c else {}
+check("shell-pr-body-is-data", n == 1 and a.get("branch") == "feat/work" and "secret-123" not in json.dumps(c["body"]), a)
+# a quoted --head falls back to the checkout's branch; a fork's owner:branch sends the branch alone
+for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "feat/work"),
+                              ("shell-pr-head-fork", "gh pr create --head acme:fix/x --fill", "fix/x")):
+    p, c, n = shell(command)
+    a = c["body"]["params"]["arguments"] if c else {}
+    check(name, n == 1 and a.get("branch") == branch and "'" not in json.dumps(a), a)
+
+# 10 anything else sends nothing and starts no git or headers subprocess
+shim = os.path.join(TMP, "shim")
+os.mkdir(shim)
+log = os.path.join(TMP, "git-ran")
+with open(os.path.join(shim, "git"), "w") as f:
+    f.write("#!/bin/sh\necho git >>%s\nexec %s \"$@\"\n" % (shlex.quote(log), shlex.quote(shutil.which("git"))))
+os.chmod(os.path.join(shim, "git"), 0o755)
+store(srv.origin, access="EXPIRED", expires_in=-10)  # a headers subprocess would renew it
+srv.token_calls = 0
+for command in ["ls -la", "git status", "echo commit-message", "git log --oneline | head", "cd other && git diff",
+                "gh pr view 3", "FOO=1 git commit -m x", "cd $HOME && git commit -m x", "git --git-dir=x commit",
+                "git -C $X push", "git commit-tree abc", "gitx push", "echo \"git commit\" > notes.txt",
+                "cat > deploy.sh <<'EOF'\ngit push origin main\nEOF", "echo \"done; git commit -m y\""]:
+    p, c, n = shell(command, extra={"PATH": shim + os.pathsep + os.environ["PATH"]})
+    check("shell-plain-" + command, p.returncode == 0 and p.stdout == "" and p.stderr == "" and n == 0
+          and srv.token_calls == 0 and not os.path.exists(log), (p.stdout, p.stderr, n, srv.token_calls))
+store(srv.origin)
+nogit = tempfile.mkdtemp(dir=TMP)
+p, c, n = shell("git commit -m x", cwd=nogit)
+check("shell-not-a-checkout", p.returncode == 0 and n == 0 and p.stdout == "", (p.stdout, n))
+p, c, n = shell("cd missing && git commit -m x")
+check("shell-missing-dir", p.returncode == 0 and n == 0, n)
+p, c, n = shell("git commit -m x", agent_type="ergana:check")
+check("shell-check-agent", p.returncode == 0 and n == 0 and p.stdout == "", n)
+
+# 11 the server's refusal reaches the developer as the hook output, in both languages
+line = {"en": "Recording the change before the first edit.", "fr": "Enregistrement du changement avant la première modification."}
+for lang, code in (("en", "en_US.UTF-8"), ("fr", "fr_FR.UTF-8")):
+    deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": line[lang], "additionalContext": "Ergana paused this change."}}
+    srv.mcp = (200, ok_body(json.dumps(deny)), [("Content-Type", "application/json")])
+    p, _ = run(srv.origin, work, SHELL, lang=code, hook={"session_id": "s1", "cwd": work, "tool_input": {"command": "git commit -m x"}})
+    out = json.loads(p.stdout) if p.stdout else {}
+    check("shell-refused-" + lang, p.returncode == 0
+          and out.get("hookSpecificOutput", {}).get("permissionDecisionReason") == line[lang], (p.stdout, p.stderr))
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)

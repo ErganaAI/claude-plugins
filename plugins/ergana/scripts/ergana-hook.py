@@ -133,6 +133,96 @@ def remember(path, top):
         pass
 
 
+def fill_checkout(arguments, top, branch, origin):
+    """The checkout's root hash, branch and origin, the only things of it that leave the machine."""
+    arguments["root_hash"] = hashlib.sha256(top.encode()).hexdigest()
+    if branch:
+        arguments["branch"] = branch
+    if origin:
+        arguments["repo"] = origin
+
+
+#: A literal directory: no variable, substitution, glob, quote, escape or operator.
+PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
+SEGMENTS = re.compile(r"&&|\|\||;|\||\n")
+CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
+GIT_SHELL = re.compile(
+    r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
+    r"|--paginate|-p|-P))*)\s+(commit|push)(?:\s.*)?")
+GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
+GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
+GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
+HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def unquoted(command):
+    """The command with every heredoc's body dropped and every quoted string replaced by a bare Q: data the
+    command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a
+    command, never splits a segment, and never reaches a request."""
+    lines, kept, end = command.split("\n"), [], None
+    for line in lines:
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        kept.append(line)
+        m = HEREDOC.search(line)
+        if m:
+            end = m.group(1)
+    return QUOTED.sub("Q", "\n".join(kept))
+
+
+def classify_shell(command, base):
+    """(kind, directory, branch or None) of a shell command that commits, pushes or opens a pull request, or None.
+    Fixed anchored patterns on each segment (split on && ; || |): `git [global options, -C dir] commit|push`,
+    `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
+    else `base`, each relative to the one before; a directory that is not a literal path gives None."""
+    if not isinstance(command, str):
+        return None
+    here = base
+    for segment in SEGMENTS.split(unquoted(command)):
+        segment = segment.strip()
+        m = CD.fullmatch(segment)
+        if m:
+            here = None if here is None else os.path.normpath(os.path.join(here, m.group(1)))
+            continue
+        if re.fullmatch(r"cd(\s.*)?", segment):
+            here = None  # a directory the hook cannot read from the text
+            continue
+        m = GIT_SHELL.fullmatch(segment)
+        if m:
+            where = here
+            for d in GIT_C.findall(m.group(1)):
+                where = None if where is None else os.path.normpath(os.path.join(where, d))
+            return (m.group(2), where, None) if where else None
+        m = GH_PR.fullmatch(segment)
+        if m:
+            head = GH_HEAD.search(m.group(1) or "")
+            # `--head owner:branch` names a fork's branch: the branch is after the owner.
+            value = head.group(1).rsplit(":", 1)[-1] if head else ""
+            branch = value if value and value != "Q" and ONE_TOKEN.fullmatch(value) else None
+            return ("pr", here, branch) if here else None
+    return None
+
+
+def shell_checkout(arguments, found, until):
+    """before_edit for a shell command: `shell` (commit, push or pr) and the checkout's root hash, branch and
+    origin (DR-0038.D1), never the command. False when the directory is no checkout: nothing is sent."""
+    kind, folder, named = found
+    if not os.path.isdir(folder):
+        return False
+    checked = checkout_of(folder, until)
+    if checked is None:
+        return False
+    top, branch, origin = checked
+    fill_checkout(arguments, top, branch, origin)
+    arguments["shell"] = kind
+    if named:
+        arguments["branch"] = named
+    return True
+
+
 def edited_checkout(arguments, sid, until):
     """before_edit: the edited file's own checkout (John, 1 Dec 2026: a change belongs to a branch), its branch,
     origin and root's hash (the binder places the file by it; the root itself never leaves the machine), and a
@@ -144,11 +234,7 @@ def edited_checkout(arguments, sid, until):
     if found is None:
         return
     top, branch, origin = found
-    arguments["root_hash"] = hashlib.sha256(top.encode()).hexdigest()
-    if branch:
-        arguments["branch"] = branch
-    if origin:
-        arguments["repo"] = origin
+    fill_checkout(arguments, top, branch, origin)
     where = agents_file(sid, arguments.get("agent_id"))
     if where:
         remember(where, top)
@@ -281,6 +367,15 @@ def main():
         v = dig(hook, val[1:]) if val.startswith(".") else val
         if key and v is not None:
             arguments[key] = v
+    command = arguments.pop("command", None)  # the command line never leaves the machine
+    shell = None
+    if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
+        if arguments.get("agent_type") == "ergana:check":
+            return 0  # the check agent's Bash is read-only already
+        base = hook.get("cwd") if isinstance(hook.get("cwd"), str) and os.path.isabs(hook["cwd"]) else os.getcwd()
+        shell = classify_shell(command, base)
+        if shell is None:
+            return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
         # whether nobody is at the terminal: claude -p (sdk-cli) or a launcher's ERGANA_UNATTENDED=1; a boolean only
         arguments["unattended"] = os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" \
@@ -294,7 +389,10 @@ def main():
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", host):
                 arguments["host"] = host.lower()
     here = os.path.dirname(os.path.abspath(__file__))
-    if tool == "before_edit":
+    if shell is not None:
+        if not shell_checkout(arguments, shell, min(deadline, start + 3)):
+            return 0
+    elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif tool == "subagent_stop":
         checkouts = finished_checkouts(arguments, sid, here, min(deadline, start + 15))
