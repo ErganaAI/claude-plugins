@@ -130,7 +130,9 @@ rm "$clone/notes.md"
 changed "--empty: outside git" "$tmp/plain"
 changed "--empty: no commit" "$tmp/empty"
 # Without a real merge base with origin/HEAD, --empty cannot tell committed work from none: a change
-# (review R1, R2). The fingerprint itself keeps its HEAD fallback, byte for byte.
+# (review R1, R2). The fingerprint itself keeps its HEAD fallback. From 0.21.8 a clean checkout hashes "-"
+# for a real merge base but HEAD's sha on the fallback, where a commit shows only as HEAD that moved: losing
+# origin/HEAD mid-session changes the fingerprint, one refusal, never committed work let through.
 changed "--empty: no remote, clean" "$repo"
 nohead="$tmp/nohead"
 git clone -q "$repo" "$nohead"
@@ -139,7 +141,7 @@ git -C "$nohead" remote set-head origin -d
 if git -C "$nohead" rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null; then
   echo "FAIL setup: origin/HEAD still there"; failed=1
 fi
-same "no origin/HEAD: the base falls back on HEAD" "$withhead" "$("$fp" "$nohead")"
+differs "no origin/HEAD: the base falls back on HEAD" "$withhead" "$("$fp" "$nohead")"
 changed "--empty: no origin/HEAD, clean at origin's commit" "$nohead"
 git -C "$nohead" switch -q -c feature
 printf 'print(6)\n' >"$nohead/app.py" && git -C "$nohead" commit -qam six
@@ -147,6 +149,32 @@ changed "--empty: no origin/HEAD, committed on a branch" "$nohead"
 related=$("$fp" "$clone")
 unrelated=$(git -C "$clone" commit-tree "$(git -C "$clone" mktree </dev/null)" -m unrelated)
 git -C "$clone" update-ref refs/remotes/origin/HEAD "$unrelated"
-same "no merge base: the base falls back on HEAD" "$related" "$("$fp" "$clone")"
+differs "no merge base: the base falls back on HEAD" "$related" "$("$fp" "$clone")"
 changed "--empty: no merge base with origin/HEAD" "$clone"
+
+# Another session pulls into a shared checkout (0.21.8): the base moves, nothing of this session's
+# changed, and an untracked folder that was there from the start keeps --empty from passing. With no
+# diff from the merge base, the fingerprint is the start's; with a diff, a moved base still counts.
+origin="$tmp/origin"
+git clone -q --bare "$repo" "$origin"
+shared="$tmp/shared"
+git clone -q "$origin" "$shared"
+mkdir -p "$shared/web/screenshots" && printf 'png' >"$shared/web/screenshots/a.png"
+begin=$("$fp" "$shared")
+other="$tmp/other"
+git clone -q "$origin" "$other"
+printf 'print(9)\n' >"$other/app.py" && git -C "$other" commit -qam nine && git -C "$other" push -q origin HEAD
+git -C "$shared" pull -q --ff-only
+same "a pull with no diff and the same untracked files" "$begin" "$("$fp" "$shared")"
+changed "--empty: the untracked folder still counts" "$shared"
+printf 'x' >"$shared/web/screenshots/b.png"
+differs "a new untracked file after the pull" "$begin" "$("$fp" "$shared")"
+rm "$shared/web/screenshots/b.png"
+printf 'print(10)\n' >"$shared/app.py"
+edited=$("$fp" "$shared")
+differs "an edit after the pull" "$begin" "$edited"
+printf 'print(11)\n' >"$other/README" && git -C "$other" add README && git -C "$other" commit -qm eleven &&
+  git -C "$other" push -q origin HEAD
+git -C "$shared" stash -q && git -C "$shared" pull -q --ff-only && git -C "$shared" stash pop -q
+differs "the same edit on a moved base" "$edited" "$("$fp" "$shared")"
 exit $failed
