@@ -122,6 +122,13 @@ for cmd in 'ls -la' 'git status' 'echo hello' 'git diff --stat'; do
     exit 1
   fi
 done
+# the words in the folder or the transcript's path, not in the command (a checkout named push-service): no python3
+printf '{"session_id":"s","cwd":"/work/push-service","transcript_path":"/h/.claude/projects/-work-push-service/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}' | PATH="$tmp/bin:$PATH" sh "$gate"
+if [ $? -ne 0 ] || [ "$(grep -c python3 "$tmp/ran" 2>/dev/null)" != 0 ] && [ -e "$tmp/ran" ]; then
+  echo "FAIL shell-gate: a folder named push-service sent 'ls' to ergana-hook.py"
+  rm -rf "$tmp"
+  exit 1
+fi
 echo "ok   shell-gate.sh exits 0 at once, with no python3 or git, for a command with no commit, push or pr create"
 for cmd in 'git commit -m x' 'git -C d push' 'cd d && gh pr create --head b'; do
   rm -f "$tmp/ran"

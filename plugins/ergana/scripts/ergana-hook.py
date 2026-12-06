@@ -152,6 +152,25 @@ GIT_SHELL = re.compile(
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
+HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def unquoted(command):
+    """The command with every heredoc's body dropped and every quoted string replaced by a bare Q: data the
+    command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a
+    command, never splits a segment, and never reaches a request."""
+    lines, kept, end = command.split("\n"), [], None
+    for line in lines:
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        kept.append(line)
+        m = HEREDOC.search(line)
+        if m:
+            end = m.group(1)
+    return QUOTED.sub("Q", "\n".join(kept))
 
 
 def classify_shell(command, base):
@@ -162,7 +181,7 @@ def classify_shell(command, base):
     if not isinstance(command, str):
         return None
     here = base
-    for segment in SEGMENTS.split(command):
+    for segment in SEGMENTS.split(unquoted(command)):
         segment = segment.strip()
         m = CD.fullmatch(segment)
         if m:
@@ -180,7 +199,9 @@ def classify_shell(command, base):
         m = GH_PR.fullmatch(segment)
         if m:
             head = GH_HEAD.search(m.group(1) or "")
-            branch = head.group(1) if head and ONE_TOKEN.fullmatch(head.group(1)) else None
+            # `--head owner:branch` names a fork's branch: the branch is after the owner.
+            value = head.group(1).rsplit(":", 1)[-1] if head else ""
+            branch = value if value and value != "Q" and ONE_TOKEN.fullmatch(value) else None
             return ("pr", here, branch) if here else None
     return None
 

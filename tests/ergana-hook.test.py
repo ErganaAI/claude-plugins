@@ -553,6 +553,16 @@ for name, command, cwd, kind, top, branch, origin in [
     check(name + "-no-path", all(top not in str(v) for v in a.values()), a)
 p, c, n = shell("echo a && git commit -m 'quoted secret-word'")
 check("shell-no-command-anywhere", "secret-word" not in json.dumps(c["body"]) and "echo" not in json.dumps(c["body"]))
+# a PR body's text is data: an -H inside it is never read as the branch, and nothing of it is sent
+p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
+a = c["body"]["params"]["arguments"] if c else {}
+check("shell-pr-body-is-data", n == 1 and a.get("branch") == "feat/work" and "secret-123" not in json.dumps(c["body"]), a)
+# a quoted --head falls back to the checkout's branch; a fork's owner:branch sends the branch alone
+for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "feat/work"),
+                              ("shell-pr-head-fork", "gh pr create --head acme:fix/x --fill", "fix/x")):
+    p, c, n = shell(command)
+    a = c["body"]["params"]["arguments"] if c else {}
+    check(name, n == 1 and a.get("branch") == branch and "'" not in json.dumps(a), a)
 
 # 10 anything else sends nothing and starts no git or headers subprocess
 shim = os.path.join(TMP, "shim")
@@ -565,7 +575,8 @@ store(srv.origin, access="EXPIRED", expires_in=-10)  # a headers subprocess woul
 srv.token_calls = 0
 for command in ["ls -la", "git status", "echo commit-message", "git log --oneline | head", "cd other && git diff",
                 "gh pr view 3", "FOO=1 git commit -m x", "cd $HOME && git commit -m x", "git --git-dir=x commit",
-                "git -C $X push", "git commit-tree abc", "gitx push", "echo \"git commit\" > notes.txt"]:
+                "git -C $X push", "git commit-tree abc", "gitx push", "echo \"git commit\" > notes.txt",
+                "cat > deploy.sh <<'EOF'\ngit push origin main\nEOF", "echo \"done; git commit -m y\""]:
     p, c, n = shell(command, extra={"PATH": shim + os.pathsep + os.environ["PATH"]})
     check("shell-plain-" + command, p.returncode == 0 and p.stdout == "" and p.stderr == "" and n == 0
           and srv.token_calls == 0 and not os.path.exists(log), (p.stdout, p.stderr, n, srv.token_calls))

@@ -8,5 +8,7 @@ case $input in
   *commit* | *push* | *"pr create"*) ;;
   *) exit 0 ;;
 esac
+# The words must be in the command itself, not in the folder or the transcript's path (a checkout named push-service).
+printf '%s' "$input" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*(commit|push|pr create)' || exit 0
 here=$(cd "$(dirname "$0")" && pwd)
 printf '%s' "$input" | python3 -I "$here"/ergana-hook.py before_edit 30 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command
