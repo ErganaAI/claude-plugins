@@ -1,0 +1,12 @@
+#!/bin/sh
+# A commit, a push or a pull request run from the shell reaches Ergana (DR-0223.D1): a PreToolUse Bash command
+# hook beside check-readonly.sh. A command with none of these words exits 0 at once, with no subprocess (a shell
+# `case` on the hook input's text); the others go to ergana-hook.py, which sorts them with fixed patterns, sends
+# only the kind and the checkout's branch, origin and root hash (never the command line) and prints Ergana's answer.
+input=$(cat)
+case $input in
+  *commit* | *push* | *"pr create"*) ;;
+  *) exit 0 ;;
+esac
+here=$(cd "$(dirname "$0")" && pwd)
+printf '%s' "$input" | python3 -I "$here"/ergana-hook.py before_edit 30 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command

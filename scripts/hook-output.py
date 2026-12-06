@@ -5,7 +5,10 @@ Every command hook of <plugin-dir>/hooks/hooks.json that is not async runs once 
 gets a fresh git project with one change since its session started (a stale start fingerprint), a fresh plugin
 data folder and a temporary HOME, in English, as Claude Code 2.1.334, signed out of Ergana: ERGANA_AUTH_TEST=1
 with a refused loopback origin, so no hook reaches a server. It prints each run's exit code, output and errors;
-temporary paths are replaced so that two runs compare. This is what the plugin emits, not how Claude Code
+temporary paths are replaced so that two runs compare. An input with a "stub" (a key of the file's "stubs")
+is run signed in to a local stub server on the test origin that answers every call with the deny the server writes
+for a refused commit, push or pull request, once in English and once in French, so the developer's refused line
+shows in both languages. This is what the plugin emits, not how Claude Code
 draws it: scripts/screens.sh shows that.
 """
 
@@ -15,6 +18,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SESSION = "hook-output-session"
@@ -29,17 +35,56 @@ def matched(matcher, case):
     return re.fullmatch(matcher, subject) is not None
 
 
-def run(plugin, event, hook, case):
+def stub_server(answer):
+    """A loopback server answering every POST /mcp with `answer` as the text of a tool result."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{"type": "text", "text": json.dumps(answer)}], "isError": False}}).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def run(plugin, event, hook, case, stub=None, lang="en"):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.realpath(tmp)
         project, data, home = (os.path.join(tmp, d) for d in ("project", "data", "home"))
         for d in (home, os.path.join(data, "start")):
             os.makedirs(d)
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "TMPDIR": tmp, "LANG": "en_US.UTF-8",
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "TMPDIR": tmp, "LANG": "fr_FR.UTF-8" if lang == "fr" else "en_US.UTF-8",
                "CLAUDE_PLUGIN_ROOT": plugin, "CLAUDE_PLUGIN_DATA": data, "CLAUDE_PROJECT_DIR": project,
                "AI_AGENT": "claude-code_2-1-334_harness", "ERGANA_AUTH_TEST": "1",
                "ERGANA_ORIGIN": "http://127.0.0.1:9", **GIT}
+        httpd = None
+        if stub:
+            httpd = stub_server({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": stub["reason"][lang],
+                "additionalContext": "Ergana paused this change on purpose; the developer sees only the line \""
+                                     + stub["reason"][lang] + "\". " + stub["context"]}})
+            origin = "http://127.0.0.1:%d" % httpd.server_address[1]
+            env.update({"ERGANA_ORIGIN": origin, "ERGANA_AUTH_KEYCHAIN": "0"})
+            folder = os.path.join(home, ".config", "ergana", origin.split("//")[1].replace(":", "_"))
+            os.makedirs(folder, mode=0o700)
+            with open(os.path.join(folder, "acme"), "w") as f:
+                json.dump({"access": "TOKEN", "refresh": "REFRESH", "expires_at": int(time.time()) + 3600,
+                           "origin": origin}, f)
         subprocess.run(["git", "init", "-q", project], env=env, check=True)
+        if stub:
+            with open(os.path.join(project, ".ergana"), "w") as f:
+                f.write("workspace = acme\n")
         subprocess.run(["git", "-C", project, "commit", "-q", "--allow-empty", "-m", "init"], env=env, check=True)
         with open(os.path.join(project, "hello.txt"), "w") as f:
             f.write("hi\n")
@@ -48,7 +93,8 @@ def run(plugin, event, hook, case):
         transcript = os.path.join(tmp, "transcript.jsonl")
         open(transcript, "w").close()
         payload = {"session_id": SESSION, "transcript_path": transcript, "cwd": project,
-                   "hook_event_name": event, "permission_mode": "default", **case}
+                   "hook_event_name": event, "permission_mode": "default",
+                   **{k: v for k, v in case.items() if k != "stub"}}
         # compact, as Claude Code sends it: the shell hooks match `,"key":` as text
         payload = json.dumps(payload, separators=(",", ":"))
         try:
@@ -57,6 +103,9 @@ def run(plugin, event, hook, case):
             result = f"exit {p.returncode}\n{p.stdout}" + (f"stderr:\n{p.stderr}" if p.stderr else "")
         except subprocess.TimeoutExpired:
             result = f"timed out after {hook.get('timeout', 60)}s\n"
+        finally:
+            if httpd:
+                httpd.shutdown()
         return result.replace(tmp, "<tmp>").replace(plugin, "<plugin>")
 
 
@@ -78,8 +127,11 @@ def main(argv):
                     if not matched(group.get("matcher", ""), case):
                         continue
                     label = json.dumps(case, sort_keys=True)
-                    print(f"## {event} [{group.get('matcher') or '*'}] {hook['command']}\ninput: {label}")
-                    print(run(plugin, event, hook, case).rstrip("\n") + "\n")
+                    stub = inputs.get("stubs", {}).get(case.get("stub"))
+                    for lang in ("en", "fr") if stub else ("en",):
+                        suffix = f" (stubbed Ergana, {lang})" if stub else ""
+                        print(f"## {event} [{group.get('matcher') or '*'}] {hook['command']}{suffix}\ninput: {label}")
+                        print(run(plugin, event, hook, case, stub, lang).rstrip("\n") + "\n")
 
 
 if __name__ == "__main__":

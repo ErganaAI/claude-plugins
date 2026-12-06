@@ -143,6 +143,13 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   is empty (`scripts/fingerprint.sh --empty`: no difference from the default branch, committed or not, and no
   untracked file; `false` whenever git cannot tell). An exit or a logout with an empty checkout lets Ergana close the
   session's change that has no pull request, without code; a `/clear` or a resume closes nothing.
+- From 0.22.0 a commit, a push or a pull request run from the shell (`git commit`, `git push`, `gh pr create`) reaches
+  Ergana's rules before an edit does: a `PreToolUse` hook on `Bash` (`scripts/shell-gate.sh`, beside the check agent's
+  read-only gate) looks for those words in the command, and `scripts/ergana-hook.py` sorts it with fixed patterns
+  (`git [-C dir | -c k=v] commit|push`, `gh pr create [--head branch]`, the checkout found through `-C` or a leading
+  `cd`). On a branch that holds no change it is refused once with the path rules; the agent records its change and
+  runs the command again. Any other command runs nothing and sends nothing. Only `shell` (`commit`, `push` or `pr`),
+  the checkout's branch, origin without credentials and the sha256 of its root go; never the command line.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
