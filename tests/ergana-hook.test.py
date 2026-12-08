@@ -602,5 +602,64 @@ for lang, code in (("en", "en_US.UTF-8"), ("fr", "fr_FR.UTF-8")):
     check("shell-refused-" + lang, p.returncode == 0
           and out.get("hookSpecificOutput", {}).get("permissionDecisionReason") == line[lang], (p.stdout, p.stderr))
 
+# N: session_state's name loses the parts other tools added to the title (session-name.sh's state file and parts)
+srv.mcp = (200, ok_body("hello"), [("Content-Type", "application/json")])
+cfg = os.path.join(TMP, "cfg")
+pdata = os.path.join(TMP, "pdata")
+
+
+def jesc(t):
+    return json.dumps(t, ensure_ascii=False)[1:-1]
+
+
+def named(title, sid="n1", parts=(), state=None, data=True, raw=()):
+    """The name session_state sends for the hook's session_title, with parts [(file, bytes)] declared and
+    state (name, last, before) written as session-name.sh does."""
+    shutil.rmtree(cfg, ignore_errors=True)
+    shutil.rmtree(pdata, ignore_errors=True)
+    folder = os.path.join(cfg, "session-title", sid.replace("/", "_"))
+    os.makedirs(folder)
+    for f, b in parts:
+        with open(os.path.join(folder, f), "wb") as fh:
+            fh.write(b)
+    if state:
+        os.makedirs(os.path.join(pdata, "session-names"))
+        with open(os.path.join(pdata, "session-names", sid.replace("/", "_")), "wb") as fh:
+            fh.write(("ergana\n" + "".join(jesc(x) + "\n" for x in state)).encode())
+    for f, b in raw:
+        os.makedirs(os.path.join(pdata, "session-names"), exist_ok=True)
+        with open(os.path.join(pdata, "session-names", f), "wb") as fh:
+            fh.write(b)
+    env = {"CLAUDE_CONFIG_DIR": cfg}
+    if data:
+        env["CLAUDE_PLUGIN_DATA"] = pdata
+    n = len(srv.calls)
+    run(srv.origin, r, ["state=working", "name=.session_title"], tool="session_state", extra_env=env,
+        hook={"session_id": sid, "cwd": r, "session_title": title})
+    return srv.calls[-1]["body"]["params"]["arguments"].get("name") if len(srv.calls) > n else None
+
+
+P = [("a.prefix", b"F3 \xc2\xb7 ")]
+check("name-prefix-stripped", named("F3 \xb7 Fix billing", parts=P, state=("Fix billing", "F3 \xb7 Fix billing", "")) == "Fix billing")
+check("name-suffix-stripped", named("Fix billing [x]", parts=[("a.suffix", b" [x]\n")],
+                                    state=("Fix", "q", "r")) == "Fix billing")
+check("name-no-part-as-given", named("Fix billing", state=("Fix billing", "Fix billing", "")) == "Fix billing")
+check("name-old-title-before", named("F3 \xb7 Old", parts=P, state=("New", "F3 \xb7 New", "F3 \xb7 Old")) == "New")
+check("name-last-title-part-changed", named("Old \xb7 New", state=("New", "Old \xb7 New", "")) == "New")
+check("name-bad-id-as-given", named("F3 \xb7 X", sid="a.b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X"
+      and named("F3 \xb7 X", sid="a/b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X")
+check("name-no-data-as-given", named("F3 \xb7 X", parts=P, state=("X", "F3 \xb7 X", ""), data=False) == "F3 \xb7 X")
+check("name-no-state-parts-stripped", named("F3 \xb7 Fix billing", parts=P) == "Fix billing")
+check("name-no-state-no-part-as-given", named("F3 \xb7 Fix billing") == "F3 \xb7 Fix billing")
+check("name-bad-state-parts-stripped",
+      named("F3 \xb7 X", parts=P, raw=[("n1", b"ergana\nY\n\\q\nF3 \xc2\xb7 X\n")]) == "X"
+      and named("F3 \xb7 X", parts=P, raw=[("n1", b"Y\n")]) == "X"
+      and named("F3 \xb7 X", parts=P, raw=[("n1", b"ergana\nY\n\xff\n\n")]) == "X")
+cyr = "ж".encode() * 17
+check("name-long-part-kept", named(cyr.decode() + "X", parts=[("a.prefix", cyr)], state=("X", "q", "r")) == cyr.decode() + "X")
+check("name-invalid-utf8-part-kept", named("\u00e9X", parts=[("a.prefix", b"\xe9")], state=("X", "q", "r")) == "\u00e9X")
+check("name-quote-backslash", named('say "hi" \\ now', state=('say "hi" \\ now', 'say "hi" \\ now', "")) == 'say "hi" \\ now')
+check("name-escaped-once", named('P say "hi" \\', parts=[("a.prefix", b"P ")], state=('say "hi" \\', "q", "r")) == 'say "hi" \\')
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)

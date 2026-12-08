@@ -202,6 +202,27 @@ plugin makes it present on each developer's machine, with nothing to do:
 - Turned off, the plugin removes the marketplace and the plugin at the next session start, only when it installed
   them itself (a marker in its data folder). An impeccable installed by hand is never touched, nor replaced.
 
+## Session titles
+
+For tool authors, from 0.24.0. The plugin names each session with Claude's own title (a name the person set with `/rename`, `-n` or
+Remote Control keeps its words and is never replaced). Another tool can add parts to that title, a prefix before it or a
+suffix after it, by writing files in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-title/<session id>/`:
+
+- the file names are `<tool>.prefix` and `<tool>.suffix` (`<tool>` is yours; a name that starts with `.` is ignored);
+- a part is the file's bytes, UTF-8, at most 32 bytes once one trailing newline is dropped (only one is dropped);
+- a part is refused (the file is skipped, the others still apply) when it is empty, longer than 32 bytes, not valid
+  UTF-8, or holds a double quote, a backslash or a control character (bytes 0 to 31 and 127); a file that is not a
+  regular file is skipped too;
+- the order is the file-name order, byte by byte: the title is every prefix in that order, then the name, then every
+  suffix in that order;
+- it applies at each prompt (the `UserPromptSubmit` hook, `scripts/session-name.sh`), so a part written before the next
+  prompt shows in the title from then on; a name the person set is kept and the parts are added around it, and when the
+  person edits a title that already carries your parts, they are taken off again to find the name.
+
+Ergana receives the name alone, without the parts: the session name sent with the session's state is the name the plugin
+kept (or, when the title is not one it set, the title with the declared prefixes and suffixes taken off when it carries
+them exactly). The parts never leave the machine.
+
 ## What a session sends
 
 Besides the tool calls, a session sends Ergana:

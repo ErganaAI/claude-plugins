@@ -113,6 +113,63 @@ def checkout_of(path, until):
     return top, branch, origin if origin and ONE_TOKEN.fullmatch(origin) else None
 
 
+SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+
+
+def declared_parts(sid, kind):
+    """The parts other tools declare for the session's title (session-name.sh's rules): <tool>.<kind> files of
+    ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-title/<id>/ in file-name order, each a regular file with one
+    trailing newline dropped, valid UTF-8, 1 to 32 bytes, no double quote, backslash or control character."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ.get("HOME", ""), ".claude")
+    folder = os.fsencode(os.path.join(base, "session-title", sid))
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return ""
+    out = ""
+    for n in names:
+        if n.startswith(b".") or not n.endswith(b"." + kind.encode()):
+            continue
+        try:
+            path = os.path.join(folder, n)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                raw = f.read(34)
+            if raw.endswith(b"\n"):
+                raw = raw[:-1]
+            if not 0 < len(raw) <= 32 or re.search(rb'[\x00-\x1f\x7f"\\]', raw):
+                continue
+            out += raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+    return out
+
+
+def plain_name(sid, name):
+    """The session's name without the parts other tools added to its title. session-name.sh's state file
+    (session-names/<id>: owner, name, last title, title before; JSON-escaped, split on newline only) says which
+    title it set: the hook's title equal to one of the last two is that name alone. Any other title, or a state
+    file missing, short or undecodable (then unused), has the declared prefixes and suffixes removed when it
+    carries them exactly. No plugin data folder or an id outside [A-Za-z0-9-]: the name as given, no file read."""
+    data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if not data or not isinstance(name, str) or not SESSION_ID.fullmatch(sid):
+        return name
+    try:
+        with open(os.path.join(data, "session-names", sid), "rb") as f:
+            lines = f.read().decode("utf-8").split("\n")
+        if len(lines) >= 5:
+            alone, last, before = (json.loads('"' + line + '"') for line in lines[1:4])
+            if alone and name in (last, before):
+                return alone
+    except (OSError, ValueError):
+        pass
+    pre, suf = declared_parts(sid, "prefix"), declared_parts(sid, "suffix")
+    out = name[len(pre):] if pre and name.startswith(pre) else name
+    out = out[:-len(suf)] if suf and out.endswith(suf) else out
+    return out or name
+
+
 def agents_file(sid, agent):
     """Where a subagent's checkouts are remembered between its edits and its finish, or None."""
     data = os.environ.get("CLAUDE_PLUGIN_DATA")
@@ -388,6 +445,8 @@ def main():
             host = socket.gethostname().split(".", 1)[0]
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", host):
                 arguments["host"] = host.lower()
+        if "name" in arguments:
+            arguments["name"] = plain_name(sid, arguments["name"])
     here = os.path.dirname(os.path.abspath(__file__))
     if shell is not None:
         if not shell_checkout(arguments, shell, min(deadline, start + 3)):
