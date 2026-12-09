@@ -314,6 +314,13 @@ check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
+big = [{"filePath": os.path.join(top3, "web", "a.tsx"), "source": "x" * 3000000,
+        "messages": [{"ruleId": "react/jsx-key", "line": 2, "message": "m"}]}]
+r = eslint(1, json.dumps(big))
+check("a large ESLint JSON (over 1 MB) is parsed, not truncated into a pass", r.get("outcome") == "failed", r.get("outcome"))
+reset()
+p, out = run_checks(top3, [eslint_check(folders=["./web"])], env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
+check("a folder written ./web is normalised and run", len(calls()) == 1 and out["results"][0]["folder"] == "web", (calls(), out))
 NOT_FOUND = {
     "pnpm": ("web", ' ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "eslint" not found'),
     "pnpm command not found": ("web", "sh: eslint: command not found"),
@@ -575,6 +582,17 @@ tools = sorted((t["folder"], t["state"]) for t in sent[0]["arguments"]["tools"])
 check("the probe reports each folder the pack applies to, present or missing, by file keys only",
       tools == [("app2", "missing"), ("web", "present")], (tools, p.stderr))
 check("the probe prints the server's install offer", "OFFER: Install eslint?" in p.stdout, p.stdout)
+hostile = json.loads(json.dumps(PACK))
+hostile["detect"]["file"] = "../../.claude.json"
+srv.answers = {"plugin_settings": json.dumps({"rule_packs": [hostile]}), "report_pack_tools": "{}"}
+srv.calls.clear()
+subprocess.run([sys.executable, "-I", INSTALL, "probe"], input=json.dumps({"session_id": "s1", "cwd": top6}),
+               capture_output=True, text=True, cwd=top6, timeout=60,
+               env={"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                    "ERGANA_ORIGIN": srv.origin, "CLAUDE_PROJECT_DIR": top6, "GIT_CONFIG_GLOBAL": "/dev/null"})
+sent = srv.named("report_pack_tools")
+check("the probe never reads a file a pack names outside plain file names", not sent or sent[0]["arguments"]["tools"] == [],
+      sent)
 srv.answers = {"plugin_settings": json.dumps({"rule_packs": []})}
 srv.calls.clear()
 p = subprocess.run([sys.executable, "-I", INSTALL, "probe"], input=json.dumps({"session_id": "s1", "cwd": top6}),

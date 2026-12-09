@@ -17,6 +17,7 @@ as its time limit. Python 3.9, standard library only.
 """
 import json
 import os
+import posixpath
 import re
 import signal
 import subprocess
@@ -25,6 +26,8 @@ import threading
 import time
 
 MAX_OUTPUT = 1024 * 1024
+#: ESLint's JSON carries each failing file's source: its output may be large, and a truncated JSON would pass a failing push.
+MAX_STDOUT = 16 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FINDINGS = 20
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
@@ -142,20 +145,21 @@ def run(argv, cwd, timeout):
         return None, "", "", False
     boxes = ([], [])
 
-    def pump(stream, box):
+    def pump(stream, box, cap):
         kept = bytearray()
         try:
             while True:
                 chunk = stream.read(65536)
                 if not chunk:
                     break
-                if len(kept) < MAX_OUTPUT:
-                    kept += chunk[:MAX_OUTPUT - len(kept)]
+                if len(kept) < cap:
+                    kept += chunk[:cap - len(kept)]
         except (OSError, ValueError):
             pass
         box.append(bytes(kept))
 
-    threads = [threading.Thread(target=pump, args=(s, b), daemon=True) for s, b in ((p.stdout, boxes[0]), (p.stderr, boxes[1]))]
+    threads = [threading.Thread(target=pump, args=(s, b, c), daemon=True)
+               for s, b, c in ((p.stdout, boxes[0], MAX_STDOUT), (p.stderr, boxes[1], MAX_OUTPUT))]
     for t in threads:
         t.start()
     timed_out = False
@@ -247,6 +251,7 @@ def run_all(payload):
         extensions = CODED[check["name"]] if check["kind"] == "coded" else ESLINT_EXTENSIONS
         for name in check["folders"]:
             folder = folder_of(top, name)
+            name = posixpath.normpath(name) if folder is not None else name
             if folder is None:
                 notes.append("not_run")
                 continue

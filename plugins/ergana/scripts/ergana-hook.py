@@ -283,7 +283,7 @@ def shell_checkout(arguments, found, until):
 
 
 #: Seconds kept after the checks of a push for the report to Ergana (its fresh headers included).
-PACK_RESERVE = 20
+PACK_RESERVE = 30
 
 
 def printable(line):
@@ -307,9 +307,9 @@ def pack_gate(text, hook, sid, top, here, deadline):
     denied = isinstance(body.get("hookSpecificOutput"), dict) and body["hookSpecificOutput"].get("permissionDecision") == "deny"
     if denied or not isinstance(checks, list) or not checks:
         return json.dumps(body, separators=(",", ":"))
-    budget = max(deadline - time.monotonic() - PACK_RESERVE, 0)
     folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd")
     session = checkout_of(folder, time.monotonic() + 3) if isinstance(folder, str) and os.path.isabs(folder) else None
+    budget = max(deadline - time.monotonic() - PACK_RESERVE, 0)
     found = {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
     try:
         r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py")], capture_output=True, text=True,
