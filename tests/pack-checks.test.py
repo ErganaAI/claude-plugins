@@ -1,0 +1,604 @@
+#!/usr/bin/env python3
+"""The rule packs' checks at a push (plugins/ergana/scripts/pack-checks.py, pack-checks/*.mjs, pack-install.py and the
+gate in ergana-hook.py), against fake package managers on PATH, a real `node`, loopback fake servers and a throwaway
+HOME:
+
+    python3 tests/pack-checks.test.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLUGIN = os.path.join(ROOT, "plugins", "ergana")
+SCRIPTS = os.path.join(PLUGIN, "scripts")
+CHECKS = os.path.join(SCRIPTS, "pack-checks.py")
+INSTALL = os.path.join(SCRIPTS, "pack-install.py")
+HOOK = os.path.join(SCRIPTS, "ergana-hook.py")
+IMAGE = os.path.join(SCRIPTS, "pack-checks", "nextjs-image-fill-sizes.mjs")
+TMP = os.path.realpath(tempfile.mkdtemp())
+HOME = os.path.join(TMP, "home")
+os.mkdir(HOME)
+failed = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("ok   " + name)
+    else:
+        print("FAIL %s: %s" % (name, str(detail)[:600]))
+        failed.append(name)
+
+
+def sh(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+def git(top, *args):
+    return sh("git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args)
+
+
+# -- fake package managers and node, on PATH: they log what they got and answer from files ------------------------
+BIN = os.path.join(TMP, "bin")
+os.mkdir(BIN)
+LOG = os.path.join(TMP, "calls.log")
+FAKE = """#!/bin/sh
+{ echo "TOOL $(basename "$0")"; echo "CWD $(pwd -P)"; for a in "$@"; do echo "ARG $a"; done; env | grep -E '^(ERGANA|HOME=|PATH=)' | sed 's/^/ENV /'; echo END; } >>"$FAKE_LOG"
+[ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
+[ -n "$FAKE_OUT" ] && cat "$FAKE_OUT"
+[ -n "$FAKE_ERR" ] && cat "$FAKE_ERR" >&2
+exit "${FAKE_RC:-0}"
+"""
+for name in ("pnpm", "yarn", "npm", "node"):
+    with open(os.path.join(BIN, name), "w") as f:
+        f.write(FAKE)
+    os.chmod(os.path.join(BIN, name), 0o755)
+REAL_PATH = os.environ["PATH"]
+FAKE_PATH = BIN + os.pathsep + REAL_PATH
+
+
+def calls():
+    """The fake tools' log as a list of {tool, cwd, args, env}."""
+    out, cur = [], None
+    try:
+        lines = open(LOG).read().split("\n")
+    except OSError:
+        return out
+    for line in lines:
+        if line.startswith("TOOL "):
+            cur = {"tool": line[5:], "args": [], "env": []}
+        elif cur is not None and line.startswith("CWD "):
+            cur["cwd"] = line[4:]
+        elif cur is not None and line.startswith("ARG "):
+            cur["args"].append(line[4:])
+        elif cur is not None and line.startswith("ENV "):
+            cur["env"].append(line[4:])
+        elif line == "END" and cur is not None:
+            out.append(cur)
+            cur = None
+    return out
+
+
+def reset():
+    try:
+        os.remove(LOG)
+    except OSError:
+        pass
+
+
+def write(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def new_repo(upstream=True):
+    """A checkout with web/ (pnpm) and docs/ (npm) projects, pushed to a bare remote on main, then branched."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    bare = top + ".git"
+    sh("git", "init", "-q", "--bare", "-b", "main", bare)
+    sh("git", "init", "-q", "-b", "main", top)
+    write(os.path.join(top, "web", "package.json"), "{}")
+    write(os.path.join(top, "web", "pnpm-lock.yaml"))
+    write(os.path.join(top, "web", "a.tsx"), "export const a = 1\n")
+    write(os.path.join(top, "web", "b.ts"), "export const b = 1\n")
+    write(os.path.join(top, "docs", "package.json"), "{}")
+    write(os.path.join(top, "docs", "package-lock.json"))
+    write(os.path.join(top, "docs", "c.js"), "x\n")
+    write(os.path.join(top, ".gitignore"), "ignored.js\n")
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "first")
+    git(top, "remote", "add", "origin", bare)
+    git(top, "push", "-q", "-u", "origin", "main")
+    git(top, "checkout", "-q", "-b", "feat/x")
+    return top
+
+
+def commit(top, files):
+    for rel, text in files.items():
+        write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "change")
+
+
+def eslint_check(folders=("web",), rule_filter=None, **extra):
+    c = {"pack": "nextjs", "check_id": "eslint-next", "kind": "tool", "tool": "eslint", "result": "eslint_json",
+         "folders": list(folders)}
+    if rule_filter is not None:
+        c["rule_filter"] = rule_filter
+    c.update(extra)
+    return c
+
+
+def image_check(folders=("web",), **extra):
+    c = {"pack": "nextjs", "check_id": "image-fill-sizes", "kind": "coded", "name": "nextjs-image-fill-sizes",
+         "result": "exit_code", "folders": list(folders)}
+    c.update(extra)
+    return c
+
+
+def run_checks(top, checks, budget=30, session_top="same", env=None, path=FAKE_PATH):
+    e = {"PATH": path, "HOME": HOME, "FAKE_LOG": LOG, "GIT_CONFIG_GLOBAL": "/dev/null"}
+    e.update(env or {})
+    payload = {"top": top, "session_top": top if session_top == "same" else session_top, "checks": checks,
+               "budget": budget, "plugin_root": PLUGIN}
+    p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                       env=e, cwd=top, timeout=budget + 60)
+    try:
+        return p, json.loads(p.stdout)
+    except ValueError:
+        return p, {}
+
+
+def eslint_output(messages, path="/x/web/a.tsx"):
+    return json.dumps([{"filePath": path, "messages": messages}])
+
+
+def out_file(text):
+    p = os.path.join(TMP, "out-%d.txt" % time.monotonic_ns())
+    write(p, text)
+    return p
+
+
+# -- 1 untrusted server data runs nothing --------------------------------------------------------------------------
+top = new_repo()
+commit(top, {"web/a.tsx": "export const a = 2\n", "web/-x.tsx": "x\n"})
+bad = {
+    "tool curl": eslint_check(tool="curl"),
+    "tool npx": eslint_check(tool="npx"),
+    "tool path": eslint_check(tool="/usr/bin/eslint"),
+    "coded name ../x": image_check(name="../x"),
+    "coded name unknown": image_check(name="rm-rf"),
+    "unknown result kind": eslint_check(result="shell"),
+    "unknown kind": eslint_check(kind="shell"),
+    "args": eslint_check(args=["--mcp"]),
+    "args -c": eslint_check(args=["-c", "./x.js"]),
+    "args --fix": eslint_check(args=["--fix"]),
+    "argv": eslint_check(argv=["eslint"]),
+    "options": eslint_check(options={"fix": True}),
+    "path": eslint_check(path="/tmp/eslint"),
+    "coded with args": image_check(args=["--x"]),
+    "folder ..": eslint_check(folders=["../x"]),
+    "folder absolute": eslint_check(folders=["/etc"]),
+}
+for name, c in bad.items():
+    reset()
+    p, out = run_checks(top, [c])
+    check("runs nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
+          (calls(), out, p.stderr))
+reset()
+outside = os.path.join(TMP, "outside")
+write(os.path.join(outside, "package.json"), "{}")
+write(os.path.join(outside, "z.ts"), "1\n")
+os.symlink(outside, os.path.join(top, "linked"))
+git(top, "add", "-A")
+git(top, "commit", "-q", "-m", "link")
+p, out = run_checks(top, [eslint_check(folders=["linked"])])
+check("runs nothing: folder symlink escaping the checkout", calls() == [] and "not_run" in out.get("notes", []),
+      (calls(), out))
+reset()
+other = new_repo()
+p, out = run_checks(top, [eslint_check()], session_top=other)
+check("runs nothing: push in a checkout that is not the session's", calls() == [] and "not_run" in out.get("notes", []),
+      (calls(), out))
+reset()
+p, out = run_checks(top, [eslint_check()])
+c = calls()
+check("file names starting with - go after --", len(c) == 1 and c[0]["args"][-3:] == ["--", "-x.tsx", "a.tsx"], c)
+
+# -- 2 environment ------------------------------------------------------------------------------------------------
+reset()
+run_checks(top, [eslint_check()], env={"ERGANA_TOKEN": "SECRET-1", "ERGANA_ORIGIN": "http://x", "ERGANA_AUTH_TEST": "1"})
+c = calls()
+envs = c[0]["env"] if c else []
+check("child env has no ERGANA_*", c and not any(e.startswith("ENV ERGANA") or "ERGANA" in e for e in envs), envs)
+check("child env keeps PATH and HOME", c and any(e.startswith("HOME=") for e in envs) and any(e.startswith("PATH=") for e in envs), envs)
+
+# -- 3 templates by lockfile ---------------------------------------------------------------------------------------
+FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix", "--"]
+reset()
+commit(top, {"web/a.tsx": "export const a = 3\n", "docs/c.js": "y\n", "web/-x.tsx": "y\n"})
+git(top, "push", "-q", "-u", "origin", "feat/x")
+commit(top, {"web/a.tsx": "export const a = 4\n", "docs/c.js": "z\n"})
+run_checks(top, [eslint_check(folders=["web", "docs"], rule_filter=["react/jsx-key"])])
+c = calls()
+by = {x["tool"]: x for x in c}
+check("pnpm-lock.yaml gives pnpm exec", by.get("pnpm", {}).get("args") == ["exec", "eslint"] + FLAGS + ["a.tsx"], c)
+check("package-lock.json gives npm exec --no --", by.get("npm", {}).get("args") == ["exec", "--no", "--", "eslint"] + FLAGS + ["c.js"], c)
+check("never npx", not any(x["tool"] in ("npx", "dlx") for x in c))
+check("rule_filter never in argv", not any("jsx-key" in a for x in c for a in x["args"]), c)
+reset()
+write(os.path.join(top, "web", "yarn.lock"))
+os.remove(os.path.join(top, "web", "pnpm-lock.yaml"))
+git(top, "add", "-A")
+git(top, "commit", "-q", "-m", "yarn")
+run_checks(top, [eslint_check(folders=["web"])])
+c = calls()
+check("yarn.lock gives yarn exec", c and c[0]["tool"] == "yarn" and c[0]["args"][:2] == ["exec", "eslint"], c)
+reset()
+run_checks(top, [image_check()])
+c = calls()
+check("coded command is the template, node, the plugin's script, --, files",
+      c and c[0]["tool"] == "node" and c[0]["args"] == [IMAGE, "--", "a.tsx"], c)
+
+# -- 8 cwd is the pack's folder -----------------------------------------------------------------------------------
+reset()
+run_checks(top, [eslint_check(folders=["web"])])
+c = calls()
+check("child cwd is the pack's folder, files relative to it",
+      c and c[0]["cwd"] == os.path.join(top, "web") and all(not os.path.isabs(a) for a in c[0]["args"][-2:]), c)
+
+# -- 4 changed files only, the 2,000 cap ---------------------------------------------------------------------------
+top2 = new_repo()
+commit(top2, {"web/a.tsx": "export const a = 9\n"})
+reset()
+run_checks(top2, [eslint_check(folders=["web", "docs"])])
+c = calls()
+check("a folder with no changed file is skipped", [x["cwd"] for x in c] == [os.path.join(top2, "web")], c)
+check("an unchanged file is not passed", c and "b.ts" not in c[0]["args"] and "a.tsx" in c[0]["args"], c)
+commit(top2, {"web/gen/f%d.ts" % i: "1\n" for i in range(2005)})
+reset()
+p, out = run_checks(top2, [eslint_check(folders=["web"])])
+c = calls()
+check("at most 2,000 files are parsed, with a warning", c and len([a for a in c[0]["args"] if a.endswith(".ts") or a.endswith(".tsx")]) <= 2000
+      and "capped" in out.get("notes", []), (out, len(c)))
+
+# -- 5 time ---------------------------------------------------------------------------------------------------------
+reset()
+t0 = time.monotonic()
+p, out = run_checks(top2, [eslint_check(folders=["web"]), image_check(folders=["web"])], budget=1,
+                    env={"FAKE_SLEEP": "30"})
+took = time.monotonic() - t0
+res = out.get("results", [])
+check("a sleeping check is killed past its budget: timed_out, time_budget_exhausted", took < 20 and
+      [r["outcome"] for r in res] == ["timed_out"] and out.get("time_budget_exhausted") is True, (took, out))
+check("no second check starts once the budget is gone", len(calls()) == 1, calls())
+
+# -- 6 eslint results -------------------------------------------------------------------------------------------------
+top3 = new_repo()
+commit(top3, {"web/a.tsx": "export const a = 9\n"})
+msg = lambda rule, i=1: {"ruleId": rule, "line": i, "message": "m" * 300, "severity": 2}
+
+
+def eslint(rc, out_text="", err_text="", rule_filter=None, folder="web"):
+    reset()
+    env = {"FAKE_RC": str(rc), "FAKE_OUT": out_file(out_text), "FAKE_ERR": out_file(err_text)}
+    p, out = run_checks(top3, [eslint_check(folders=[folder], rule_filter=rule_filter)], env=env)
+    return (out.get("results") or [{}])[0]
+
+
+r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path=os.path.join(top3, "web", "a.tsx")))
+check("eslint exit 1 with a rule message: failed with its rule_id and repo-relative file",
+      r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "react/jsx-key"
+      and r["findings"][0]["file"] == "web/a.tsx" and r["findings"][0]["line"] == 4
+      and len(r["findings"][0]["message"]) == 200 and r.get("folder") == "web" and r.get("pack") == "nextjs"
+      and r.get("check_id") == "eslint-next", r)
+r = eslint(1, eslint_output([{"ruleId": None, "message": "parse", "severity": 2}]))
+check("eslint exit 1 with no ruleId message: passed", r.get("outcome") == "passed", r)
+r = eslint(0, eslint_output([]))
+check("eslint exit 0: passed", r.get("outcome") == "passed", r)
+r = eslint(2, "", "Oops! Something went wrong! :(")
+check("eslint exit 2: error", r.get("outcome") == "error", r)
+r = eslint(1, "not json")
+check("unparsable output: error", r.get("outcome") == "error", r)
+msgs = [msg("other/rule-%d" % i, i + 1) for i in range(22)] + [msg("react/jsx-key", 30 + i) for i in range(3)]
+r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
+check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
+      r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
+r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
+check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
+NOT_FOUND = {
+    "pnpm": ("web", ' ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "eslint" not found'),
+    "pnpm command not found": ("web", "sh: eslint: command not found"),
+    "npm": ("docs", "npm error could not determine executable to run"),
+    "npm not found": ("docs", "npm error eslint: not found"),
+    "eslint module": ("web", "Error: Cannot find module 'eslint-config-next'"),
+}
+for name, (folder, err) in NOT_FOUND.items():
+    commit(top3, {folder + "/touch.ts": name + "\n"})
+    r = eslint(1, "", err, folder=folder)
+    check("not found (%s): tool_missing" % name, r.get("outcome") == "tool_missing", r)
+os.remove(os.path.join(top3, "web", "pnpm-lock.yaml"))
+commit(top3, {"web/yarn.lock": "", "web/touch.ts": "yarn\n"})
+r = eslint(1, "", 'error Command "eslint" not found.')
+check("not found (yarn): tool_missing", r.get("outcome") == "tool_missing", r)
+reset()
+GITONLY = os.path.join(TMP, "git-only")
+os.mkdir(GITONLY)
+os.symlink(shutil.which("git"), os.path.join(GITONLY, "git"))
+p, out = run_checks(top3, [eslint_check()], path=GITONLY)
+check("no package manager on PATH: tool_missing", (out.get("results") or [{}])[0].get("outcome") == "tool_missing", out)
+
+# -- 7 the coded image check -------------------------------------------------------------------------------------
+TS = os.environ.get("ERGANA_TEST_TYPESCRIPT") or "/Users/john/Projects/server/web/node_modules/typescript"
+if not os.path.isfile(os.path.join(TS, "package.json")):
+    TS = os.path.join(TMP, "ts", "node_modules", "typescript")
+    subprocess.run(["npm", "install", "--silent", "--no-audit", "--no-fund", "--prefix", os.path.join(TMP, "ts"),
+                    "typescript@5"], capture_output=True)
+have_ts = os.path.isfile(os.path.join(TS, "package.json"))
+proj = os.path.join(TMP, "proj")
+write(os.path.join(proj, "package.json"), "{}")
+if have_ts:
+    os.makedirs(os.path.join(proj, "node_modules"))
+    os.symlink(TS, os.path.join(proj, "node_modules", "typescript"))
+FILES = {
+    "flag.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" fill />\n',
+    "alias.tsx": 'import Pic from "next/image"\nexport const A = () => <Pic src="/a.png" alt="" fill={true} />\n',
+    "sizes.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" fill sizes="100vw" />\n',
+    "nofill.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" width={1} height={1} />\n',
+    "spread.tsx": 'import Image from "next/image"\nexport const A = (p) => <Image src="/a.png" alt="" fill {...p} />\n',
+    "other.tsx": 'import Image from "./image"\nexport const A = () => <Image src="/a.png" alt="" fill />\n',
+    "dashed.tsx": 'import Image from "next/image"\nexport const A = () => <img src="/a.png" fill />\n',
+}
+for n, t in FILES.items():
+    write(os.path.join(proj, n), t)
+
+
+def image(*files, folder=proj, env=None):
+    e = {"PATH": REAL_PATH, "HOME": HOME}
+    e.update(env or {})
+    return subprocess.run(["node", IMAGE, "--"] + list(files), cwd=folder, capture_output=True, text=True, env=e)
+
+
+if have_ts:
+    p = image("flag.tsx")
+    out = json.loads(p.stdout or "[]")
+    msgs_ = [m for f in out for m in f["messages"]]
+    check("image check: fill with no sizes is flagged, exit 1, rule id", p.returncode == 1 and len(msgs_) == 1
+          and msgs_[0]["ruleId"] == "nextjs-image-fill-sizes" and msgs_[0]["line"] == 2, (p.returncode, p.stdout, p.stderr))
+    p = image("alias.tsx")
+    check("image check: an aliased import is flagged", p.returncode == 1, (p.returncode, p.stdout, p.stderr))
+    for n in ("sizes.tsx", "nofill.tsx", "spread.tsx", "other.tsx", "dashed.tsx"):
+        p = image(n)
+        check("image check: not reported, exit 0 (%s)" % n, p.returncode == 0 and "nextjs-image-fill-sizes" not in p.stdout,
+              (p.returncode, p.stdout, p.stderr))
+    p = image("flag.tsx", "sizes.tsx")
+    check("image check: only the flagged file reports", p.returncode == 1 and p.stdout.count("nextjs-image-fill-sizes") == 1, p.stdout)
+    p = image("missing.tsx")
+    check("image check: its own error exits 2", p.returncode == 2, (p.returncode, p.stdout, p.stderr))
+    p = image("../outside.tsx")
+    check("image check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
+    before = subprocess.run(["find", proj, "-type", "f", "-newer", IMAGE], capture_output=True, text=True).stdout
+    image("flag.tsx")
+    check("image check writes no file", subprocess.run(["find", proj, "-type", "f", "-newer", IMAGE], capture_output=True,
+                                                         text=True).stdout == before)
+else:
+    print("skip image check fixtures: no typescript package (set ERGANA_TEST_TYPESCRIPT)")
+bare = os.path.join(TMP, "nots")
+write(os.path.join(bare, "x.tsx"), FILES["flag.tsx"])
+p = image("x.tsx", folder=bare)
+check("image check: no typescript in the folder exits 2 with tool_missing", p.returncode == 2 and "tool_missing" in p.stderr,
+      (p.returncode, p.stderr))
+# through pack-checks: exit 1 is failed with findings, exit 2 with tool_missing is tool_missing, other exit 2 is error
+top4 = new_repo()
+commit(top4, {"web/a.tsx": "export const a = 5\n"})
+for rc, err, want in ((1, "", "failed"), (0, "", "passed"), (2, "tool_missing: typescript", "tool_missing"),
+                       (2, "boom", "error")):
+    reset()
+    out_text = eslint_output([{"ruleId": "nextjs-image-fill-sizes", "line": 2, "message": "m"}], path=os.path.join(top4, "web", "a.tsx")) if rc == 1 else ""
+    p, out = run_checks(top4, [image_check()], env={"FAKE_RC": str(rc), "FAKE_OUT": out_file(out_text), "FAKE_ERR": out_file(err)})
+    r = (out.get("results") or [{}])[0]
+    check("coded exit %d (%s) is %s" % (rc, err or "-", want), r.get("outcome") == want and r.get("exit_code") == rc, r)
+    if want == "failed":
+        check("coded findings carry rule_id and file", r["findings"][0]["rule_id"] == "nextjs-image-fill-sizes"
+              and r["findings"][0]["file"] == "web/a.tsx", r)
+
+# -- the gate in ergana-hook.py and the server's answers -----------------------------------------------------------
+class Fake:
+    def __init__(self):
+        self.calls, self.answers, self.down = [], {}, False
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = json.loads(raw)
+                name = body["params"]["name"]
+                outer.calls.append({"tool": name, "arguments": body["params"]["arguments"]})
+                answer = outer.answers.get(name, "{}")
+                if answer == "HTTP500":
+                    data = b"{}"
+                    self.send_response(500)
+                else:
+                    data = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": answer}],
+                                                                              "isError": False}}).encode()
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def named(self, tool):
+        return [c for c in self.calls if c["tool"] == tool]
+
+
+srv = Fake()
+d = os.path.join(HOME, ".config", "ergana", srv.origin.split("//")[1].replace(":", "_"))
+os.makedirs(d, mode=0o700, exist_ok=True)
+with open(os.path.join(d, "acme"), "w") as f:
+    json.dump({"access": "TOKEN-1", "refresh": "R", "expires_at": int(time.time()) + 3600, "origin": srv.origin}, f)
+
+
+def gate_repo():
+    top = new_repo()
+    write(os.path.join(top, ".ergana"), "workspace = acme\n")
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "ergana")
+    git(top, "push", "-q", "-u", "origin", "feat/x")
+    commit(top, {"web/a.tsx": "export const a = 7\n"})
+    return top
+
+
+def hook(tool, args, cwd, stdin, origin=None, timeout=90, extra_env=None):
+    env = {"PATH": FAKE_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": origin or srv.origin, "LANG": "en_US.UTF-8", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "CLAUDE_PROJECT_DIR": cwd, "FAKE_LOG": LOG}
+    env.update(extra_env or {})
+    return subprocess.run([sys.executable, "-I", HOOK, tool, str(timeout)] + args, input=json.dumps(stdin),
+                          capture_output=True, text=True, env=env, cwd=cwd, timeout=timeout + 20)
+
+
+PUSH = ["agent_type=.agent_type", "agent_id=.agent_id", "command=.tool_input.command"]
+
+
+def push(top, answers, env=None, origin=None):
+    srv.calls.clear()
+    srv.answers = answers
+    reset()
+    return hook("before_edit", PUSH, top, {"session_id": "s1", "cwd": top, "agent_type": "main",
+                                           "tool_input": {"command": "git push"}}, origin=origin, extra_env=env)
+
+
+CHECK_WIRE = {"pack": "nextjs", "check_id": "eslint-next", "kind": "tool", "tool": "eslint", "result": "eslint_json",
+              "folders": ["web"], "rule_filter": ["react/jsx-key"]}
+top5 = gate_repo()
+failing = {"FAKE_RC": "1", "FAKE_OUT": out_file(eslint_output([msg("react/jsx-key", 3)], path=os.path.join(top5, "web", "a.tsx")))}
+LINE = "Ergana › A check of your rule packs failed."
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}),
+                "report_pack_checks": json.dumps({"decision": "refuse", "message": LINE, "additionalContext": "- web/a.tsx:3 key"})},
+         env=failing)
+out = json.loads(p.stdout) if p.stdout.strip() else {}
+h = out.get("hookSpecificOutput", {})
+check("refuse blocks the push with the server's line and the findings as additionalContext",
+      p.returncode == 0 and h.get("permissionDecision") == "deny" and h.get("permissionDecisionReason") == LINE
+      and h.get("additionalContext") == "- web/a.tsx:3 key" and h.get("hookEventName") == "PreToolUse", (p.stdout, p.stderr))
+check("pack_checks never reaches Claude Code's output", "pack_checks" not in p.stdout)
+reports = srv.named("report_pack_checks")
+check("one report_pack_checks per push, with the results, no command", len(reports) == 1
+      and reports[0]["arguments"]["results"][0]["outcome"] == "failed"
+      and reports[0]["arguments"]["results"][0]["findings"][0]["rule_id"] == "react/jsx-key"
+      and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0]), reports)
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
+         env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
+check("allow lets the push through", p.returncode == 0 and "deny" not in p.stdout and "pack_checks" not in p.stdout, p.stdout)
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": "HTTP500"}, env=failing)
+check("a failing report_pack_checks prints the could-not-reach line and exits 1 (the push goes through)",
+      p.returncode == 1 and p.stderr.strip().startswith("Ergana ›") and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr))
+deny_first = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": "Ergana › paused"}, "pack_checks": [CHECK_WIRE]})
+p = push(top5, {"before_edit": deny_first}, env=failing)
+check("a first answer that denies skips the checks and the report", calls() == [] and not srv.named("report_pack_checks")
+      and "pack_checks" not in p.stdout and "paused" in p.stdout, (p.stdout, calls()))
+p = push(top5, {"before_edit": json.dumps({"pack_checks": []})}, env=failing)
+check("empty pack_checks: exit as today, no run, no report", calls() == [] and not srv.named("report_pack_checks")
+      and "pack_checks" not in p.stdout, (p.stdout, calls()))
+p = push(top5, {"before_edit": "{}"}, env=failing)
+check("no pack_checks: output unchanged", p.stdout.strip() == "{}" and calls() == [], (p.stdout, calls()))
+p = push(top5, {"before_edit": json.dumps({"systemMessage": "Ergana › update", "pack_checks": [CHECK_WIRE]}),
+                "report_pack_checks": json.dumps({"decision": "allow", "message": "Ergana › Rule pack checks skipped: time limit reached."})},
+         env={"FAKE_SLEEP": "1", "FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
+out = json.loads(p.stdout)
+check("the server's warning joins the system message, the push is allowed", "time limit reached" in out.get("systemMessage", "")
+      and "Ergana › update" in out["systemMessage"] and "hookSpecificOutput" not in out, p.stdout)
+bad_wire = dict(CHECK_WIRE, args=["--fix"])
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [bad_wire]})}, env=failing)
+check("a check with an argument prints the could-not-run line and runs nothing", calls() == [] and "could not run" in p.stdout
+      and not srv.named("report_pack_checks"), (p.stdout, calls()))
+# the checked repository is byte-identical after a run
+def snapshot(top):
+    return git(top, "status", "--porcelain", "--ignored") + sh("find", top, "-not", "-path", "*/.git/*", "-type", "f") + \
+        sh("git", "-C", top, "rev-parse", "HEAD", "HEAD^{tree}")
+
+
+before = snapshot(top5)
+push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})}, env=failing)
+check("no hook, file or setting is written to the checked repository", snapshot(top5) == before)
+check("the hooks.json timeout of shell-gate.sh agrees with its before_edit argument and is 90",
+      json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]["PreToolUse"][1]["hooks"][1]["timeout"] == 90
+      and " before_edit 90 " in open(os.path.join(SCRIPTS, "shell-gate.sh")).read())
+
+# -- report_pack_tools is quiet, report_pack_checks is not -------------------------------------------------------
+p = hook("report_pack_tools", ["tools=.tools"], top5, {"session_id": "s1", "cwd": top5, "tools": []}, origin="http://127.0.0.1:9")
+check("report_pack_tools failing prints nothing", p.returncode == 0 and p.stderr == "" and p.stdout == "", (p.returncode, p.stderr))
+p = hook("report_pack_checks", ["results=.results"], top5, {"session_id": "s1", "cwd": top5, "results": []}, origin="http://127.0.0.1:9")
+check("report_pack_checks failing prints the could-not-reach line", p.returncode == 1 and "unreachable" in p.stderr, (p.returncode, p.stderr))
+
+# -- the session-start probe and the install answer ----------------------------------------------------------------
+top6 = gate_repo()
+write(os.path.join(top6, "web", "package.json"), json.dumps({"dependencies": {"next": "1"}, "devDependencies": {"eslint": "9"}}))
+write(os.path.join(top6, "app2", "package.json"), json.dumps({"dependencies": {"next": "1"}}))
+write(os.path.join(top6, "lib", "package.json"), json.dumps({"dependencies": {"left-pad": "1"}}))
+write(os.path.join(top6, "node_modules", "x", "package.json"), json.dumps({"dependencies": {"next": "1"}}))
+write(os.path.join(top6, "a", "b", "c", "package.json"), json.dumps({"dependencies": {"next": "1"}}))
+git(top6, "add", "-A", "-f")
+git(top6, "commit", "-q", "-m", "projects")
+PACK = {"pack": "nextjs", "applies_to": {"file": "package.json", "json_has_any": ["dependencies.next"], "max_depth": 2,
+                                          "ignore": ["node_modules"]},
+        "detect": {"file": "package.json", "json_has_any": ["devDependencies.eslint"]}}
+srv.calls.clear()
+srv.answers = {"plugin_settings": json.dumps({"impeccable": {"enabled": False}, "rule_packs": [PACK]}),
+               "report_pack_tools": json.dumps({"stored": 2, "offer": True, "pack_install": "OFFER: Install eslint?"})}
+p = subprocess.run([sys.executable, "-I", INSTALL, "probe"], input=json.dumps({"session_id": "s1", "cwd": top6}),
+                   capture_output=True, text=True, cwd=top6, timeout=60,
+                   env={"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                        "ERGANA_ORIGIN": srv.origin, "CLAUDE_PROJECT_DIR": top6, "GIT_CONFIG_GLOBAL": "/dev/null"})
+sent = srv.named("report_pack_tools")
+tools = sorted((t["folder"], t["state"]) for t in sent[0]["arguments"]["tools"]) if sent else None
+check("the probe reports each folder the pack applies to, present or missing, by file keys only",
+      tools == [("app2", "missing"), ("web", "present")], (tools, p.stderr))
+check("the probe prints the server's install offer", "OFFER: Install eslint?" in p.stdout, p.stdout)
+srv.answers = {"plugin_settings": json.dumps({"rule_packs": []})}
+srv.calls.clear()
+p = subprocess.run([sys.executable, "-I", INSTALL, "probe"], input=json.dumps({"session_id": "s1", "cwd": top6}),
+                   capture_output=True, text=True, cwd=top6, timeout=60,
+                   env={"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                        "ERGANA_ORIGIN": srv.origin, "CLAUDE_PROJECT_DIR": top6, "GIT_CONFIG_GLOBAL": "/dev/null"})
+check("no pack on: the probe reports nothing and prints nothing", not srv.named("report_pack_tools") and p.stdout == "", p.stdout)
+srv.answers = {"answer_pack_install": json.dumps({"answer": "yes"})}
+srv.calls.clear()
+env6 = {"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0", "ERGANA_ORIGIN": srv.origin,
+        "CLAUDE_PROJECT_DIR": top6, "GIT_CONFIG_GLOBAL": "/dev/null"}
+p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "yes", "https://github.com/acme/web/pull/12"],
+                   capture_output=True, text=True, cwd=top6, timeout=60, env=env6)
+got = srv.named("answer_pack_install")
+check("pack-install.py answer calls answer_pack_install with the session, pack, answer and link",
+      got and got[0]["arguments"] == {"session_id": "s1", "pack": "nextjs", "answer": "yes",
+                                      "pr_url": "https://github.com/acme/web/pull/12"}, (got, p.stderr))
+srv.calls.clear()
+p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "yes", "http://evil/x"], capture_output=True,
+                   text=True, cwd=top6, timeout=60, env=env6)
+check("a link that is not a pull request is refused before any call", p.returncode != 0 and not srv.calls, (p.returncode, srv.calls))
+
+print()
+if failed:
+    print("FAILED: " + ", ".join(failed))
+    sys.exit(1)
+print("all ok")
+shutil.rmtree(TMP, ignore_errors=True)

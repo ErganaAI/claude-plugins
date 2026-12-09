@@ -51,7 +51,7 @@ for event, groups in json.load(open(sys.argv[1]))["hooks"].items():
                 continue
             if "shell-gate.sh" in h["command"]:
                 # a commit, a push or a pull request from the shell (0.23.0): a command hook beside check-readonly.sh
-                if (event, g.get("matcher"), h.get("timeout"), h.get("async")) == ("PreToolUse", "Bash", 30, None) \
+                if (event, g.get("matcher"), h.get("timeout"), h.get("async")) == ("PreToolUse", "Bash", 90, None) \
                         and h["command"] == '"${CLAUDE_PLUGIN_ROOT}"/scripts/shell-gate.sh':
                     gate = True
                 else:

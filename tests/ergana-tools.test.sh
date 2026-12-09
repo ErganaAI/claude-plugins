@@ -161,6 +161,10 @@ for tool in open_change report_change abandon_change; do
   hasnt "agent-id-$tool-main" "$(CLAUDE_PLUGIN_DATA= raw $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" agent_id
 done
 has subagent-stop-denied "$(call subagent_stop "")" "Ergana's subagent_stop is called by Ergana's hooks only, never directly."
+# The rule packs' tools are the hooks' own too (0.25.0): the checks of a push, the session-start probe, the install answer.
+for tool in report_pack_checks report_pack_tools answer_pack_install; do
+  has "$tool-denied" "$(call $tool "")" "Ergana's $tool is called by Ergana's hooks only, never directly."
+done
 git -C "$repo" checkout -q -b feat/login
 git -C "$repo" remote set-url origin https://bob:ghp_secret@github.com/acme/server.git
 done_=$(call check_done "")
