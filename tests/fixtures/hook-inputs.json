@@ -9,7 +9,11 @@
     {"tool_name": "Bash", "tool_input": {"command": "cd . && gh pr create --head fix/greeting --fill"}, "stub": "recording_first"},
     {"tool_name": "Bash", "agent_type": "ergana:check", "agent_id": "a1", "tool_input": {"command": "echo hi > hello.txt"}},
     {"tool_name": "mcp__plugin_ergana_ergana__report_step", "tool_input": {"cwd": "/somewhere", "step": "test"}},
-    {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}
+    {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}},
+    {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_refused"},
+    {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_time_limit"},
+    {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_report_unreachable"},
+    {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_unknown_tool"}
   ],
   "PostToolUse": [
     {"tool_name": "AskUserQuestion", "tool_input": {}, "tool_response": {}},
@@ -28,6 +32,10 @@
         "fr": "Enregistrement du changement avant la première modification."
       },
       "context": "The command was refused because the branch \"main\" holds no change yet. Pick its path by the rules below, record it with open_change (branch: \"main\", repo: its origin remote URL), then run the same command again."
-    }
+    },
+    "pack_refused": {"files": {"app/page.tsx": "import Image from \"next/image\";\n\nexport default function Page() {\n  return <Image src=\"/a.png\" alt=\"\" fill />;\n}\n"}, "answers": {"before_edit": {"pack_checks": [{"pack": "nextjs", "check_id": "image-fill-sizes", "kind": "coded", "name": "nextjs-image-fill-sizes", "result": "exit_code", "folders": ["."]}]}, "report_pack_checks": {"decision": "refuse", "message": {"en": "A check of your rule packs failed: the agent fixes it, then pushes again.", "fr": "Une vérification de vos packs de règles a échoué : l'agent la corrige, puis pousse à nouveau."}, "additionalContext": "- Rule pack nextjs, check image-fill-sizes: app/page.tsx:4 an Image with fill has no sizes."}}},
+    "pack_time_limit": {"files": {"app/page.tsx": "import Image from \"next/image\";\n\nexport default function Page() {\n  return <Image src=\"/a.png\" alt=\"\" fill />;\n}\n"}, "answers": {"before_edit": {"pack_checks": [{"pack": "nextjs", "check_id": "image-fill-sizes", "kind": "coded", "name": "nextjs-image-fill-sizes", "result": "exit_code", "folders": ["."]}]}, "report_pack_checks": {"decision": "allow", "message": {"en": "Rule pack checks skipped: time limit reached.", "fr": "Vérifications des packs de règles ignorées : délai atteint."}}}},
+    "pack_report_unreachable": {"files": {"app/page.tsx": "import Image from \"next/image\";\n\nexport default function Page() {\n  return <Image src=\"/a.png\" alt=\"\" fill />;\n}\n"}, "answers": {"before_edit": {"pack_checks": [{"pack": "nextjs", "check_id": "image-fill-sizes", "kind": "coded", "name": "nextjs-image-fill-sizes", "result": "exit_code", "folders": ["."]}]}, "report_pack_checks": "HTTP500"}},
+    "pack_unknown_tool": {"files": {"app/page.tsx": "import Image from \"next/image\";\n\nexport default function Page() {\n  return <Image src=\"/a.png\" alt=\"\" fill />;\n}\n"}, "answers": {"before_edit": {"pack_checks": [{"pack": "nextjs", "check_id": "stylelint", "kind": "tool", "tool": "stylelint", "result": "stylelint_json", "folders": ["."]}]}}}
   }
 }
