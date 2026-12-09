@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0406.D1).
+
+    pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
+
+stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
+         "checks": the server's pack_checks, "budget": seconds the checks may take in all}
+stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped"]}
+
+The server's answer is data, never a command: this script alone builds each command line, from the templates
+below, one per (tool, result kind) or coded check, with `--` before the file list. A check that names anything
+else, or carries any field beyond the known ones (args, argv, options, a path), runs nothing and adds the note
+`not_run`. No shell, no npx, no dlx, no `npm exec` without `--no`. Each check runs in its pack's folder (a
+folder that resolves outside the checkout runs nothing) on the files the push changes and nothing else, with
+the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
+as its time limit. Python 3.9, standard library only.
+"""
+import json
+import os
+import posixpath
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+MAX_OUTPUT = 1024 * 1024
+#: ESLint's JSON carries each failing file's source: its output may be large, and a truncated JSON would pass a failing push.
+MAX_STDOUT = 16 * 1024 * 1024
+MAX_FILES = 2000
+MAX_FINDINGS = 20
+SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
+LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
+ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
+CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx")}
+ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders"}
+NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
+MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|could not determine executable to run"
+                     r"|Cannot find module|MODULE_NOT_FOUND|\bnot found\b", re.I)
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def valid(check):
+    """The check as this script knows it, or None: only the known fields, a known tool or coded name, its one result
+    kind, plain names, a list of folders."""
+    if not isinstance(check, dict):
+        return None
+    kind = check.get("kind")
+    if kind == "tool":
+        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or check.get("tool") != "eslint" \
+                or check.get("result") != "eslint_json":
+            return None
+        rules = check.get("rule_filter", [])
+        if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
+            return None
+    elif kind == "coded":
+        if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in CODED or check.get("result") != "exit_code":
+            return None
+        rules = []
+    else:
+        return None
+    folders = check.get("folders")
+    if not isinstance(folders, list) or not folders or len(folders) > 50 or not all(isinstance(f, str) for f in folders):
+        return None
+    if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
+        return None
+    return {"kind": kind, "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
+            "name": check.get("name"), "rules": rules}
+
+
+def inside(path, top):
+    return path == top or path.startswith(top + os.sep)
+
+
+def folder_of(top, folder):
+    """The folder's real path when it is a folder of the checkout, else None (absolute, `..`, a symlink out)."""
+    if not folder or "\0" in folder or "\\" in folder or os.path.isabs(folder) or ".." in folder.split("/"):
+        return None
+    real = os.path.realpath(os.path.join(top, folder))
+    return real if inside(real, top) and os.path.isdir(real) else None
+
+
+def child_env():
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith("ERGANA")}
+
+
+def git(top, args, timeout=20):
+    try:
+        r = subprocess.run(["git", "-C", top] + args, capture_output=True, timeout=timeout, env=child_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def changed_files(top):
+    """The files the push changes, repo-relative: between the upstream branch (or the merge-base with the default
+    branch) and HEAD, deletions left out, nothing under the ignored folders. With no base, every tracked file."""
+    ref = git(top, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
+    refs = [ref.decode().strip()] if ref and ref.strip() else []
+    if not refs:
+        head = git(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        refs = ([head.decode().strip()] if head and head.strip() else []) + ["origin/main", "origin/master", "main", "master"]
+    base = None
+    for r in refs:
+        found = git(top, ["merge-base", r, "HEAD"])
+        if found and found.strip():
+            base = found.decode().strip()
+            break
+    raw = git(top, ["diff", "--name-only", "-z", "--diff-filter=ACMRT", base, "HEAD"]) if base else \
+        git(top, ["ls-files", "-z"])
+    names = sorted(n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n)
+    return [n for n in names if not SKIP_DIRS & set(n.split("/"))]
+
+
+def manager_of(folder, top):
+    """The package manager of the folder: the first lockfile found in it or a parent up to the checkout (npm if none)."""
+    here = folder
+    while inside(here, top):
+        for lock, name in LOCKFILES:
+            if os.path.isfile(os.path.join(here, lock)):
+                return name
+        if here == top:
+            break
+        here = os.path.dirname(here)
+    return "npm"
+
+
+def command(check, manager, files):
+    """The command line for a check: a template only; no server string reaches it but the files from git."""
+    if check["kind"] == "coded":
+        return ["node", os.path.join(HERE, "pack-checks", check["name"] + ".mjs"), "--"] + files
+    lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
+    return lead + ESLINT_FLAGS + ["--"] + files
+
+
+def run(argv, cwd, timeout):
+    """(exit code, stdout, stderr, timed out) of argv in cwd, with no shell, in its own process group, cut at 1 MB.
+    The exit code is None when the program does not exist."""
+    try:
+        p = subprocess.Popen(argv, cwd=cwd, env=child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True)
+    except OSError:
+        return None, "", "", False
+    boxes = ([], [])
+
+    def pump(stream, box, cap):
+        kept = bytearray()
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                if len(kept) < cap:
+                    kept += chunk[:cap - len(kept)]
+        except (OSError, ValueError):
+            pass
+        box.append(bytes(kept))
+
+    threads = [threading.Thread(target=pump, args=(s, b, c), daemon=True)
+               for s, b, c in ((p.stdout, boxes[0], MAX_STDOUT), (p.stderr, boxes[1], MAX_OUTPUT))]
+    for t in threads:
+        t.start()
+    timed_out = False
+    try:
+        p.wait(timeout=max(timeout, 0.01))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        p.wait()
+    for t in threads:
+        t.join(2)
+    out, err = ((b[0] if b else b"").decode("utf-8", "replace") for b in boxes)
+    return p.returncode, out, err, timed_out
+
+
+def findings_of(text, top, folder, rules):
+    """The findings of an ESLint-shaped JSON output (every message with a ruleId), the rules filter first and the cap
+    after, or None when the output is not that JSON."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    found = []
+    for entry in data:
+        if not isinstance(entry, dict) or not isinstance(entry.get("messages"), list):
+            continue
+        path = entry.get("filePath")
+        rel = None
+        if isinstance(path, str) and path:
+            real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
+            if inside(real, top):
+                rel = os.path.relpath(real, top).replace(os.sep, "/")
+        for m in entry["messages"]:
+            rule = m.get("ruleId") if isinstance(m, dict) else None
+            if not isinstance(rule, str) or not rule or (rules and rule not in rules):
+                continue
+            line = m.get("line")
+            item = {"rule_id": rule[:80], "message": m.get("message") if isinstance(m.get("message"), str) else ""}
+            item["message"] = item["message"][:200]
+            if rel:
+                item["file"] = rel
+            if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 10000000:
+                item["line"] = line
+            found.append(item)
+    return found[:MAX_FINDINGS]
+
+
+def judge(check, code, out, err, top, folder):
+    """(outcome, findings) of a finished run."""
+    if code is None or code == 127:
+        return "tool_missing", []
+    if check["kind"] == "coded":
+        if code == 0:
+            return "passed", []
+        if code == 1:
+            found = findings_of(out, top, folder, [])
+            return ("failed", found) if found else ("error", [])  # a crash exits 1 too: never a refusal
+        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), []
+    found = findings_of(out, top, folder, check["rules"]) if code in (0, 1) else None
+    if found is not None:
+        return ("failed", found) if code == 1 and found else ("passed", [])
+    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), []
+
+
+def run_all(payload):
+    notes, results = [], []
+    exhausted = False
+    top = os.path.realpath(payload["top"]) if isinstance(payload.get("top"), str) else None
+    session = os.path.realpath(payload["session_top"]) if isinstance(payload.get("session_top"), str) else None
+    checks = payload.get("checks")
+    if not top or top != session or not isinstance(checks, list):
+        return {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
+    budget = payload.get("budget")
+    deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
+    files = changed_files(top)
+    if len(files) > MAX_FILES:
+        files = files[:MAX_FILES]
+        notes.append("capped")
+    for raw in checks:
+        check = valid(raw)
+        if check is None:
+            notes.append("not_run")
+            continue
+        extensions = CODED[check["name"]] if check["kind"] == "coded" else ESLINT_EXTENSIONS
+        for name in check["folders"]:
+            folder = folder_of(top, name)
+            name = posixpath.normpath(name) if folder is not None else name
+            if folder is None:
+                notes.append("not_run")
+                continue
+            prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
+            mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)]
+            mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
+            if not mine:
+                continue
+            left = deadline - time.monotonic()
+            if left < 0.05:
+                exhausted = True
+                break
+            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine), folder, left)
+            result = {"pack": check["pack"], "check_id": check["check_id"], "folder": name.strip("/") or ".",
+                      "findings": []}
+            if timed_out:
+                result["outcome"] = "timed_out"
+                exhausted = True
+            else:
+                result["outcome"], result["findings"] = judge(check, code, out, err, top, folder)
+                if code is not None:
+                    result["exit_code"] = code
+            results.append(result)
+            if exhausted:
+                break
+        if exhausted:
+            break
+    return {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
+
+
+def main():
+    try:
+        answer = run_all(json.loads(sys.stdin.read()))
+    except Exception:  # a crash never blocks a push: nothing ran
+        answer = {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
+    sys.stdout.write(json.dumps(answer, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

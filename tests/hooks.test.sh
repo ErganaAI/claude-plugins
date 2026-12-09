@@ -51,7 +51,7 @@ for event, groups in json.load(open(sys.argv[1]))["hooks"].items():
                 continue
             if "shell-gate.sh" in h["command"]:
                 # a commit, a push or a pull request from the shell (0.23.0): a command hook beside check-readonly.sh
-                if (event, g.get("matcher"), h.get("timeout"), h.get("async")) == ("PreToolUse", "Bash", 30, None) \
+                if (event, g.get("matcher"), h.get("timeout"), h.get("async")) == ("PreToolUse", "Bash", 90, None) \
                         and h["command"] == '"${CLAUDE_PLUGIN_ROOT}"/scripts/shell-gate.sh':
                     gate = True
                 else:
@@ -79,7 +79,7 @@ if not gate:
 # what shell-gate.sh sends on: today's tool, timeout and fields, the command among them (ergana-hook.py never sends it)
 script = open(sys.argv[1].replace("hooks/hooks.json", "scripts/shell-gate.sh")).read()
 lines = [l for l in script.split("\n") if "ergana-hook.py" in l and not l.startswith("#")]
-want = "before_edit 30 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command"
+want = "before_edit 90 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command"
 if len(lines) != 1 or not lines[0].endswith(want) or "python3 -I" not in lines[0]:
     bad.append(f"shell-gate.sh does not run ergana-hook.py {want}: {lines}")
 if found != expected:

@@ -3,6 +3,8 @@
 # hook beside check-readonly.sh. A command with none of these words exits 0 at once, with no subprocess (a shell
 # `case` on the hook input's text); the others go to ergana-hook.py, which sorts them with fixed patterns, sends
 # only the kind and the checkout's branch, origin and root hash (never the command line) and prints Ergana's answer.
+# On a push it also runs the checks of the rule packs on (pack-checks.py): the 90 s here and in hooks.json are the
+# whole step's time limit (DR-0405.D1); past it the push goes through with a warning.
 input=$(cat)
 case $input in
   *commit* | *push* | *"pr create"*) ;;
@@ -11,4 +13,4 @@ esac
 # The words must be in the command itself, not in the folder or the transcript's path (a checkout named push-service).
 printf '%s' "$input" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*(commit|push|pr create)' || exit 0
 here=$(cd "$(dirname "$0")" && pwd)
-printf '%s' "$input" | python3 -I "$here"/ergana-hook.py before_edit 30 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command
+printf '%s' "$input" | python3 -I "$here"/ergana-hook.py before_edit 90 agent_type=.agent_type agent_id=.agent_id command=.tool_input.command

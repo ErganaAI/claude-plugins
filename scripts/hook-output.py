@@ -35,17 +35,29 @@ def matched(matcher, case):
     return re.fullmatch(matcher, subject) is not None
 
 
-def stub_server(answer):
-    """A loopback server answering every POST /mcp with `answer` as the text of a tool result."""
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
-        "content": [{"type": "text", "text": json.dumps(answer)}], "isError": False}}).encode()
+def stub_server(answer, by_tool=None):
+    """A loopback server answering every POST /mcp with `answer` as the text of a tool result, or with
+    `by_tool[name]` when the call is of that tool ("HTTP500" makes the call fail)."""
+    def wrap(a):
+        return json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": json.dumps(a)}], "isError": False}}).encode()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            try:
+                tool = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))).get("params", {}).get("name")
+            except ValueError:
+                tool = None
+            chosen = (by_tool or {}).get(tool, answer)
+            if chosen == "HTTP500":
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = wrap(chosen)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -69,11 +81,18 @@ def run(plugin, event, hook, case, stub=None, lang="en"):
                "ERGANA_ORIGIN": "http://127.0.0.1:9", **GIT}
         httpd = None
         if stub:
-            httpd = stub_server({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                "permissionDecisionReason": stub["reason"][lang],
-                "additionalContext": "Ergana paused this change on purpose; the developer sees only the line \""
-                                     + stub["reason"][lang] + "\". " + stub["context"]}})
+            if "answers" in stub:  # per tool: a {"en", "fr"} pair is the line in the run's language
+                def pick(v):
+                    if isinstance(v, dict) and set(v) == {"en", "fr"}:
+                        return v[lang]
+                    return {k: pick(x) for k, x in v.items()} if isinstance(v, dict) else v
+                httpd = stub_server({}, {t: pick(a) for t, a in stub["answers"].items()})
+            else:
+                httpd = stub_server({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": stub["reason"][lang],
+                    "additionalContext": "Ergana paused this change on purpose; the developer sees only the line \""
+                                         + stub["reason"][lang] + "\". " + stub["context"]}})
             origin = "http://127.0.0.1:%d" % httpd.server_address[1]
             env.update({"ERGANA_ORIGIN": origin, "ERGANA_AUTH_KEYCHAIN": "0"})
             folder = os.path.join(home, ".config", "ergana", origin.split("//")[1].replace(":", "_"))
@@ -86,6 +105,15 @@ def run(plugin, event, hook, case, stub=None, lang="en"):
             with open(os.path.join(project, ".ergana"), "w") as f:
                 f.write("workspace = acme\n")
         subprocess.run(["git", "-C", project, "commit", "-q", "--allow-empty", "-m", "init"], env=env, check=True)
+        files = (stub or {}).get("files", {})
+        if files:  # what a push changes: committed on a branch of its own, after the default branch's first commit
+            subprocess.run(["git", "-C", project, "checkout", "-q", "-b", "feature"], env=env, check=True)
+            for name, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(project, name)), exist_ok=True)
+                with open(os.path.join(project, name), "w") as f:
+                    f.write(text)
+            subprocess.run(["git", "-C", project, "add", "-A"], env=env, check=True)
+            subprocess.run(["git", "-C", project, "commit", "-q", "-m", "page"], env=env, check=True)
         with open(os.path.join(project, "hello.txt"), "w") as f:
             f.write("hi\n")
         with open(os.path.join(data, "start", SESSION), "w") as f:

@@ -213,6 +213,14 @@ MESSAGES = {
         "en": 'Workspaces connected on this machine: %s',
         "fr": 'Espaces connectés sur cette machine : %s',
     },
+    'hook.pack_check_not_run': {
+        "en": 'Ergana › a rule pack check could not run',
+        "fr": "Ergana › une vérification d'un pack de règles n'a pas pu s'exécuter",
+    },
+    'hook.pack_files_capped': {
+        "en": 'Ergana › rule pack checks cover the first 2,000 changed files only',
+        "fr": 'Ergana › les vérifications des packs de règles ne couvrent que les 2 000 premiers fichiers modifiés',
+    },
     'hook.redirected_request_not_followed': {
         "en": 'Ergana › redirected, request not followed',
         "fr": 'Ergana › réponse redirigée, requête non suivie',

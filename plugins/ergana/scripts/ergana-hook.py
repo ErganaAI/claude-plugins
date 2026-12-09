@@ -71,8 +71,9 @@ say = load_texts()
 
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
-#: the tool yet (an older Ergana) must not show an error on every subagent.
-QUIET = {"session_agent", "subagent_stop"}
+#: the tool yet (an older Ergana) must not show an error on every subagent or at every session start (the rule packs'
+#: probe, report_pack_tools). report_pack_checks is not quiet: a push whose checks could not be reported says so.
+QUIET = {"session_agent", "subagent_stop", "report_pack_tools"}
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 #: A branch or an origin URL sent as is: one line, no space or control character.
@@ -265,19 +266,94 @@ def classify_shell(command, base):
 
 def shell_checkout(arguments, found, until):
     """before_edit for a shell command: `shell` (commit, push or pr) and the checkout's root hash, branch and
-    origin (DR-0038.D1), never the command. False when the directory is no checkout: nothing is sent."""
+    origin (DR-0038.D1), never the command. The checkout's root, or None when the directory is no checkout:
+    nothing is sent."""
     kind, folder, named = found
     if not os.path.isdir(folder):
-        return False
+        return None
     checked = checkout_of(folder, until)
     if checked is None:
-        return False
+        return None
     top, branch, origin = checked
     fill_checkout(arguments, top, branch, origin)
     arguments["shell"] = kind
     if named:
         arguments["branch"] = named
-    return True
+    return top
+
+
+#: Seconds kept after the checks of a push for the report to Ergana (its fresh headers included).
+PACK_RESERVE = 30
+
+
+def printable(line):
+    """A server-worded line on one line with no control character (it could hold an escape sequence)."""
+    return "".join(c for c in " ".join(str(line).split()) if c.isprintable())
+
+
+def pack_gate(text, hook, sid, top, here, deadline):
+    """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0406.D1): `pack_checks`
+    is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
+    runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
+    refuse is a deny with its line and its findings as additionalContext, allow lets the push through. A report that
+    fails is the usual could-not-reach line (exit 1: the push goes through). The plugin words no line but those."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(body, dict) or "pack_checks" not in body:
+        return text
+    checks = body.pop("pack_checks")
+    denied = isinstance(body.get("hookSpecificOutput"), dict) and body["hookSpecificOutput"].get("permissionDecision") == "deny"
+    if denied or not isinstance(checks, list) or not checks:
+        return json.dumps(body, separators=(",", ":"))
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd")
+    session = checkout_of(folder, time.monotonic() + 3) if isinstance(folder, str) and os.path.isabs(folder) else None
+    budget = max(deadline - time.monotonic() - PACK_RESERVE, 0)
+    found = {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py")], capture_output=True, text=True,
+                           input=json.dumps({"top": top, "session_top": session[0] if session else None,
+                                             "checks": checks, "budget": budget}), timeout=budget + 10)
+        found = json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    if not isinstance(found, dict):
+        found = {"results": [], "notes": ["not_run"]}
+    lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped")}
+    shown = [lines[n] for n in found.get("notes", []) if n in lines]
+    results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
+    answer = {}
+    if (isinstance(results, list) and results) or exhausted:
+        pack = {"results": results if isinstance(results, list) else [], "time_budget_exhausted": exhausted}
+        try:
+            r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks", "15",
+                                "results=.pack_report.results", "time_budget_exhausted=.pack_report.time_budget_exhausted"],
+                               capture_output=True, text=True, timeout=25,
+                               input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
+        except (OSError, subprocess.SubprocessError):
+            fail(say("hook.server_too_slow"))
+        if r.returncode != 0:
+            fail(r.stderr or say("hook.server_unreachable"))
+        try:
+            answer = json.loads(r.stdout) if r.stdout.strip() else {}
+        except ValueError:
+            answer = {}
+        if not isinstance(answer, dict):
+            answer = {}
+    message = answer.get("message")
+    if answer.get("decision") == "refuse" and isinstance(message, str) and message.strip():
+        context = answer.get("additionalContext")
+        body["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                      "permissionDecisionReason": printable(message)}
+        if isinstance(context, str):
+            body["hookSpecificOutput"]["additionalContext"] = context
+    elif isinstance(message, str) and message.strip():
+        shown.append(printable(message))
+    if shown:
+        before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
+        body["systemMessage"] = "\n".join(before + shown)
+    return json.dumps(body, separators=(",", ":"))
 
 
 def edited_checkout(arguments, sid, until):
@@ -425,7 +501,7 @@ def main():
         if key and v is not None:
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
-    shell = None
+    shell = pushed = None
     if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
         if arguments.get("agent_type") == "ergana:check":
             return 0  # the check agent's Bash is read-only already
@@ -449,7 +525,8 @@ def main():
             arguments["name"] = plain_name(sid, arguments["name"])
     here = os.path.dirname(os.path.abspath(__file__))
     if shell is not None:
-        if not shell_checkout(arguments, shell, min(deadline, start + 3)):
+        pushed = shell_checkout(arguments, shell, min(deadline, start + 3))
+        if pushed is None:
             return 0
     elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
@@ -559,6 +636,8 @@ def main():
                      and isinstance(i.get("text"), str))
     if res.get("isError", False):
         fail(text or unreadable)
+    if shell is not None and shell[0] == "push":
+        text = pack_gate(text, hook, sid, pushed, here, deadline)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
     return 0
 

@@ -31,6 +31,15 @@ case "$installer" in
 esac
 (printf '%s' "$input" | nohup python3 -I "${installer%.sh}.py" refresh >/dev/null 2>&1 &) >/dev/null 2>&1
 
+# The rule packs' tools (pack-install.py): its path for the agent's shell (the install answer is its `answer`
+# command, never a direct call of the tool), and the probe, at most about 8 s in all and silent on any failure:
+# it prints the install offer the server answers, which joins the lines below.
+pack_install="$(cd "$(dirname "$0")" && pwd)/pack-install.py"
+case "$pack_install" in
+  *"'"*) ;;
+  *) [ -n "${CLAUDE_ENV_FILE:-}" ] && printf "export ERGANA_PACK_INSTALL='%s'\n" "$pack_install" >>"$CLAUDE_ENV_FILE" ;;
+esac
+
 cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/texts.sh"
@@ -73,6 +82,7 @@ workspace_lines() {
   fi
 }
 workspace_lines
+[ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$pack_install" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,
 # at most 2 s (it checks the token over the network), that never prints the token:
