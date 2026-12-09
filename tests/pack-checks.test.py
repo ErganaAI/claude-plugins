@@ -545,10 +545,11 @@ check("the hooks.json timeout of shell-gate.sh agrees with its before_edit argum
       and " before_edit 90 " in open(os.path.join(SCRIPTS, "shell-gate.sh")).read())
 
 # -- report_pack_tools is quiet, report_pack_checks is not -------------------------------------------------------
-p = hook("report_pack_tools", ["tools=.tools"], top5, {"session_id": "s1", "cwd": top5, "tools": []}, origin="http://127.0.0.1:9")
+srv.answers = {"report_pack_tools": "HTTP500", "report_pack_checks": "HTTP500"}
+p = hook("report_pack_tools", ["tools=.tools"], top5, {"session_id": "s1", "cwd": top5, "tools": []})
 check("report_pack_tools failing prints nothing", p.returncode == 0 and p.stderr == "" and p.stdout == "", (p.returncode, p.stderr))
-p = hook("report_pack_checks", ["results=.results"], top5, {"session_id": "s1", "cwd": top5, "results": []}, origin="http://127.0.0.1:9")
-check("report_pack_checks failing prints the could-not-reach line", p.returncode == 1 and "unreachable" in p.stderr, (p.returncode, p.stderr))
+p = hook("report_pack_checks", ["results=.results"], top5, {"session_id": "s1", "cwd": top5, "results": []})
+check("report_pack_checks failing prints a line and exits 1", p.returncode == 1 and p.stderr.startswith("Ergana ›"), (p.returncode, p.stderr))
 
 # -- the session-start probe and the install answer ----------------------------------------------------------------
 top6 = gate_repo()
@@ -589,7 +590,7 @@ p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "ye
                    capture_output=True, text=True, cwd=top6, timeout=60, env=env6)
 got = srv.named("answer_pack_install")
 check("pack-install.py answer calls answer_pack_install with the session, pack, answer and link",
-      got and got[0]["arguments"] == {"session_id": "s1", "pack": "nextjs", "answer": "yes",
+      got and {k: v for k, v in got[0]["arguments"].items() if k != "plugin_version"} == {"session_id": "s1", "pack": "nextjs", "answer": "yes",
                                       "pr_url": "https://github.com/acme/web/pull/12"}, (got, p.stderr))
 srv.calls.clear()
 p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "yes", "http://evil/x"], capture_output=True,

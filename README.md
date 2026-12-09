@@ -175,6 +175,23 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `cd`). On a branch that holds no change it is refused once with the path rules; the agent records its change and
   runs the command again. Any other command runs nothing and sends nothing. Only `shell` (`commit`, `push` or `pr`),
   the checkout's branch, origin without credentials and the sha256 of its root go; never the command line.
+- From 0.25.0 the checks of the rule packs on in your repository run when the agent pushes (DR-0402.D1 to DR-0406.D1).
+  Ergana's answer to a push names each check (a tool and a result kind, or one of its own coded checks) and the folders it
+  applies to; `scripts/pack-checks.py` builds every command line itself from templates it ships, runs nothing the server
+  adds, uses no shell, and runs each check in its pack's folder, on the files the push changes (since the upstream
+  branch, or the merge-base with the default branch), with your environment minus every `ERGANA_*` variable and its
+  output cut at 1 MB. ESLint runs as `<pnpm|yarn> exec eslint` or `npm exec --no -- eslint` (the lockfile of the folder
+  picks the manager) with `--format json --max-warnings 0 --no-fix -- <files>`; the coded check
+  `nextjs-image-fill-sizes` (a `next/image` with `fill` and no `sizes`) runs with `node` and the folder's own `typescript`.
+  One `report_pack_checks` call carries the results, and Ergana decides: a check that finished and failed refuses the
+  push with its line and the findings for the agent; a missing tool, a crash, a time limit never refuses. The whole step
+  has 90 s (`hooks.json` and `shell-gate.sh` agree); past it the push goes through with one warning line. No hook, file
+  or setting is written to your repository. At session start `scripts/pack-install.py probe` reads the repository's
+  `package.json` files (keys only, nothing run) and tells Ergana whether each pack's tool is declared, so a member can be
+  offered its install; `scripts/pack-install.py answer` is how the agent gives that answer (`$ERGANA_PACK_INSTALL`): the
+  tools `report_pack_checks`, `report_pack_tools` and `answer_pack_install` are the hooks' own and an agent's direct call
+  is denied. New lines: `Ergana › a rule pack check could not run` and `Ergana › rule pack checks cover the first 2,000
+  changed files only`, besides the server's refusal and time-limit lines.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
@@ -317,6 +334,7 @@ sh tests/cleared.test.sh
 sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
+python3 tests/pack-checks.test.py
 ```
 
 ## Testing the hooks by hand

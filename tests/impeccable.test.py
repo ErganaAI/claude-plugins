@@ -278,7 +278,7 @@ started = time.monotonic()
 p = subprocess.run(["/bin/sh", os.path.join(SCRIPTS, "session-context.sh")], input='{"session_id":"abc-1"}',
                    capture_output=True, text=True, timeout=30,
                    env=w.env(CLAUDE_ENV_FILE=envfile, PATH="/usr/bin:/bin:" + os.environ["PATH"]))
-check("env-file", open(envfile).read() == "export ERGANA_IMPECCABLE='%s'\n" % os.path.join(SCRIPTS, "impeccable.sh"),
+check("env-file", open(envfile).read().split("\n")[0] == "export ERGANA_IMPECCABLE='%s'" % os.path.join(SCRIPTS, "impeccable.sh"),
       open(envfile).read() if os.path.exists(envfile) else None)
 check("session-start-fast", p.returncode == 0 and time.monotonic() - started < 8, time.monotonic() - started)
 
