@@ -44,6 +44,26 @@ call begin_check >/dev/null
 call begin_check ergana:check "$nested" >/dev/null
 expect nested-begin-writes-its-own "$(cat "$tmp/data/sent/s1.$("$fp" --key "$nested").begin_check")" "$("$fp" "$nested")"
 has record-while-a-nested-check-runs "$(call record_check)" '"updatedInput"'
+# The three check calls come back approved, as auto mode refuses a call a hook changed; no other call does, and a
+# refused one never does.
+approved='"permissionDecision":"allow"'
+has begin-approved "$(call begin_check)" "$approved"
+has record-approved "$(call record_check)" "$approved"
+expect check-done-carries-nothing-typed "$(call check_done "" | grep -c '"x"')" 0
+has check-done-approved "$(call check_done "")" "$approved"
+for t in report_step next_step record_step open_change get_messages record_decision message_session; do
+  case $(printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":{"session_id":"x","cwd":"/x"}}' "$repo" "$t" | sh "$script") in
+    *permissionDecision*) echo "FAIL $t-not-approved"; failed=1 ;;
+    *updatedInput*) echo "ok   $t-not-approved" ;;
+    *) echo "FAIL $t-not-approved: no answer"; failed=1 ;;
+  esac
+done
+for c in "begin_check|general-purpose" "record_check|" "check_done|ergana:check"; do
+  case $(call "${c%|*}" "${c#*|}") in
+    *'"permissionDecision":"deny"'*) echo "ok   $c-refused" ;;
+    *) echo "FAIL $c-refused"; failed=1 ;;
+  esac
+done
 rm -f "$repo/new"
 
 has origin-false "$(call check_done "")" '"origin":false'
