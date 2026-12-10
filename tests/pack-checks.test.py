@@ -420,7 +420,7 @@ for rc, err, want in ((1, "", "failed"), (0, "", "passed"), (2, "tool_missing: t
 # -- the gate in ergana-hook.py and the server's answers -----------------------------------------------------------
 class Fake:
     def __init__(self):
-        self.calls, self.answers, self.down = [], {}, False
+        self.calls, self.answers, self.down, self.slow = [], {}, False, {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -434,6 +434,7 @@ class Fake:
                 body = json.loads(raw)
                 name = body["params"]["name"]
                 outer.calls.append({"tool": name, "arguments": body["params"]["arguments"]})
+                time.sleep(outer.slow.get(name, 0))
                 answer = outer.answers.get(name, "{}")
                 if answer == "HTTP500":
                     data = b"{}"
@@ -526,7 +527,7 @@ check("a first answer that denies skips the checks and the report", calls() == [
 p = push(top5, {"before_edit": json.dumps({"pack_checks": []})}, env=failing)
 check("empty pack_checks: exit as today, no run, no report", calls() == [] and not srv.named("report_pack_checks")
       and "pack_checks" not in p.stdout, (p.stdout, calls()))
-p = push(top5, {"before_edit": "{}"}, env=failing)
+p = push(top5, {"before_edit": "{}", "plugin_settings": json.dumps({"rule_packs": []})}, env=failing)
 check("no pack_checks: output unchanged", p.stdout.strip() == "{}" and calls() == [], (p.stdout, calls()))
 p = push(top5, {"before_edit": json.dumps({"systemMessage": "Ergana › update", "pack_checks": [CHECK_WIRE]}),
                 "report_pack_checks": json.dumps({"decision": "allow", "message": "Ergana › Rule pack checks skipped: time limit reached."})},
@@ -577,6 +578,20 @@ for answer, why in (("HTTP500", "plugin_settings failing"), (json.dumps({"rule_p
     sent = srv.named("before_edit")
     check("%s: the push sends pack_folders [] and goes through" % why,
           p.returncode == 0 and sent and sent[0]["arguments"].get("pack_folders") == [], (p.returncode, sent))
+# R2: packs not learned (plugin_settings failing, or past its budget) never skip the checks silently: the push
+# goes through with the not-run line; only an answer with no pack on sends [] with no line
+NOT_RUN = "Ergana › a rule pack check could not run"
+for answer, slow, why in (("HTTP500", 0, "plugin_settings failing"),
+                          (SETTINGS["plugin_settings"], 20, "plugin_settings past its budget")):
+    srv.slow = {"plugin_settings": slow}
+    p = push(top7, {"before_edit": "{}", "plugin_settings": answer})
+    srv.slow = {}
+    out = json.loads(p.stdout) if p.stdout.strip() else {}
+    check("R2: %s: the push goes through with the not-run line" % why,
+          p.returncode == 0 and NOT_RUN in str(out.get("systemMessage", "")).split("\n")
+          and "hookSpecificOutput" not in out, (p.returncode, p.stdout, p.stderr))
+p = push(top7, {"before_edit": "{}", "plugin_settings": json.dumps({"rule_packs": []})})
+check("R2: no pack on: no not-run line", p.returncode == 0 and NOT_RUN not in p.stdout, (p.stdout, p.stderr))
 p = hook("before_edit", PUSH, top7, {"session_id": "s1", "cwd": top7, "agent_type": "main",
                                      "tool_input": {"command": "git commit -m x"}})
 check("a commit sends no pack_folders", not any("pack_folders" in c["arguments"] for c in srv.named("before_edit")[1:]),
