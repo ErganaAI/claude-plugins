@@ -547,6 +547,26 @@ def snapshot(top):
 before = snapshot(top5)
 push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})}, env=failing)
 check("no hook, file or setting is written to the checked repository", snapshot(top5) == before)
+# the push names its projects' folders to before_edit (pack_folders): the server serves pack_checks for those only
+top7 = gate_repo()
+push(top7, {"before_edit": "{}"})
+sent = srv.named("before_edit")
+check("a push sends pack_folders: the folder of the nearest package.json of each file it changes",
+      sent and sent[0]["arguments"].get("pack_folders") == ["web"], sent)
+commit(top7, {"package.json": "{}", "docs/guide/c.md": "x\n", "web/app/page.tsx": "x\n", "notes.txt": "x\n",
+              "web/node_modules/x/package.json": "{}", "web/node_modules/x/i.js": "x\n"})
+git(top7, "rm", "-q", "docs/c.js")
+git(top7, "commit", "-q", "-m", "drop")
+push(top7, {"before_edit": "{}"})
+sent = srv.named("before_edit")
+check("pack_folders: once each, sorted, '.' for the root, repo-relative, no ignored folder",
+      sent and sent[0]["arguments"].get("pack_folders") == [".", "docs", "web"], sent)
+folders7 = (sent[0]["arguments"].get("pack_folders") if sent else None) or ["/"]
+check("pack_folders never carries an absolute path", not any(os.path.isabs(f) or top7 in f for f in folders7), sent)
+p = hook("before_edit", PUSH, top7, {"session_id": "s1", "cwd": top7, "agent_type": "main",
+                                     "tool_input": {"command": "git commit -m x"}})
+check("a commit sends no pack_folders", not any("pack_folders" in c["arguments"] for c in srv.named("before_edit")[1:]),
+      srv.calls)
 check("the hooks.json timeout of shell-gate.sh agrees with its before_edit argument and is 90",
       json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]["PreToolUse"][1]["hooks"][1]["timeout"] == 90
       and " before_edit 90 " in open(os.path.join(SCRIPTS, "shell-gate.sh")).read())

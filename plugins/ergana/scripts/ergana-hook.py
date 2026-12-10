@@ -286,6 +286,20 @@ def shell_checkout(arguments, found, until):
 PACK_RESERVE = 30
 
 
+def pack_folders(top, here):
+    """The push's projects, repo-relative (pack-checks.py folders): Ergana serves `pack_checks` for those folders only.
+    A failure sends none."""
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py"), "folders", top],
+                           capture_output=True, text=True, timeout=10)
+        folders = json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    if not isinstance(folders, list):
+        return []
+    return [f for f in folders if isinstance(f, str) and not os.path.isabs(f)]
+
+
 def printable(line):
     """A server-worded line on one line with no control character (it could hold an escape sequence)."""
     return "".join(c for c in " ".join(str(line).split()) if c.isprintable())
@@ -528,6 +542,8 @@ def main():
         pushed = shell_checkout(arguments, shell, min(deadline, start + 3))
         if pushed is None:
             return 0
+        if shell[0] == "push":
+            arguments["pack_folders"] = pack_folders(pushed, here)
     elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif tool == "subagent_stop":

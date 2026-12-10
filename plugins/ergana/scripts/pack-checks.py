@@ -2,6 +2,7 @@
 """The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0406.D1).
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
+    pack-checks.py folders <top>    (before the push's before_edit: its projects' folders, a JSON list on stdout)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
@@ -30,6 +31,8 @@ MAX_OUTPUT = 1024 * 1024
 MAX_STDOUT = 16 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FINDINGS = 20
+#: The folders a push names at most, as the server keeps (FOLDERS_MAX in the server's app/rule_packs/checks.py).
+MAX_FOLDERS = 50
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
@@ -112,6 +115,28 @@ def changed_files(top):
         git(top, ["ls-files", "-z"])
     names = sorted(n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n)
     return [n for n in names if not SKIP_DIRS & set(n.split("/"))]
+
+
+def project_folders(top):
+    """The push's projects, for before_edit's `pack_folders`: for each file it changes, the repo-relative folder of the
+    nearest package.json above it within the checkout (`.` for the root), once each, sorted, at most MAX_FOLDERS.
+    Never an absolute path (DR-0314.D1): the server decides which packs apply to which folder."""
+    top = os.path.realpath(top)
+    found = set()
+    for name in changed_files(top):
+        parts = name.split("/")[:-1]
+        while True:
+            folder = "/".join(parts) or "."
+            if folder in found:
+                break
+            path = os.path.join(top, *parts, "package.json")
+            if os.path.isfile(path) and inside(os.path.realpath(path), top):
+                found.add(folder)
+                break
+            if not parts:
+                break
+            parts.pop()
+    return sorted(found)[:MAX_FOLDERS]
 
 
 def manager_of(folder, top):
@@ -283,6 +308,13 @@ def run_all(payload):
 
 
 def main():
+    if sys.argv[1:2] == ["folders"]:
+        try:
+            folders = project_folders(sys.argv[2])
+        except Exception:  # a crash never blocks a push: the server then gets no folder
+            folders = []
+        sys.stdout.write(json.dumps(folders))
+        return 0
     try:
         answer = run_all(json.loads(sys.stdin.read()))
     except Exception:  # a crash never blocks a push: nothing ran
