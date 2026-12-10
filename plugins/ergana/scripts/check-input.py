@@ -193,7 +193,13 @@ def main(argv):
         )
     print(
         json.dumps(
-            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}},
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": new,
+                }
+            },
             ensure_ascii=True,
             separators=(",", ":"),
         )

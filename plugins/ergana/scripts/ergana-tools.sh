@@ -34,6 +34,10 @@
 #   prepared, the check's id and (begin_check) the agent's id, whatever the agent typed; a
 #   record_check with verdicts must carry the nonce of the code the judge was handed
 #   (check-work.py); an input past 240,000 bytes is denied.
+# - check_done, begin_check and record_check also come back approved (permissionDecision "allow", 0.25.1),
+#   once every refusal above has passed: Claude Code's auto mode refuses a call whose input a hook changed
+#   after its review, so the done gate could never be passed there. Only these three, as an approval skips the
+#   person's permission prompt; the person's own deny rules still hold.
 # The changed input goes back as updatedInput, which replaces the tool's whole input, so the
 # input is rewritten as text: no jq. A key matched only after `{` or `,` cannot sit inside a JSON
 # string (a quote there is escaped). The hook's own fields are read with the tool's input cut
@@ -107,6 +111,8 @@ case $tool in
     fi ;;
 esac
 new=$(printf '%s' "$args" | strip session_id | strip cwd)
+# check_done comes back approved, so nothing the agent typed goes with it.
+[ "$tool" != check_done ] || new='{}'
 hex64() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; }
 if [ "$tool" = record_check ] || [ "$tool" = check_done ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
@@ -193,4 +199,7 @@ if [ "$tool" = begin_check ] || [ "$tool" = record_check ]; then
     deny "Ergana's plugin could not build this check call. Try again."
   exit 0
 fi
-printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"
+# check_done is approved (see the header); every other call keeps Claude Code's own permission decision.
+allow=
+[ "$tool" != check_done ] || allow='"permissionDecision":"allow",'
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse",%s"updatedInput":%s}}\n' "$allow" "$new"

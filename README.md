@@ -192,6 +192,9 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   tools `report_pack_checks`, `report_pack_tools` and `answer_pack_install` are the hooks' own and an agent's direct call
   is denied. New lines: `Ergana › a rule pack check could not run` and `Ergana › rule pack checks cover the first 2,000
   changed files only`, besides the server's refusal and time-limit lines.
+- From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after
+  its review: the plugin's hook approves Ergana's three check calls (`check_done`, `begin_check`, `record_check`), so
+  they ask no permission. Your own deny rules still hold, and every other call keeps your permission settings.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
