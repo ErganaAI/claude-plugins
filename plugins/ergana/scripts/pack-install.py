@@ -22,11 +22,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "ergana-hook.py")
-SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
-NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
 SESSION = re.compile(r"[A-Za-z0-9-]{1,128}")
 PULL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+")
-MAX_FILE = 1024 * 1024
 MAX_TOOLS = 200
 #: The whole probe, from its first call: session start has 10 s in all and buffers every line it prints.
 PROBE_SECONDS = 5
@@ -43,33 +40,17 @@ def call(tool, timeout, args, stdin, hard=None):
     return r.returncode, r.stdout, r.stderr
 
 
-def has_key(data, dotted):
-    for part in dotted.split("."):
-        if not isinstance(data, dict) or part not in data:
-            return False
-        data = data[part]
-    return True
+def load_packs():
+    """packs.py beside this script, loaded by its path: `python3 -I` keeps this folder off sys.path."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "packs.py")
+    scope = {"__name__": "ergana_packs"}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
+    return scope
 
 
-def read_json(path, top):
-    """A package.json of the checkout as a dict, or None: a path that resolves outside the checkout (a symlink) is
-    never read, and nothing is read but the files the pack file names, which must be plain file names."""
-    try:
-        real = os.path.realpath(path)
-        if not real.startswith(os.path.realpath(top) + os.sep):
-            return None
-        path = real
-        if os.path.getsize(path) > MAX_FILE:
-            return None
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def names(value):
-    return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else []
+PACKS = load_packs()
+NAME = PACKS["NAME"]
 
 
 def tool_states(top, packs):
@@ -81,24 +62,19 @@ def tool_states(top, packs):
     tracked = [n for n in listed.stdout.decode("utf-8", "replace").split("\0") if n]
     tools = []
     for pack in packs:
-        rule, detect = pack.get("applies_to"), pack.get("detect")
-        if not isinstance(pack.get("pack"), str) or not isinstance(rule, dict) or not isinstance(detect, dict):
+        if not isinstance(pack, dict):
             continue
-        file, depth = rule.get("file"), rule.get("max_depth")
-        if not isinstance(file, str) or not NAME.fullmatch(file) or not isinstance(detect.get("file"), str) \
-                or not NAME.fullmatch(detect["file"]) or not isinstance(depth, int) or isinstance(depth, bool):
+        rule, detect = PACKS["rule_of"](pack), pack.get("detect")
+        if not isinstance(pack.get("pack"), str) or rule is None or not isinstance(detect, dict) \
+                or not isinstance(detect.get("file"), str) or not NAME.fullmatch(detect["file"]):
             continue
-        ignore = set(names(rule.get("ignore"))) | SKIP_DIRS
         for name in tracked:
             parts = name.split("/")
-            if parts[-1] != file or ignore & set(parts[:-1]) or len(parts) - 1 > depth:
-                continue
             folder = "/".join(parts[:-1]) or "."
-            data = read_json(os.path.join(top, name), top)
-            if data is None or not any(has_key(data, k) for k in names(rule.get("json_has_any"))):
+            if parts[-1] != rule["file"] or not PACKS["applies"](top, rule, folder):
                 continue
-            there = read_json(os.path.join(top, *parts[:-1], detect["file"]), top)
-            present = there is not None and any(has_key(there, k) for k in names(detect.get("json_has_any")))
+            there = PACKS["read_json"](os.path.join(top, *parts[:-1], detect["file"]), top)
+            present = there is not None and any(PACKS["has_key"](there, k) for k in PACKS["names"](detect.get("json_has_any")))
             tools.append({"pack": pack["pack"], "folder": folder, "state": "present" if present else "missing"})
     return tools[:MAX_TOOLS]
 

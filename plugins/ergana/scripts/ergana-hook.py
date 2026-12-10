@@ -286,14 +286,26 @@ def shell_checkout(arguments, found, until):
 PACK_RESERVE = 30
 
 
-def pack_folders(top, here):
-    """The push's projects, repo-relative (pack-checks.py folders): Ergana serves `pack_checks` for those folders only.
-    A failure sends none."""
+#: Seconds the push gives plugin_settings, its fresh headers included, to learn the packs on and where they apply.
+PACK_SETTINGS_SECONDS = 4
+
+
+def pack_folders(top, here, hook):
+    """The push's projects a rule pack on applies to, repo-relative (pack-checks.py folders, with plugin_settings'
+    `rule_packs`): Ergana serves `pack_checks` for those folders only. A failure, or the packs not learned within
+    PACK_SETTINGS_SECONDS, sends none: the push goes through unchecked (DR-0405.D1)."""
     try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(here, "ergana-hook.py"), "plugin_settings",
+                            str(PACK_SETTINGS_SECONDS)], input=json.dumps({"session_id": hook.get("session_id"),
+                                                                           "cwd": hook.get("cwd")}),
+                           capture_output=True, text=True, timeout=PACK_SETTINGS_SECONDS)
+        packs = json.loads(r.stdout).get("rule_packs") if r.returncode == 0 else None
+        if not isinstance(packs, list) or not packs:
+            return []
         r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py"), "folders", top],
-                           capture_output=True, text=True, timeout=10)
+                           input=json.dumps(packs), capture_output=True, text=True, timeout=10)
         folders = json.loads(r.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return []
     if not isinstance(folders, list):
         return []
@@ -543,7 +555,7 @@ def main():
         if pushed is None:
             return 0
         if shell[0] == "push":
-            arguments["pack_folders"] = pack_folders(pushed, here)
+            arguments["pack_folders"] = pack_folders(pushed, here, hook)
     elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif tool == "subagent_stop":
