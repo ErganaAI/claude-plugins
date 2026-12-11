@@ -362,13 +362,10 @@ code, out = prepare(repo, data)
 check("a-file-up-to-the-limit-is-handed-over-whole", code == 0 and out["files"][0]["chars"] > 900_000, out)
 put(repo, "fixtures/huge.json", ("y" * 79 + "\n") * 13000)
 code, out = prepare(repo, data)
-check("a-file-past-the-limit-refuses-with-its-path", code == 1 and "fixtures/huge.json" in out["error"]
-      and "1000000" in out["error"] and "linguist-generated" not in out["error"], out)
-check("failed-preparation-deletes-the-folder", not os.path.exists(os.path.join(data, "check"))
-      or os.listdir(os.path.join(data, "check")) == [], os.listdir(os.path.join(data, "check")))
-put(repo, "fixtures/huge.json", "// @generated\n" + ("y" * 79 + "\n") * 13000)
-code, out = prepare(repo, data)
-check("a-generated-looking-file-is-told-how-to-be-left-out", code == 1 and "linguist-generated" in out["error"], out)
+left = [e for e in out.get("left_out", []) if e["path"] == "fixtures/huge.json"]
+check("a-file-past-the-limit-is-left-out-and-the-rest-handed-over",
+      code == 0 and len(left) == 1 and left[0]["why"] == "oversized" and left[0]["chars"] > 1_000_000
+      and [f["path"] for f in out["files"]] == ["fixtures/big.json"], out)
 shutil.rmtree(root)
 
 root, repo = fresh({"k.txt": "k\n"})
