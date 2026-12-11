@@ -22,9 +22,9 @@
 # - session_id is this session's, from the hook input, whatever the agent typed;
 # - every call with this session's id creates the session's relay key (inbox/<session>.key,
 #   relay-key.sh) when it is missing, so a session that started before the key existed gets one on
-#   its next Ergana tool call; no call carries it (relay-register.sh gives it to Ergana, 0.25.3): auto
+#   its next Ergana tool call; no call carries it (relay-register.sh gives it to Ergana, 0.25.5): auto
 #   mode would refuse the changed call and quote the key into the conversation;
-# - a call with nothing to change gets no answer at all, so auto mode's review of it stands (0.25.3);
+# - a call with nothing to change gets no answer at all, so auto mode's review of it stands (0.25.5);
 # - record_check's base_sha and diff_sha256 are computed here: the base is
 #   `git merge-base HEAD origin/HEAD` (else HEAD), the hash the repository's fingerprint, so a
 #   stop's fingerprint equals its check's when nothing changed;

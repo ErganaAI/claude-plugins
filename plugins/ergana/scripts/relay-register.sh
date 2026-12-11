@@ -1,6 +1,6 @@
 #!/bin/sh
 # PostToolUse of report_step and get_messages: the session's relay key (relay-key.sh) given to Ergana by the plugin
-# itself, once per key (0.25.3). Before, the PreToolUse hook added it to the agent's call: Claude Code's auto mode
+# itself, once per key (0.25.5). Before, the PreToolUse hook added it to the agent's call: Claude Code's auto mode
 # refuses a call a hook changed, and its refusal quoted the key into the conversation. ergana-hook.py reads the key
 # from its file and sends it in the request's body, never on a command line. inbox/<session>.registered says which
 # key Ergana has (its cksum); inbox.sh removes it when Ergana does not know the key any more.

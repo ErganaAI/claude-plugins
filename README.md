@@ -93,10 +93,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
   another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
   The key is made at session start, or, when it is missing, on the session's next call to an Ergana tool (from
-  0.19.14; from 0.19.11, on `report_step` only). From 0.25.3 the plugin gives it to Ergana itself after a
+  0.19.14; from 0.19.11, on `report_step` only). From 0.25.5 the plugin gives it to Ergana itself after a
   `report_step` or `get_messages` (`scripts/relay-register.sh`), never in the agent's call: a session started before
   0.19.5 gets its key on its next Ergana tool call after `/reload-plugins`, and listens from its next stop once one of
-  the two has run. From 0.25.3 too, a call with nothing to change is left as the agent sent it, so auto mode accepts it.
+  the two has run. From 0.25.5 too, a call with nothing to change is left as the agent sent it, so auto mode accepts it.
 - `ERGANA_UNATTENDED=1` tells Ergana that nobody is at the terminal of a session (the session's live state carries
   `unattended`, from 0.19.11). Any launcher of unattended interactive sessions sets it, for example an Orca worker's
   settings `env`; `claude -p` is detected by itself (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`). Only that yes or no is sent,
@@ -200,6 +200,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   each file the push changes, the folder of the nearest `package.json` above it within the checkout (`.` for the root),
   repo-relative, once each, sorted, at most 50 (`scripts/pack-checks.py folders`). Ergana decides which packs apply to
   each. Before 0.25.2 no folder was sent and every push skipped the checks.
+- From 0.25.3 the packs a push checks are those of the pushed checkout's repository: the hook names its origin to
+  `plugin_settings` and to `report_pack_checks`. Before, they were the session's last reported repository's, and a
+  session working in two repositories could push the other one with no check.
+- From 0.25.4 a changed file whose prepared diff passes 1,000,000 characters is left out of the rules check (`why` "oversized", with its size) and the rest is judged, where it refused the whole check and the session could not stop. It needs the Ergana server of 11 Dec 2026 or later, which accepts that reason.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

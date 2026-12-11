@@ -25,7 +25,7 @@ What is prepared (DR-0208.D1, DR-0211.D1, DR-0212.D1, DR-0213.D1, DR-0214.D1):
   source code one (an extensionless file is judged as text) is shown by its header only, as git prints a binary file; any other file is
   judged as text, whatever bytes it holds (`--text`);
 - each file's part of `git diff --function-context`, the changed functions whole; a file whose part
-  passes 1,000,000 characters refuses the check, naming it;
+  passes 1,000,000 characters is left out (`why` "oversized", with its `chars`), never refusing the check;
 - `diff` (read by Ergana's linter detection, never other code): each judged file's `+++ b/` line, the
   added lines that carry noqa or eslint-disable, and the lines naming ruff in ruff.toml,
   .ruff.toml, eslint.config.* and pyproject.toml; present only when one of them is there.
@@ -492,6 +492,7 @@ def prepare(top, base):
     )
     parts = split_parts(diff)
     prepared = []
+    oversized = []
     for path in judged:
         entry = files[path]
         new_file = entry["status"] in ("A", "?")
@@ -504,18 +505,10 @@ def prepare(top, base):
         else:
             part = parts.get(path) or f"diff --git a/{path} b/{path}\n"
         if len(part) > MAX_FILE_CHARS:
-            hint = ""
-            if has_mark(read_head(path)):
-                hint = (
-                    " It looks generated: if it is, mark its path linguist-generated in the"
-                    " .gitattributes of the base branch and it is left out"
-                )
-            raise Refused(
-                f"{path} is too large for the check: its prepared diff holds {len(part)}"
-                f" characters, past the {MAX_FILE_CHARS} the judge reads.{hint}"
-            )
+            oversized.append({"path": path, "why": "oversized", "chars": len(part)})
+            continue
         prepared.append({"path": path, "part": part})
-    left_out = [{"path": p, "why": why[p]} for p in paths if p in why]
+    left_out = [{"path": p, "why": why[p]} for p in paths if p in why] + oversized
     return prepared, left_out, suppression_diff([(f["path"], f["part"]) for f in prepared])
 
 

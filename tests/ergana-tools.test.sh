@@ -71,7 +71,7 @@ git -C "$repo" remote add origin https://example.com/r.git
 has origin-true "$(call check_done "")" '"origin":true'
 expect check-done-writes-sent "$(cat "$tmp/data/sent/s1.$key.check_done")" "$("$fp" "$repo")"
 
-# No call carries the session's relay key (0.25.3): relay-register.sh gives it to Ergana itself. Claude Code's auto
+# No call carries the session's relay key (0.25.5): relay-register.sh gives it to Ergana itself. Claude Code's auto
 # mode refuses a call a hook changed and quotes the changed input, which put the key in the conversation. The
 # agent's own relay_key is dropped; any Ergana call makes a missing key file and fixes a malformed one, in silence.
 KEY=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ
@@ -260,10 +260,9 @@ has begin-no-folder-denied "$out" '"permissionDecision":"deny"'
 # a file past the limit refuses it, naming the file; the reason is valid JSON
 awk 'BEGIN { for (i = 0; i < 13000; i++) print "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" }' >"$r2/fixtures big.json"
 out=$(chk begin_check '{"session_id":"x"}')
-has begin-too-large-denied "$out" '"permissionDecision":"deny"'
-has begin-too-large-names-the-file "$out" 'fixtures big.json'
-expect begin-too-large-json-valid "$(py "$out" '"fixtures big.json" in d["hookSpecificOutput"]["permissionDecisionReason"]')" 'true'
-[ ! -d "$CLAUDE_PLUGIN_DATA/check/s1.$key2" ] && echo "ok   failed-preparation-leaves-no-folder" || { echo "FAIL failed-preparation-leaves-no-folder"; failed=1; }
+has begin-too-large-allowed "$out" '"updatedInput"'
+hasnt begin-too-large-not-denied "$out" deny
+has begin-too-large-left-out-with-its-size "$out" '{"path":"fixtures big.json","why":"oversized","chars":'
 rm -f "$r2/fixtures big.json"
 # other agents' calls and the main conversation never reach check-input
 has check-tool-not-for-main-conversation "$(printf '{"session_id":"s1","cwd":"%s","agent_type":"","tool_name":"mcp__plugin_ergana_ergana__begin_check","tool_input":{"session_id":"x"}}' "$r2" | sh "$script")" 'ergana:check subagent only'
