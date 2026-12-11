@@ -334,7 +334,7 @@ def printable(line):
     return "".join(c for c in " ".join(str(line).split()) if c.isprintable())
 
 
-def pack_gate(text, hook, sid, top, here, deadline, learned):
+def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None):
     """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0406.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
     runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
@@ -376,10 +376,12 @@ def pack_gate(text, hook, sid, top, here, deadline, learned):
     results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
     answer = {}
     if (isinstance(results, list) and results) or exhausted:
-        pack = {"results": results if isinstance(results, list) else [], "time_budget_exhausted": exhausted}
+        # repo: the pushed checkout's origin, so the results are judged for its packs, not the session's (#2684)
+        pack = {"results": results if isinstance(results, list) else [], "time_budget_exhausted": exhausted, "repo": repo}
         try:
             r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks", "15",
-                                "results=.pack_report.results", "time_budget_exhausted=.pack_report.time_budget_exhausted"],
+                                "results=.pack_report.results", "time_budget_exhausted=.pack_report.time_budget_exhausted",
+                                "repo=.pack_report.repo"],
                                capture_output=True, text=True, timeout=25,
                                input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
         except (OSError, subprocess.SubprocessError):
@@ -621,6 +623,8 @@ def main():
     learned = True
     if shell is not None and shell[0] == "push":
         asked = {"session_id": sid, "plugin_version": version} if "plugin_version" in arguments else {"session_id": sid}
+        if "repo" in arguments:
+            asked["repo"] = arguments["repo"]  # the pushed checkout's packs, not the session's last repository
         arguments["pack_folders"], learned = pack_folders(pushed, here, url, headers, asked, deadline - MIN_LEFT)
 
     if tool == "session_state" and "reason" in arguments:
@@ -693,7 +697,7 @@ def main():
     if res.get("isError", False):
         fail(text or unreadable)
     if shell is not None and shell[0] == "push":
-        text = pack_gate(text, hook, sid, pushed, here, deadline, learned)
+        text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"))
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
     return 0
 

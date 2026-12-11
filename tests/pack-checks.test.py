@@ -512,7 +512,10 @@ reports = srv.named("report_pack_checks")
 check("one report_pack_checks per push, with the results, no command", len(reports) == 1
       and reports[0]["arguments"]["results"][0]["outcome"] == "failed"
       and reports[0]["arguments"]["results"][0]["findings"][0]["rule_id"] == "react/jsx-key"
-      and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0]), reports)
+      and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0])
+      # #2684: judged for the pushed repository, the same origin before_edit names
+      and reports[0]["arguments"].get("repo") and reports[0]["arguments"]["repo"] == srv.named("before_edit")[-1]["arguments"].get("repo"),
+      reports)
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
          env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
 check("allow lets the push through", p.returncode == 0 and "deny" not in p.stdout and "pack_checks" not in p.stdout, p.stdout)
@@ -560,9 +563,11 @@ push(top7, dict(SETTINGS, before_edit="{}"))
 sent = srv.named("before_edit")
 check("a push sends pack_folders: the folder of the nearest package.json of each file it changes",
       sent and sent[0]["arguments"].get("pack_folders") == ["docs", "web"], sent)
-check("a push learns the packs on from plugin_settings with the session only",
-      [{k: v for k, v in c["arguments"].items() if k != "plugin_version"} for c in srv.named("plugin_settings")]
-      == [{"session_id": "s1"}], srv.named("plugin_settings"))
+# #2684: the packs are those of the pushed checkout's repository, never the session's last reported one
+check("a push learns the packs on from plugin_settings for the session and the pushed repository",
+      sent and sent[0]["arguments"].get("repo")
+      and [{k: v for k, v in c["arguments"].items() if k != "plugin_version"} for c in srv.named("plugin_settings")]
+      == [{"session_id": "s1", "repo": sent[0]["arguments"]["repo"]}], srv.named("plugin_settings"))
 commit(top7, {"package.json": NEXT, "docs/guide/c.md": "x\n", "web/app/page.tsx": "x\n", "notes.txt": "x\n",
               "web/node_modules/x/package.json": NEXT, "web/node_modules/x/i.js": "x\n"})
 git(top7, "rm", "-q", "docs/c.js")
