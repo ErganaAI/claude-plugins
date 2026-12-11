@@ -199,6 +199,9 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   each file the push changes, the folder of the nearest `package.json` above it within the checkout (`.` for the root),
   repo-relative, once each, sorted, at most 50 (`scripts/pack-checks.py folders`). Ergana decides which packs apply to
   each. Before 0.25.2 no folder was sent and every push skipped the checks.
+- From 0.25.3 the packs a push checks are those of the pushed checkout's repository: the hook names its origin to
+  `plugin_settings`. Before, they were the session's last reported repository's, and a session working in two
+  repositories could push the other one with no check.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

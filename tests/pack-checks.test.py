@@ -560,9 +560,11 @@ push(top7, dict(SETTINGS, before_edit="{}"))
 sent = srv.named("before_edit")
 check("a push sends pack_folders: the folder of the nearest package.json of each file it changes",
       sent and sent[0]["arguments"].get("pack_folders") == ["docs", "web"], sent)
-check("a push learns the packs on from plugin_settings with the session only",
-      [{k: v for k, v in c["arguments"].items() if k != "plugin_version"} for c in srv.named("plugin_settings")]
-      == [{"session_id": "s1"}], srv.named("plugin_settings"))
+# #2684: the packs are those of the pushed checkout's repository, never the session's last reported one
+check("a push learns the packs on from plugin_settings for the session and the pushed repository",
+      sent and sent[0]["arguments"].get("repo")
+      and [{k: v for k, v in c["arguments"].items() if k != "plugin_version"} for c in srv.named("plugin_settings")]
+      == [{"session_id": "s1", "repo": sent[0]["arguments"]["repo"]}], srv.named("plugin_settings"))
 commit(top7, {"package.json": NEXT, "docs/guide/c.md": "x\n", "web/app/page.tsx": "x\n", "notes.txt": "x\n",
               "web/node_modules/x/package.json": NEXT, "web/node_modules/x/i.js": "x\n"})
 git(top7, "rm", "-q", "docs/c.js")

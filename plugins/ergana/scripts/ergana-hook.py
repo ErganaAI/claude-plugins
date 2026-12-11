@@ -621,6 +621,8 @@ def main():
     learned = True
     if shell is not None and shell[0] == "push":
         asked = {"session_id": sid, "plugin_version": version} if "plugin_version" in arguments else {"session_id": sid}
+        if "repo" in arguments:
+            asked["repo"] = arguments["repo"]  # the pushed checkout's packs, not the session's last repository
         arguments["pack_folders"], learned = pack_folders(pushed, here, url, headers, asked, deadline - MIN_LEFT)
 
     if tool == "session_state" and "reason" in arguments:
