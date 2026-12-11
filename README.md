@@ -202,6 +202,7 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.25.3 the packs a push checks are those of the pushed checkout's repository: the hook names its origin to
   `plugin_settings` and to `report_pack_checks`. Before, they were the session's last reported repository's, and a
   session working in two repositories could push the other one with no check.
+- From 0.25.4 a changed file whose prepared diff passes 1,000,000 characters is left out of the rules check (`why` "oversized", with its size) and the rest is judged, where it refused the whole check and the session could not stop. It needs the Ergana server of 11 Dec 2026 or later, which accepts that reason.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
