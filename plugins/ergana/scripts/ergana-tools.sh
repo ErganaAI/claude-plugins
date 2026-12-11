@@ -22,9 +22,9 @@
 # - session_id is this session's, from the hook input, whatever the agent typed;
 # - every call with this session's id creates the session's relay key (inbox/<session>.key,
 #   relay-key.sh) when it is missing, so a session that started before the key existed gets one on
-#   its next Ergana tool call; report_step and get_messages carry it, the one inbox.sh listens with,
-#   whatever the agent typed, and the server registers it on either; a key that cannot be made or
-#   read adds none;
+#   its next Ergana tool call; no call carries it (relay-register.sh gives it to Ergana, 0.25.5): auto
+#   mode would refuse the changed call and quote the key into the conversation;
+# - a call with nothing to change gets no answer at all, so auto mode's review of it stands (0.25.5);
 # - record_check's base_sha and diff_sha256 are computed here: the base is
 #   `git merge-base HEAD origin/HEAD` (else HEAD), the hash the repository's fingerprint, so a
 #   stop's fingerprint equals its check's when nothing changed;
@@ -113,6 +113,22 @@ esac
 new=$(printf '%s' "$args" | strip session_id | strip cwd)
 # check_done comes back approved, so nothing the agent typed goes with it.
 [ "$tool" != check_done ] || new='{}'
+# Nothing to change: this session's id once, no working folder, no key, and the agent_id the hook gives (none in
+# the main conversation). A nested key of these names only makes the call go through the rewriting below.
+typed() { printf '%s' "$args" | grep -Eo "[{,]\"$1\":(\"([^\"\\\\]|\\\\.)*\")?" | sed 's/^.//'; }
+untouched() {
+  case $tool in check_done | begin_check | record_check) return 1 ;; esac
+  [ "$(typed session_id)" = "\"session_id\":\"$session\"" ] && [ -z "$(typed cwd)" ] || return 1
+  case $tool in
+    report_step | get_messages) [ -z "$(typed relay_key)" ] || return 1 ;;
+  esac
+  case $tool in
+    report_step | next_step | record_step | open_change | report_change | abandon_change)
+      agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+      [ "$(typed agent_id)" = "${agent:+\"agent_id\":\"$agent\"}" ] || return 1 ;;
+  esac
+}
+untouched && exit 0
 hex64() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; }
 if [ "$tool" = record_check ] || [ "$tool" = check_done ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
@@ -176,10 +192,6 @@ if [ "$tool" = check_done ] || [ "$tool" = record_check ]; then
 fi
 if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
   new=$(printf '%s' "$new" | strip relay_key)
-  key=$(cat "${CLAUDE_PLUGIN_DATA:-/nonexistent}/inbox/$session.key" 2>/dev/null)
-  if printf '%s' "$key" | LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$'; then
-    new=$(printf '%s' "$new" | sed 's/^{/{"relay_key":"'"$key"'",/')
-  fi
 fi
 case $tool in report_step | next_step | record_step | open_change | report_change | abandon_change)
   # A subagent driving a change cannot start an agent per task: Ergana serves it the inline
