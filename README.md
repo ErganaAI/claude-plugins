@@ -195,6 +195,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after
   its review: the plugin's hook approves Ergana's three check calls (`check_done`, `begin_check`, `record_check`), so
   they ask no permission. Your own deny rules still hold, and every other call keeps your permission settings.
+- From 0.25.2 a push names its projects to Ergana, so the rule packs' checks run at all: `pack_folders` carries, for
+  each file the push changes, the folder of the nearest `package.json` above it within the checkout (`.` for the root),
+  repo-relative, once each, sorted, at most 50 (`scripts/pack-checks.py folders`). Ergana decides which packs apply to
+  each. Before 0.25.2 no folder was sent and every push skipped the checks.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews

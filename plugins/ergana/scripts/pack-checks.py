@@ -2,6 +2,8 @@
 """The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0406.D1).
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
+    pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the
+                                     folders of its projects a pack applies to, a JSON list on stdout)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
@@ -11,7 +13,8 @@ The server's answer is data, never a command: this script alone builds each comm
 below, one per (tool, result kind) or coded check, with `--` before the file list. A check that names anything
 else, or carries any field beyond the known ones (args, argv, options, a path), runs nothing and adds the note
 `not_run`. No shell, no npx, no dlx, no `npm exec` without `--no`. Each check runs in its pack's folder (a
-folder that resolves outside the checkout runs nothing) on the files the push changes and nothing else, with
+folder that resolves outside the checkout runs nothing) on the files the push changes whose nearest package.json is
+that folder's (a root's check never takes a nested project's files) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
 """
@@ -30,6 +33,8 @@ MAX_OUTPUT = 1024 * 1024
 MAX_STDOUT = 16 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FINDINGS = 20
+#: The folders a push names at most, as the server keeps (FOLDERS_MAX in the server's app/rule_packs/checks.py).
+MAX_FOLDERS = 50
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
@@ -112,6 +117,50 @@ def changed_files(top):
         git(top, ["ls-files", "-z"])
     names = sorted(n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n)
     return [n for n in names if not SKIP_DIRS & set(n.split("/"))]
+
+
+def load_packs():
+    """packs.py beside this script, loaded by its path: `python3 -I` keeps this folder off sys.path."""
+    path = os.path.join(HERE, "packs.py")
+    scope = {"__name__": "ergana_packs"}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
+    return scope
+
+
+def nearest_project(top, name, known):
+    """The repo-relative folder of the nearest package.json above the file `name` within the checkout (`.` for the
+    root), or None. `known` maps the folders already looked at to whether they hold one."""
+    parts = name.split("/")[:-1]
+    while True:
+        folder = "/".join(parts) or "."
+        if folder not in known:
+            path = os.path.join(top, *parts, "package.json")
+            known[folder] = os.path.isfile(path) and inside(os.path.realpath(path), top)
+        if known[folder]:
+            return folder
+        if not parts:
+            return None
+        parts.pop()
+
+
+def project_folders(top, packs):
+    """The push's projects, for before_edit's `pack_folders`: for each file it changes, the repo-relative folder of the
+    nearest package.json above it within the checkout (`.` for the root), kept only when a pack on (`packs`, from
+    plugin_settings' `rule_packs`) applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path
+    (DR-0314.D1)."""
+    top = os.path.realpath(top)
+    shared = load_packs()
+    rules = [r for r in map(shared["rule_of"], packs if isinstance(packs, list) else []) if r is not None]
+    if not rules:
+        return []
+    applies = shared["applies"]
+    known, found = {}, set()
+    for name in changed_files(top):
+        folder = nearest_project(top, name, known)
+        if folder is not None:
+            found.add(folder)
+    return sorted(f for f in found if any(applies(top, r, f) for r in rules))[:MAX_FOLDERS]
 
 
 def manager_of(folder, top):
@@ -240,6 +289,8 @@ def run_all(payload):
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
     files = changed_files(top)
+    known = {}
+    home = {f: nearest_project(top, f, known) for f in files}
     if len(files) > MAX_FILES:
         files = files[:MAX_FILES]
         notes.append("capped")
@@ -256,7 +307,8 @@ def run_all(payload):
                 notes.append("not_run")
                 continue
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
-            mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)]
+            mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
+                    and home.get(f) in (None, name.strip("/") or ".")]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if not mine:
                 continue
@@ -283,6 +335,13 @@ def run_all(payload):
 
 
 def main():
+    if sys.argv[1:2] == ["folders"]:
+        try:
+            folders = project_folders(sys.argv[2], json.loads(sys.stdin.read()))
+        except Exception:  # a crash never blocks a push: the server then gets no folder
+            folders = []
+        sys.stdout.write(json.dumps(folders))
+        return 0
     try:
         answer = run_all(json.loads(sys.stdin.read()))
     except Exception:  # a crash never blocks a push: nothing ran

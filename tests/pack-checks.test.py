@@ -420,7 +420,7 @@ for rc, err, want in ((1, "", "failed"), (0, "", "passed"), (2, "tool_missing: t
 # -- the gate in ergana-hook.py and the server's answers -----------------------------------------------------------
 class Fake:
     def __init__(self):
-        self.calls, self.answers, self.down = [], {}, False
+        self.calls, self.answers, self.down, self.slow = [], {}, False, {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -434,6 +434,7 @@ class Fake:
                 body = json.loads(raw)
                 name = body["params"]["name"]
                 outer.calls.append({"tool": name, "arguments": body["params"]["arguments"]})
+                time.sleep(outer.slow.get(name, 0))
                 answer = outer.answers.get(name, "{}")
                 if answer == "HTTP500":
                     data = b"{}"
@@ -526,7 +527,7 @@ check("a first answer that denies skips the checks and the report", calls() == [
 p = push(top5, {"before_edit": json.dumps({"pack_checks": []})}, env=failing)
 check("empty pack_checks: exit as today, no run, no report", calls() == [] and not srv.named("report_pack_checks")
       and "pack_checks" not in p.stdout, (p.stdout, calls()))
-p = push(top5, {"before_edit": "{}"}, env=failing)
+p = push(top5, {"before_edit": "{}", "plugin_settings": json.dumps({"rule_packs": []})}, env=failing)
 check("no pack_checks: output unchanged", p.stdout.strip() == "{}" and calls() == [], (p.stdout, calls()))
 p = push(top5, {"before_edit": json.dumps({"systemMessage": "Ergana › update", "pack_checks": [CHECK_WIRE]}),
                 "report_pack_checks": json.dumps({"decision": "allow", "message": "Ergana › Rule pack checks skipped: time limit reached."})},
@@ -547,6 +548,71 @@ def snapshot(top):
 before = snapshot(top5)
 push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})}, env=failing)
 check("no hook, file or setting is written to the checked repository", snapshot(top5) == before)
+# the push names its projects' folders to before_edit (pack_folders): the server serves pack_checks for those only
+NEXT_PACK = {"pack": "nextjs", "applies_to": {"file": "package.json", "json_has_any": ["dependencies.next"], "max_depth": 3,
+                                               "ignore": ["node_modules"]},
+             "detect": {"file": "package.json", "json_has_any": ["devDependencies.eslint"]}}
+SETTINGS = {"plugin_settings": json.dumps({"rule_packs": [NEXT_PACK]})}
+NEXT = json.dumps({"dependencies": {"next": "15"}})
+top7 = gate_repo()
+commit(top7, {"web/package.json": NEXT, "docs/package.json": NEXT})
+push(top7, dict(SETTINGS, before_edit="{}"))
+sent = srv.named("before_edit")
+check("a push sends pack_folders: the folder of the nearest package.json of each file it changes",
+      sent and sent[0]["arguments"].get("pack_folders") == ["docs", "web"], sent)
+check("a push learns the packs on from plugin_settings with the session only",
+      [{k: v for k, v in c["arguments"].items() if k != "plugin_version"} for c in srv.named("plugin_settings")]
+      == [{"session_id": "s1"}], srv.named("plugin_settings"))
+commit(top7, {"package.json": NEXT, "docs/guide/c.md": "x\n", "web/app/page.tsx": "x\n", "notes.txt": "x\n",
+              "web/node_modules/x/package.json": NEXT, "web/node_modules/x/i.js": "x\n"})
+git(top7, "rm", "-q", "docs/c.js")
+git(top7, "commit", "-q", "-m", "drop")
+push(top7, dict(SETTINGS, before_edit="{}"))
+sent = srv.named("before_edit")
+check("pack_folders: once each, sorted, '.' for the root, repo-relative, no ignored folder",
+      sent and sent[0]["arguments"].get("pack_folders") == [".", "docs", "web"], sent)
+folders7 = (sent[0]["arguments"].get("pack_folders") if sent else None) or ["/"]
+check("pack_folders never carries an absolute path", not any(os.path.isabs(f) or top7 in f for f in folders7), sent)
+for answer, why in (("HTTP500", "plugin_settings failing"), (json.dumps({"rule_packs": []}), "no pack on")):
+    p = push(top7, {"before_edit": "{}", "plugin_settings": answer})
+    sent = srv.named("before_edit")
+    check("%s: the push sends pack_folders [] and goes through" % why,
+          p.returncode == 0 and sent and sent[0]["arguments"].get("pack_folders") == [], (p.returncode, sent))
+# R2: packs not learned (plugin_settings failing, or past its budget) never skip the checks silently: the push
+# goes through with the not-run line; only an answer with no pack on sends [] with no line
+NOT_RUN = "Ergana › a rule pack check could not run"
+for answer, slow, why in (("HTTP500", 0, "plugin_settings failing"),
+                          (SETTINGS["plugin_settings"], 20, "plugin_settings past its budget")):
+    srv.slow = {"plugin_settings": slow}
+    p = push(top7, {"before_edit": "{}", "plugin_settings": answer})
+    srv.slow = {}
+    out = json.loads(p.stdout) if p.stdout.strip() else {}
+    check("R2: %s: the push goes through with the not-run line" % why,
+          p.returncode == 0 and NOT_RUN in str(out.get("systemMessage", "")).split("\n")
+          and "hookSpecificOutput" not in out, (p.returncode, p.stdout, p.stderr))
+p = push(top7, {"before_edit": "{}", "plugin_settings": json.dumps({"rule_packs": []})})
+check("R2: no pack on: no not-run line", p.returncode == 0 and NOT_RUN not in p.stdout, (p.stdout, p.stderr))
+p = hook("before_edit", PUSH, top7, {"session_id": "s1", "cwd": top7, "agent_type": "main",
+                                     "tool_input": {"command": "git commit -m x"}})
+check("a commit sends no pack_folders", not any("pack_folders" in c["arguments"] for c in srv.named("before_edit")[1:]),
+      srv.calls)
+# R1: a folder is sent only when its package.json matches an active pack's applies_to (a pnpm workspace root
+# without next is not a Next project, its web/ is)
+top8 = gate_repo()
+commit(top8, {"package.json": json.dumps({"private": True, "devDependencies": {"turbo": "1"}}),
+              "pnpm-workspace.yaml": "packages: [web]\n", "web/package.json": json.dumps({"dependencies": {"next": "15"}})})
+git(top8, "push", "-q", "origin", "feat/x")
+commit(top8, {"scripts/x.js": "x\n", "web/a.tsx": "export const a = 8\n"})
+push(top8, {"before_edit": "{}", "plugin_settings": json.dumps({"rule_packs": [NEXT_PACK]})})
+sent = srv.named("before_edit")
+check("R1: a monorepo root without next is not sent, its Next app is",
+      sent and sent[0]["arguments"].get("pack_folders") == ["web"], sent)
+reset()
+run_checks(top8, [eslint_check(folders=[".", "web"])], env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
+c = calls()
+check("R1: a file is checked only in its nearest project's folder, never under the root's as well",
+      [(x["cwd"], [a for a in x["args"] if a.endswith((".js", ".tsx"))]) for x in c]
+      == [(top8, ["scripts/x.js"]), (os.path.join(top8, "web"), ["a.tsx"])], c)
 check("the hooks.json timeout of shell-gate.sh agrees with its before_edit argument and is 90",
       json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]["PreToolUse"][1]["hooks"][1]["timeout"] == 90
       and " before_edit 90 " in open(os.path.join(SCRIPTS, "shell-gate.sh")).read())

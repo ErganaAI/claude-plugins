@@ -286,23 +286,74 @@ def shell_checkout(arguments, found, until):
 PACK_RESERVE = 30
 
 
+#: Seconds the push gives plugin_settings to learn the packs on and where they apply: a cold start of the server
+#: fits; the headers are the ones before_edit is sent with, made once (a token renewal is in their own budget).
+PACK_SETTINGS_SECONDS = 12
+
+
+def pack_folders(top, here, url, headers, arguments, until):
+    """The push's projects a rule pack on applies to, repo-relative (pack-checks.py folders, with plugin_settings'
+    `rule_packs`, asked with before_edit's headers): Ergana serves `pack_checks` for those folders only. Returns
+    (folders, learned): an answer with no pack on is ([], True); a failure, or the packs not learned by `until`, is
+    ([], False), and the push then goes through with the not-run line, never silently (DR-0405.D1)."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "plugin_settings", "arguments": arguments}}).encode()
+    left = min(PACK_SETTINGS_SECONDS, until - time.monotonic())
+    if left < MIN_LEFT:
+        return [], False
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, left)
+    try:
+        try:
+            req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            with urllib.request.build_opener(NoRedirect).open(req, timeout=left) as resp:
+                data = json.loads(resp.read(MAX_ANSWER + 1).decode("utf-8"))
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        res = data["result"]
+        if res.get("isError", False):
+            return [], False
+        packs = json.loads("".join(i["text"] for i in res["content"] if i.get("type") == "text")).get("rule_packs")
+        if not isinstance(packs, list):
+            return [], False
+        if not packs:
+            return [], True
+        r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py"), "folders", top],
+                           input=json.dumps(packs), capture_output=True, text=True, timeout=10)
+        folders = json.loads(r.stdout)
+    except (Slow, OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException,
+            subprocess.SubprocessError):
+        return [], False
+    if not isinstance(folders, list):
+        return [], False
+    return [f for f in folders if isinstance(f, str) and not os.path.isabs(f)], True
+
+
 def printable(line):
     """A server-worded line on one line with no control character (it could hold an escape sequence)."""
     return "".join(c for c in " ".join(str(line).split()) if c.isprintable())
 
 
-def pack_gate(text, hook, sid, top, here, deadline):
+def pack_gate(text, hook, sid, top, here, deadline, learned):
     """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0406.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
     runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
     refuse is a deny with its line and its findings as additionalContext, allow lets the push through. A report that
-    fails is the usual could-not-reach line (exit 1: the push goes through). The plugin words no line but those."""
+    fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
+    not-run line to an answer that does not deny. The plugin words no line but those."""
     try:
-        body = json.loads(text)
+        body = json.loads(text) if text.strip() else {}
     except ValueError:
         return text
-    if not isinstance(body, dict) or "pack_checks" not in body:
+    if not isinstance(body, dict):
         return text
+    if "pack_checks" not in body:
+        out = body.get("hookSpecificOutput")
+        if learned or (isinstance(out, dict) and out.get("permissionDecision") == "deny"):
+            return text
+        before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
+        body["systemMessage"] = "\n".join(before + [say("hook.pack_check_not_run")])
+        return json.dumps(body, separators=(",", ":"))
     checks = body.pop("pack_checks")
     denied = isinstance(body.get("hookSpecificOutput"), dict) and body["hookSpecificOutput"].get("permissionDecision") == "deny"
     if denied or not isinstance(checks, list) or not checks:
@@ -567,6 +618,11 @@ def main():
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})
 
+    learned = True
+    if shell is not None and shell[0] == "push":
+        asked = {"session_id": sid, "plugin_version": version} if "plugin_version" in arguments else {"session_id": sid}
+        arguments["pack_folders"], learned = pack_folders(pushed, here, url, headers, asked, deadline - MIN_LEFT)
+
     if tool == "session_state" and "reason" in arguments:
         # SessionEnd: whether the checkout holds nothing beyond the default branch (fingerprint.sh --empty),
         # so an exit or a logout closes its change with no pull request; a doubt or an error is not empty.
@@ -637,7 +693,7 @@ def main():
     if res.get("isError", False):
         fail(text or unreadable)
     if shell is not None and shell[0] == "push":
-        text = pack_gate(text, hook, sid, pushed, here, deadline)
+        text = pack_gate(text, hook, sid, pushed, here, deadline, learned)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
     return 0
 
