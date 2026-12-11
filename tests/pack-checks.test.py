@@ -512,7 +512,10 @@ reports = srv.named("report_pack_checks")
 check("one report_pack_checks per push, with the results, no command", len(reports) == 1
       and reports[0]["arguments"]["results"][0]["outcome"] == "failed"
       and reports[0]["arguments"]["results"][0]["findings"][0]["rule_id"] == "react/jsx-key"
-      and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0]), reports)
+      and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0])
+      # #2684: judged for the pushed repository, the same origin before_edit names
+      and reports[0]["arguments"].get("repo") and reports[0]["arguments"]["repo"] == srv.named("before_edit")[-1]["arguments"].get("repo"),
+      reports)
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
          env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
 check("allow lets the push through", p.returncode == 0 and "deny" not in p.stdout and "pack_checks" not in p.stdout, p.stdout)
