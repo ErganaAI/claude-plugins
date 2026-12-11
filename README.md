@@ -93,9 +93,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
   another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
   The key is made at session start, or, when it is missing, on the session's next call to an Ergana tool (from
-  0.19.14; from 0.19.11, on `report_step` only), and Ergana registers it on `report_step` and, from 0.19.14, on
-  `get_messages`: a session started before 0.19.5 gets its key on its next Ergana tool call after `/reload-plugins`,
-  and listens from its next stop once a `report_step` or `get_messages` has carried it.
+  0.19.14; from 0.19.11, on `report_step` only). From 0.25.3 the plugin gives it to Ergana itself after a
+  `report_step` or `get_messages` (`scripts/relay-register.sh`), never in the agent's call: a session started before
+  0.19.5 gets its key on its next Ergana tool call after `/reload-plugins`, and listens from its next stop once one of
+  the two has run. From 0.25.3 too, a call with nothing to change is left as the agent sent it, so auto mode accepts it.
 - `ERGANA_UNATTENDED=1` tells Ergana that nobody is at the terminal of a session (the session's live state carries
   `unattended`, from 0.19.11). Any launcher of unattended interactive sessions sets it, for example an Orca worker's
   settings `env`; `claude -p` is detected by itself (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`). Only that yes or no is sent,

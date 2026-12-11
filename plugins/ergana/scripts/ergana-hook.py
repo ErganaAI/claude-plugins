@@ -574,6 +574,14 @@ def main():
                 arguments["host"] = host.lower()
         if "name" in arguments:
             arguments["name"] = plain_name(sid, arguments["name"])
+    if tool == "report_step":  # relay-register.sh: the session's relay key, read here, never on a command line
+        try:
+            with open(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA", ""), "inbox", sid + ".key")) as f:
+                arguments["relay_key"] = f.read().strip()
+        except (OSError, ValueError):
+            return 0
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", arguments["relay_key"]):
+            return 0
     here = os.path.dirname(os.path.abspath(__file__))
     if shell is not None:
         pushed = shell_checkout(arguments, shell, min(deadline, start + 3))

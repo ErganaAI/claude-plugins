@@ -87,6 +87,10 @@ run s1 '401'
 expect 401-exit-0 "$rc" 0
 run s1 '400'
 expect 400-exit-0 "$rc" 0
+# A key Ergana does not know any more is given to it again on the next report_step (relay-register.sh).
+for c in 401 410; do : >"$dir/s1.registered"; run s1 "$c"; expect "$c-registers-again" "$(ls "$dir" | grep -c registered)" 0; done
+: >"$dir/s1.registered"; run s1 '200 x'; expect 200-stays-registered "$(ls "$dir" | grep -c registered)" 1
+rm -f "$dir/s1.registered"
 
 run s1 '204' '204' '204' '200 wake'
 expect 204-reconnects "$(wc -l <"$STUB/argv" | tr -d ' ')" 4

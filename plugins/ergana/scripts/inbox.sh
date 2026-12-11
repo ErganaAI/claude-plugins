@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stop (async, asyncRewake): the session's listener. While the session is idle, it holds Ergana's
 # GET /v1/relay/listen with the session's relay key (inbox/<session>.key, made by relay-key.sh at
-# session start or on the session's next Ergana tool call, and registered by report_step or
-# get_messages). Without a key it exits 0 at once: it cannot register one itself.
+# session start or on the session's next Ergana tool call, and registered after report_step or
+# get_messages, by relay-register.sh). Without a key it exits 0 at once: it cannot register one itself.
 # When another agent writes to the session's person, Ergana answers 200 with a fixed signal: it is
 # printed on stderr and the script exits 2, which wakes Claude with it, so it calls get_messages.
 # Any other end exits 0, which wakes nothing.
@@ -78,7 +78,8 @@ while :; do
       printf '\n' >&2
       exit 2 ;;
     204) backoff=${ERGANA_INBOX_BACKOFF:-5}; nap "$pause" ;;
-    401 | 410 | 400) exit 0 ;;
+    # Ergana does not know this key any more: relay-register.sh gives it again after the next report_step.
+    401 | 410 | 400) rm -f "$dir/$session.registered"; exit 0 ;;
     *)
       nap "$backoff"
       backoff=$((backoff * 2))
