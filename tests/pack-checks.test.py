@@ -312,8 +312,10 @@ msgs = [msg("other/rule-%d" % i, i + 1) for i in range(22)] + [msg("react/jsx-ke
 r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
 check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
+check("finding_count after the rule filter: 3, not 25", r.get("finding_count") == 3, r)
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
+check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
 big = [{"filePath": os.path.join(top3, "web", "a.tsx"), "source": "x" * 3000000,
         "messages": [{"ruleId": "react/jsx-key", "line": 2, "message": "m"}]}]
 r = eslint(1, json.dumps(big))
@@ -512,6 +514,8 @@ reports = srv.named("report_pack_checks")
 check("one report_pack_checks per push, with the results, no command", len(reports) == 1
       and reports[0]["arguments"]["results"][0]["outcome"] == "failed"
       and reports[0]["arguments"]["results"][0]["findings"][0]["rule_id"] == "react/jsx-key"
+      and reports[0]["arguments"]["results"][0]["finding_count"] == 1
+      and isinstance(reports[0]["arguments"].get("duration_ms"), int) and reports[0]["arguments"]["duration_ms"] >= 0
       and reports[0]["arguments"]["session_id"] == "s1" and "command" not in json.dumps(reports[0])
       # #2684: judged for the pushed repository, the same origin before_edit names
       and reports[0]["arguments"].get("repo") and reports[0]["arguments"]["repo"] == srv.named("before_edit")[-1]["arguments"].get("repo"),
