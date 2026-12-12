@@ -33,6 +33,8 @@ MAX_OUTPUT = 1024 * 1024
 MAX_STDOUT = 16 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FINDINGS = 20
+#: The findings a check counts at most, as the server accepts (finding_count in its app/connector/tools/rule_packs.py).
+MAX_COUNT = 100000
 #: The folders a push names at most, as the server keeps (FOLDERS_MAX in the server's app/rule_packs/checks.py).
 MAX_FOLDERS = 50
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
@@ -228,8 +230,8 @@ def run(argv, cwd, timeout):
 
 
 def findings_of(text, top, folder, rules):
-    """The findings of an ESLint-shaped JSON output (every message with a ruleId), the rules filter first and the cap
-    after, or None when the output is not that JSON."""
+    """The findings of an ESLint-shaped JSON output (every message with a ruleId), the rules filter applied (judge caps them),
+    or None when the output is not that JSON."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -258,24 +260,25 @@ def findings_of(text, top, folder, rules):
             if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 10000000:
                 item["line"] = line
             found.append(item)
-    return found[:MAX_FINDINGS]
+    return found
 
 
 def judge(check, code, out, err, top, folder):
-    """(outcome, findings) of a finished run."""
+    """(outcome, findings, finding_count) of a finished run: the count is after the rule filter, before the cap."""
     if code is None or code == 127:
-        return "tool_missing", []
+        return "tool_missing", [], 0
     if check["kind"] == "coded":
         if code == 0:
-            return "passed", []
+            return "passed", [], 0
         if code == 1:
             found = findings_of(out, top, folder, [])
-            return ("failed", found) if found else ("error", [])  # a crash exits 1 too: never a refusal
-        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), []
+            # a crash exits 1 too: never a refusal
+            return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if found else ("error", [], 0)
+        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0
     found = findings_of(out, top, folder, check["rules"]) if code in (0, 1) else None
     if found is not None:
-        return ("failed", found) if code == 1 and found else ("passed", [])
-    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), []
+        return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if code == 1 and found else ("passed", [], 0)
+    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0
 
 
 def run_all(payload):
@@ -318,12 +321,12 @@ def run_all(payload):
                 break
             code, out, err, timed_out = run(command(check, manager_of(folder, top), mine), folder, left)
             result = {"pack": check["pack"], "check_id": check["check_id"], "folder": name.strip("/") or ".",
-                      "findings": []}
+                      "findings": [], "finding_count": 0}
             if timed_out:
                 result["outcome"] = "timed_out"
                 exhausted = True
             else:
-                result["outcome"], result["findings"] = judge(check, code, out, err, top, folder)
+                result["outcome"], result["findings"], result["finding_count"] = judge(check, code, out, err, top, folder)
                 if code is not None:
                     result["exit_code"] = code
             results.append(result)
