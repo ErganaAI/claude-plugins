@@ -7,7 +7,7 @@ script.
     pack-install.py answer <session id> <pack> <later|yes|closed> [<pull request link>]
 
 probe: Ergana's plugin_settings names the rule packs on in the session's repository, with where each applies
-(`applies_to`) and how its tool is detected (`detect`). This reads package.json files of the checkout (tracked files
+(`applies_to`) and how its tool is detected (`detect`). This reads manifest files (package.json, pyproject.toml) of the checkout (tracked files
 only, existence and keys, nothing run), finds the folders each pack applies to and whether its tool is declared there,
 sends report_pack_tools, and prints the install offer or the waiting pull request's line the answer carries, which
 session-context.sh puts in the agent's context. A failure is silent. It stays within about 5 s from its first call:
@@ -73,7 +73,9 @@ def tool_states(top, packs):
             folder = "/".join(parts[:-1]) or "."
             if parts[-1] != rule["file"] or not PACKS["applies"](top, rule, folder):
                 continue
-            there = PACKS["read_json"](os.path.join(top, *parts[:-1], detect["file"]), top)
+            there = PACKS["read_manifest"](os.path.join(top, *parts[:-1], detect["file"]), top)
+            if there == PACKS["UNKNOWN"]:
+                continue  # a file this Python cannot read: no state, never a false "missing"
             present = there is not None and any(PACKS["has_key"](there, k) for k in PACKS["names"](detect.get("json_has_any")))
             tools.append({"pack": pack["pack"], "folder": folder, "state": "present" if present else "missing"})
     return tools[:MAX_TOOLS]

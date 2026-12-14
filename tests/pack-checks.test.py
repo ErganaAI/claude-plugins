@@ -172,6 +172,7 @@ top = new_repo()
 commit(top, {"web/a.tsx": "export const a = 2\n", "web/-x.tsx": "x\n"})
 bad = {
     "tool curl": eslint_check(tool="curl"),
+    "tool not a string": eslint_check(tool=["eslint"]),
     "tool npx": eslint_check(tool="npx"),
     "tool path": eslint_check(tool="/usr/bin/eslint"),
     "coded name ../x": image_check(name="../x"),
@@ -316,6 +317,32 @@ check("finding_count after the rule filter: 3, not 25", r.get("finding_count") =
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
 check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
+
+# -- Vue files, parse errors, files ESLint does not lint, paths -----------------------------------------------------
+commit(top3, {"web/v.vue": "<template><div/></template>\n"})
+r = eslint(0, eslint_output([], path=os.path.join(top3, "web", "v.vue")))
+c = calls()
+check("a changed .vue file reaches ESLint after --", c and "--" in c[0]["args"] and "v.vue" in c[0]["args"][c[0]["args"].index("--"):], c)
+r = eslint(1, eslint_output([{"ruleId": None, "fatal": True, "message": "Parsing error: x", "line": 1, "severity": 2}],
+                            path=os.path.join(top3, "web", "v.vue")))
+check("a fatal ESLint message (a parse error) with exit 1: error, never passed", r.get("outcome") == "error", r)
+r = eslint(1, eslint_output([{"ruleId": None, "fatal": True, "message": "Parsing error: x", "severity": 2},
+                             msg("react/jsx-key", 2)], path=os.path.join(top3, "web", "v.vue")))
+check("a finding beside a parse error: failed", r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "react/jsx-key", r)
+NOCONF = {"ruleId": None, "severity": 1, "message": "File ignored because no matching configuration was supplied."}
+two = json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]},
+                  {"filePath": os.path.join(top3, "web", "v.vue"), "messages": []}])
+r = eslint(1, two)
+check("one file unconfigured beside a clean linted file: passed", r.get("outcome") == "passed", r)
+r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]}]))
+check("every file unconfigured: tool_missing", r.get("outcome") == "tool_missing", r)
+for label, path in (("outside the checkout", "/elsewhere/web/a.tsx"), ("a relative path out of it", "../../../etc/passwd")):
+    r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path=path))
+    check("a finding in a file %s keeps no file" % label,
+          r.get("outcome") == "failed" and r["findings"] and "file" not in r["findings"][0], r)
+r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path="a.tsx"))
+check("a relative path inside the checkout becomes repo-relative",
+      r.get("outcome") == "failed" and r["findings"][0].get("file") == "web/a.tsx", r)
 big = [{"filePath": os.path.join(top3, "web", "a.tsx"), "source": "x" * 3000000,
         "messages": [{"ruleId": "react/jsx-key", "line": 2, "message": "m"}]}]
 r = eslint(1, json.dumps(big))
@@ -689,6 +716,355 @@ srv.calls.clear()
 p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "yes", "http://evil/x"], capture_output=True,
                    text=True, cwd=top6, timeout=60, env=env6)
 check("a link that is not a pull request is refused before any call", p.returncode != 0 and not srv.calls, (p.returncode, srv.calls))
+
+# -- real tools: ESLint with eslint-plugin-vue from tests/fixtures/pack-tools (npm ci --ignore-scripts) ---------------
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pack-tools")
+TOOLS = os.path.join(TMP, "pack-tools")
+shutil.copytree(FIXTURE, TOOLS)
+ci = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=TOOLS, capture_output=True,
+                    text=True, env={**os.environ, "HOME": HOME})
+TOOLS_OK = ci.returncode == 0
+if not TOOLS_OK:
+    if os.environ.get("CI"):
+        check("npm ci of tests/fixtures/pack-tools", False, ci.stderr[-500:])
+    else:
+        print("skip real-tool cases: npm ci of tests/fixtures/pack-tools failed (%s)" % ci.stderr.strip()[-200:])
+
+
+def real_run(top, folder="web"):
+    p, out = run_checks(top, [eslint_check(folders=[folder])], path=REAL_PATH, budget=120)
+    return (out.get("results") or [{}])[0]
+
+
+if TOOLS_OK:
+    topv = new_repo()
+    shutil.copy(os.path.join(TOOLS, "package.json"), os.path.join(topv, "web", "package.json"))
+    shutil.copy(os.path.join(TOOLS, "package-lock.json"), os.path.join(topv, "web", "package-lock.json"))
+    os.remove(os.path.join(topv, "web", "pnpm-lock.yaml"))
+    os.symlink(os.path.join(TOOLS, "node_modules"), os.path.join(topv, "web", "node_modules"))
+    write(os.path.join(topv, ".gitignore"), "node_modules\n")
+    write(os.path.join(topv, "web", "eslint.config.mjs"),
+          "import vue from 'eslint-plugin-vue'\nexport default [...vue.configs['flat/essential']]\n")
+    git(topv, "add", "-A")
+    git(topv, "commit", "-q", "-m", "tooling")
+    git(topv, "push", "-q", "-u", "origin", "feat/x")
+    commit(topv, {"web/ItemList.vue": "<template>\n  <ul>\n    <li v-for=\"i in items\">{{ i }}</li>\n  </ul>\n</template>\n"})
+    r = real_run(topv)
+    f = (r.get("findings") or [{}])[0]
+    check("real ESLint: a .vue with v-for and no :key fails with vue/require-v-for-key, repo-relative file and line",
+          r.get("outcome") == "failed" and f.get("rule_id") == "vue/require-v-for-key" and f.get("file") == "web/ItemList.vue"
+          and f.get("line") == 3, r)
+    commit(topv, {"web/ItemList.vue": "<template>\n  <ul>\n    <li v-for=\"i in items\" :key=\"i\">{{ i }}</li>\n  </ul>\n</template>\n"})
+    check("real ESLint: the same component with :key passes", real_run(topv).get("outcome") == "passed", real_run(topv))
+    commit(topv, {"web/ItemList.vue": "<template>\n  <div/>\n</template>\n<script>\nconst = ;\n</script>\n"})
+    r = real_run(topv)
+    check("real ESLint: a .vue that does not parse is error", r.get("outcome") == "error", r)
+
+# -- Ruff runs only when the project has it: .venv/bin/ruff in the pack's folder or a parent up to the checkout ----------
+def ruff_check(folders=("web",), **extra):
+    c = {"pack": "fastapi", "check_id": "ruff", "kind": "tool", "tool": "ruff", "result": "ruff_json", "folders": list(folders)}
+    c.update(extra)
+    return c
+
+
+def fake_ruff(where):
+    path = os.path.join(where, ".venv", "bin", "ruff")
+    write(path, FAKE)
+    os.chmod(path, 0o755)
+    return path
+
+
+def ruff_json(*entries):
+    return json.dumps([{"code": c, "filename": f, "location": {"row": r, "column": 1}, "message": m} for c, f, r, m in entries])
+
+
+topr = new_repo()
+commit(topr, {"web/x.py": "x = 1\n", "web/y.pyi": "y: int\n", "web/z.txt": "z\n", "web/w.js": "w\n"})
+reset()
+p, out = run_checks(topr, [ruff_check()])
+check("ruff: no .venv/bin/ruff is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"] and "not_run" not in out.get("notes", []),
+      (calls(), out, p.stderr))
+write(os.path.join(topr, "web", ".venv", "bin", "ruff"), FAKE)
+os.chmod(os.path.join(topr, "web", ".venv", "bin", "ruff"), 0o644)
+reset()
+p, out = run_checks(topr, [ruff_check()])
+check("ruff: a .venv/bin/ruff that is not executable is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"], (calls(), out))
+shutil.rmtree(os.path.join(topr, "web", ".venv"))
+fake_ruff(topr)
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("[]")})
+c = calls()
+check("ruff: a fake executable .venv/bin/ruff in a parent folder gets the exact command, cwd the pack's folder",
+      len(c) == 1 and c[0]["tool"] == "ruff" and c[0]["cwd"] == os.path.join(topr, "web")
+      and c[0]["args"] == ["check", "--output-format", "json", "--no-fix", "--force-exclude", "--", "x.py", "y.pyi"]
+      and [r["outcome"] for r in out.get("results", [])] == ["passed"], (c, out))
+for name, extra in {"args": {"args": ["--fix"]}, "argv": {"argv": ["ruff"]}, "path": {"path": "/tmp/ruff"},
+                    "ruff with eslint_json": {"result": "eslint_json"}, "eslint with ruff_json": {"tool": "eslint"}}.items():
+    reset()
+    p, out = run_checks(topr, [ruff_check(**extra)])
+    check("ruff: unknown fields run nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
+          (calls(), out))
+for name, body in {"code invalid-syntax": ruff_json(("invalid-syntax", "x.py", 1, "Expected an expression")),
+                   "no code": json.dumps([{"code": None, "filename": "x.py", "location": {"row": 1}, "message": "bad"}])}.items():
+    reset()
+    p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+    r = (out.get("results") or [{}])[0]
+    check("ruff: a syntax error (%s) is error with no finding" % name, r.get("outcome") == "error" and r.get("findings") == [], r)
+reset()
+body = ruff_json(("invalid-syntax", "x.py", 1, "bad"), ("FAST002", "x.py", 4, "Do not use Depends as a default"))
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+check("ruff: a finding beside a syntax error is failed, the syntax error not a finding",
+      r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["FAST002"], r)
+body = ruff_json(("FAST002", os.path.join(topr, "web", "x.py"), 4, "inside"), ("F401", "/elsewhere/q.py", 2, "outside"),
+                 ("E501", "../../x.py", 3, "up"))
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+fs = {f["rule_id"]: f for f in r.get("findings", [])}
+check("ruff: an absolute filename inside the checkout is repo-relative with its line; outside carries no file",
+      r.get("outcome") == "failed" and fs["FAST002"] == {"rule_id": "FAST002", "message": "inside", "file": "web/x.py", "line": 4}
+      and "file" not in fs["F401"] and "file" not in fs["E501"] and fs["F401"]["line"] == 2, r)
+for rc in ("2", "101"):
+    reset()
+    p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("[]"), "FAKE_RC": rc})
+    check("ruff: exit %s is error" % rc, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("not json"), "FAKE_RC": "1"})
+check("ruff: exit 1 with no JSON is error", [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+
+# a Ruff check gives each changed .py/.pyi to the deepest of the check's own folders holding it
+topq2 = new_repo()
+commit(topq2, {"a.py": "a = 1\n", "api/x.py": "x = 1\n", "libs/m/pyproject.toml": "[project]\n", "libs/m/z.py": "z = 1\n",
+               "web/package.json": "{}", "web/w.py": "w = 1\n"})
+fake_ruff(topq2)
+reset()
+p, out = run_checks(topq2, [ruff_check(folders=[".", "api"])], env={"FAKE_OUT": out_file("[]")})
+got = sorted((os.path.relpath(c["cwd"], topq2), [a for a in c["args"][6:]]) for c in calls())
+check("ruff: folders . and api: api/x.py goes to api only, the rest (a.py, a workspace member's, a nested package's) to .",
+      got == [(".", ["a.py", "libs/m/z.py", "web/w.py"]), ("api", ["x.py"])], (got, out))
+
+# -- real Ruff 0.17.3 (pip --require-hashes --only-binary, linked as the project's .venv/bin/ruff) -------------------
+RUFF_DIR = os.path.join(TMP, "ruff-tools")
+pip = subprocess.run([sys.executable, "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--target", RUFF_DIR,
+                      "--no-input", "--disable-pip-version-check", "-r", os.path.join(FIXTURE, "requirements.txt")],
+                     capture_output=True, text=True, env={**os.environ, "HOME": HOME})
+RUFF_OK = pip.returncode == 0 and os.access(os.path.join(RUFF_DIR, "bin", "ruff"), os.X_OK)
+if not RUFF_OK:
+    if os.environ.get("CI"):
+        check("pip install of tests/fixtures/pack-tools/requirements.txt", False, pip.stderr[-500:])
+    else:
+        print("skip real Ruff cases: pip install of tests/fixtures/pack-tools/requirements.txt failed (%s)" % pip.stderr.strip()[-200:])
+
+
+def ruff_run(top, folder="api"):
+    p, out = run_checks(top, [ruff_check(folders=[folder])], path=REAL_PATH, budget=120)
+    return (out.get("results") or [{}])[0]
+
+
+if RUFF_OK:
+    topw = new_repo()
+    write(os.path.join(topw, ".gitignore"), ".venv\n")
+    write(os.path.join(topw, "api", "pyproject.toml"), '[project]\nname = "api"\n\n[tool.ruff.lint]\nselect = ["FAST"]\n')
+    git(topw, "add", "-A")
+    git(topw, "commit", "-q", "-m", "tooling")
+    git(topw, "push", "-q", "-u", "origin", "feat/x")
+    os.makedirs(os.path.join(topw, "api", ".venv", "bin"))
+    os.symlink(os.path.join(RUFF_DIR, "bin", "ruff"), os.path.join(topw, "api", ".venv", "bin", "ruff"))
+    head = "from fastapi import APIRouter, Depends\n"
+    commit(topw, {"api/routes.py": head + "router = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n@router.get('/')\n"
+                                   "async def read(x: int = Depends(dep)):\n    return x\n"})
+    r = ruff_run(topw)
+    f = (r.get("findings") or [{}])[0]
+    check("real Ruff: Depends as a parameter default fails with FAST002, repo-relative file and line",
+          r.get("outcome") == "failed" and f.get("rule_id") == "FAST002" and f.get("file") == "api/routes.py" and f.get("line") == 10, r)
+    commit(topw, {"api/routes.py": "from typing import Annotated\n\n" + head + "router = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n"
+                                  "@router.get('/')\nasync def read(x: Annotated[int, Depends(dep)]):\n    return x\n"})
+    r = ruff_run(topw)
+    check("real Ruff: the Annotated form passes", r.get("outcome") == "passed", r)
+    commit(topw, {"api/routes.py": "def broken(:\n"})
+    r = ruff_run(topw)
+    check("real Ruff: a file Ruff cannot parse is error", r.get("outcome") == "error", r)
+
+# -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
+def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
+    c = {"pack": "postgres", "check_id": "squawk", "kind": "tool", "tool": "squawk", "result": "squawk_json",
+         "folders": list(folders)}
+    if rule_filter is not None:
+        c["rule_filter"] = list(rule_filter)
+    c.update(extra)
+    return c
+
+
+def squawk_json(*entries):
+    return json.dumps([{"file": f, "line": l, "column": 0, "level": "Warning", "message": m, "note": None, "help": None,
+                        "rule_name": r, "column_end": 3, "line_end": l} for r, f, l, m in entries])
+
+
+def fake_squawk(where):
+    path = os.path.join(where, "node_modules", ".bin", "squawk")
+    write(path, FAKE)
+    os.chmod(path, 0o755)
+    return path
+
+
+tops = new_repo()
+commit(tops, {"web/m.sql": "select 1;\n", "web/n.txt": "n\n", "web/w.js": "w\n", "web/dir[1]/o*.sql": "select 2;\n"})
+reset()
+p, out = run_checks(tops, [squawk_check()])
+check("squawk: no node_modules/.bin/squawk is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"] and "not_run" not in out.get("notes", []),
+      (calls(), out, p.stderr))
+fake_squawk(tops)
+body = squawk_json(("require-concurrent-index-creation", "m.sql", 0, "blocks writes"), ("prefer-robust-stmts", "m.sql", 0, "outside"))
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+c = calls()
+r = (out.get("results") or [{}])[0]
+check("squawk: a fake executable gets exactly --reporter json -- files (glob-escaped), cwd the pack's folder",
+      len(c) == 1 and c[0]["tool"] == "squawk" and c[0]["cwd"] == os.path.join(tops, "web")
+      and c[0]["args"] == ["--reporter", "json", "--", "dir[[]1]/o[*].sql", "m.sql"], (c, out))
+check("squawk: line 0 is sent as 1, a finding outside the rule filter is dropped",
+      r.get("outcome") == "failed" and r.get("findings") == [{"rule_id": "require-concurrent-index-creation", "message": "blocks writes",
+                                                             "file": "web/m.sql", "line": 1}], r)
+reset()
+p, out = run_checks(tops, [squawk_check(rule_filter=None)], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+check("squawk: without a rule filter every rule is a finding",
+      len((out.get("results") or [{}])[0].get("findings", [])) == 2, out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("prefer-robust-stmts", "m.sql", 0, "x"))), "FAKE_RC": "1"})
+check("squawk: exit 1 with only findings outside the filter passes",
+      [r["outcome"] for r in out.get("results", [])] == ["passed"], out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file("[]")})
+check("squawk: exit 0 passes", [r["outcome"] for r in out.get("results", [])] == ["passed"], out)
+for name, extra in {"args": {"args": ["--fix"]}, "path": {"path": "/tmp/squawk"}, "squawk with eslint_json": {"result": "eslint_json"},
+                    "eslint with squawk_json": {"tool": "eslint"}}.items():
+    reset()
+    p, out = run_checks(tops, [squawk_check(**extra)])
+    check("squawk: unknown fields run nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
+          (calls(), out))
+for label, bad in {"a syntax-error entry": squawk_json(("syntax-error", "m.sql", 0, "missing select clause")),
+                   "an entry with no rule_name": json.dumps([{"file": "m.sql", "line": 0, "message": "x"}]),
+                   "not JSON": "not json", "a JSON object": "{}"}.items():
+    reset()
+    p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(bad), "FAKE_RC": "1"})
+    check("squawk: exit 1 with %s is error" % label, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("syntax-error", "m.sql", 0, "bad"),
+                    ("require-concurrent-index-creation", "m.sql", 1, "blocks"))), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+check("squawk: a finding beside a syntax error is failed, the syntax error not a finding",
+      r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["require-concurrent-index-creation"], r)
+body = squawk_json(*[("require-concurrent-index-creation", f, 4, f) for f in ("sub/a.sql", os.path.join(tops, "web", "x.sql"),
+                                                                           "/elsewhere/q.sql", "../../x.sql")])
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+fs = {f["message"]: f for f in (out.get("results") or [{}])[0].get("findings", [])}
+check("squawk: a file relative to the pack's folder or absolute inside the checkout is repo-relative; outside carries no file",
+      fs.get("sub/a.sql", {}).get("file") == "web/sub/a.sql" and fs.get(os.path.join(tops, "web", "x.sql"), {}).get("file") == "web/x.sql"
+      and "file" not in fs.get("/elsewhere/q.sql", {"file": 1}) and "file" not in fs.get("../../x.sql", {"file": 1})
+      and all(f["line"] == 5 for f in fs.values()), fs)
+for rc in ("2", "101"):
+    reset()
+    p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file("[]"), "FAKE_RC": rc})
+    check("squawk: exit %s is error" % rc, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+
+# -- real squawk-cli 2.74.0 (tests/fixtures/pack-tools, linked as the project's node_modules) ---------------------------
+if TOOLS_OK:
+    tops2 = new_repo()
+    os.symlink(os.path.join(TOOLS, "node_modules"), os.path.join(tops2, "web", "node_modules"))
+    write(os.path.join(tops2, ".gitignore"), "node_modules\n")
+    git(tops2, "add", "-A")
+    git(tops2, "commit", "-q", "-m", "tooling")
+    git(tops2, "push", "-q", "-u", "origin", "feat/x")
+
+    def squawk_run(top, **kw):
+        p, out = run_checks(top, [squawk_check(**kw)], path=REAL_PATH, budget=120)
+        return (out.get("results") or [{}])[0]
+
+    commit(tops2, {"web/m.sql": "select 1;\nCREATE INDEX idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    f = (r.get("findings") or [{}])[0]
+    check("real Squawk: CREATE INDEX without CONCURRENTLY on line 2 fails with require-concurrent-index-creation at line 2",
+          r.get("outcome") == "failed" and r.get("finding_count") == 1 and f.get("rule_id") == "require-concurrent-index-creation"
+          and f.get("file") == "web/m.sql" and f.get("line") == 2, r)
+    commit(tops2, {"web/m.sql": "select 1;\nCREATE INDEX CONCURRENTLY idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    check("real Squawk: CREATE INDEX CONCURRENTLY passes with the pack's filter though Squawk exits 1",
+          r.get("outcome") == "passed" and r.get("exit_code") == 1, r)
+    r = squawk_run(tops2, rule_filter=None)
+    check("real Squawk: with no filter its other warnings fail", r.get("outcome") == "failed", r)
+    commit(tops2, {"web/a[1].sql": "select 1;\nCREATE INDEX idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    f = (r.get("findings") or [{}])[0]
+    check("real Squawk: a file named a[1].sql is linted", r.get("outcome") == "failed" and f.get("file") == "web/a[1].sql", r)
+    commit(tops2, {"web/a[1].sql": "select 1;\n", "web/m.sql": "selec 1 from;;\n"})
+    r = squawk_run(tops2)
+    check("real Squawk: SQL it cannot parse is error", r.get("outcome") == "error", r)
+
+# -- `folders` finds each pack's applies_to file: pyproject.toml for a Python pack, with and without tomllib ------------
+PY_PACK = {"pack": "fastapi", "applies_to": {"file": "pyproject.toml", "json_has_any": ["project.dependencies"],
+                                              "max_depth": 3, "ignore": [".venv"]},
+           "detect": {"file": "pyproject.toml", "json_has_any": ["tool.ruff"]}}
+NO_TOMLLIB = os.path.join(TMP, "no_tomllib.py")
+write(NO_TOMLLIB, "import runpy, sys\nsys.modules['tomllib'] = None\n"
+                  "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
+def folders_of(top, packs, toml=True):
+    argv = [sys.executable, "-I"] + ([] if toml else [NO_TOMLLIB]) + [CHECKS, "folders", top]
+    r = subprocess.run(argv, input=json.dumps(packs), capture_output=True, text=True, timeout=60, cwd=top,
+                       env={"PATH": REAL_PATH, "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return (r.stdout, r.stderr)
+
+
+topp = new_repo()
+commit(topp, {"api/pyproject.toml": '[project]\nname = "api"\ndependencies = ["fastapi"]\n', "api/app/main.py": "x = 1\n",
+              "tools/pyproject.toml": '[tool.ruff]\nline-length = 100\n', "tools/t.py": "x = 1\n",
+              "web/a.tsx": "export const a = 2\n"})
+check("folders: a changed api/app/main.py names api, the folder of its pyproject.toml with project.dependencies",
+      folders_of(topp, [PY_PACK]) == ["api"], folders_of(topp, [PY_PACK]))
+check("folders: a pyproject.toml without the pack's keys names no folder (tools/ has [tool.ruff] only)",
+      "tools" not in folders_of(topp, [PY_PACK]), folders_of(topp, [PY_PACK]))
+check("folders without tomllib: a pyproject.toml that exists counts as holding the keys, so tools/ is named too",
+      folders_of(topp, [PY_PACK], toml=False) == ["api", "tools"], folders_of(topp, [PY_PACK], toml=False))
+write(os.path.join(topp, "web", "package.json"), NEXT)
+git(topp, "add", "-A")
+git(topp, "commit", "-q", "-m", "next")
+check("folders: a package.json pack names web, and the Python pack api",
+      folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
+write(os.path.join(topp, "web", "pyproject.toml"), '[project]\nname = "w"\ndependencies = ["x"]\n')
+git(topp, "add", "-A")
+git(topp, "commit", "-q", "-m", "both")
+check("folders: a folder holding both package.json and pyproject.toml is named once, by either pack",
+      folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
+
+# the probe reports no state for a detect file it cannot read (a TOML file without tomllib)
+topq = gate_repo()
+write(os.path.join(topq, "api", "pyproject.toml"), '[project]\nname = "api"\ndependencies = ["fastapi"]\n[tool.ruff]\n')
+git(topq, "add", "-A")
+git(topq, "commit", "-q", "-m", "api")
+
+
+def probe_states(toml):
+    srv.calls.clear()
+    srv.answers = {"plugin_settings": json.dumps({"rule_packs": [PY_PACK]}), "report_pack_tools": "{}"}
+    argv = [sys.executable, "-I"] + ([] if toml else [NO_TOMLLIB]) + [INSTALL, "probe"]
+    subprocess.run(argv, input=json.dumps({"session_id": "s1", "cwd": topq}), capture_output=True, text=True, cwd=topq,
+                   timeout=60, env={"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                                    "ERGANA_ORIGIN": srv.origin, "CLAUDE_PROJECT_DIR": topq, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    sent = srv.named("report_pack_tools")
+    return sorted((t["folder"], t["state"]) for t in sent[0]["arguments"]["tools"]) if sent else None
+
+
+check("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
+check("probe without tomllib: no state for the detect file it cannot read", probe_states(False) == [], probe_states(False))
 
 print()
 if failed:
