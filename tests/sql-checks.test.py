@@ -10,6 +10,7 @@ of the rule runs nothing; what is read stays inside the folder and its limits, p
 finding carries the check's id, its file and its line, and no output ever holds the code's text.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import random
@@ -359,9 +360,14 @@ names = []
 for i in range(12):
     names.append("f%02d.sql" % i)
     write(os.path.join(fuzz, names[-1]), "\n".join(statement(rng.randint(0, 40)) for _ in range(rng.randint(1, 8))) + "\n")
+spec = importlib.util.spec_from_file_location("pack_checks", CHECKS)
+pack_checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pack_checks)
 leaks, runs, found = [], 0, 0
-for _ in range(150):
+while runs < 150:
     rule = sql({"node": random_node()}, outermost=rng.random() < 0.3, once=rng.random() < 0.3)
+    if not pack_checks.pattern_ok(rule):  # only what a server can make the plugin run
+        continue
     p = engine(fuzz, rule, rng.sample(names, rng.randint(1, len(names))))
     runs += 1
     found += p.returncode == 1
