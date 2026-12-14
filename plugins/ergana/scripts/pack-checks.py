@@ -71,9 +71,7 @@ TW_CSS = (".css", ".pcss", ".vue", ".svelte", ".astro")
 TW_MARKUP = (".tsx", ".jsx", ".js", ".ts", ".mjs", ".cjs", ".html", ".vue", ".svelte", ".astro")
 TW_JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 TW_PRE = (".scss", ".sass", ".less", ".styl", ".css", ".vue", ".svelte", ".astro")
-CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx"), "nextjs-layout-shared-ui": (".tsx", ".jsx", ".js"),
-         "nextjs-client-without-interactivity": (".tsx", ".jsx", ".js", ".ts"),
-         "tailwind-theme-top-level": TW_CSS,
+CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-keyframes-in-theme": TW_CSS,
          "tailwind-keyframes-outside-theme": TW_CSS,
          "tailwind-theme-inline-references": TW_CSS,
