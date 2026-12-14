@@ -617,6 +617,85 @@ for why, rule, engine_of_check in (("a check of engine 1 holding a rule of engin
 out, by = results(top, [pattern(HOOK, "h1", engine=1), pattern(js2(HOOK["report"]), "h2", engine=2)])
 check("engine 1 and engine 2 checks run side by side", "h1" in by and "h2" in by and "not_run" not in out.get("notes", []), out)
 
+# -- 9 fuzz: no output holds a literal of the scanned files ----------------------------------------------------------
+# Random files hold random marked literals (strings, numbers, secret-like tokens); random engine 2 rules list some of
+# them (and some absent ones). Every run's stdout and stderr, through the engine and through pack-checks.py, hold none
+# of the literals, and each finding is the check's id, file and line only. ERGANA_FUZZ_SEED repeats a run.
+import random
+
+SEED = int(os.environ.get("ERGANA_FUZZ_SEED") or random.SystemRandom().randrange(1 << 30))
+print("fuzz seed %d" % SEED)
+rnd = random.Random(SEED)
+HEX = "0123456789abcdef"
+
+
+def fuzz_literal():
+    kind = rnd.choice(["string", "number", "token"])
+    tail = "".join(rnd.choice(HEX) for _ in range(12))
+    if kind == "string":
+        return "zq marker %s \u00e9" % tail
+    if kind == "number":
+        return rnd.randrange(10 ** 11, 10 ** 12)
+    return rnd.choice(["sk_live_", "ghp_", "AKIA", "eyJhbGci"]) + tail
+
+
+def code_of(v):
+    return json.dumps(v, ensure_ascii=False) if isinstance(v, str) else str(v)
+
+
+def pieces_of(v):
+    """The strings that must never reach an output: the value as data and as source."""
+    return {str(v), code_of(v).strip('"')}
+
+
+def raw_checks(top, checks):
+    payload = {"top": top, "session_top": top, "checks": checks, "budget": 60}
+    return subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                          env=ENV, cwd=top, timeout=120)
+
+
+for run in range(6):
+    files, every = {}, set()
+    for i in range(rnd.randrange(2, 5)):
+        body = []
+        for _ in range(rnd.randrange(1, 6)):
+            a, b = fuzz_literal(), fuzz_literal()
+            every |= {code_of(a), code_of(b)} | pieces_of(a) | pieces_of(b)
+            body.append("f(%s, {key: %s})" % (code_of(a), code_of(b)))
+            files.setdefault("literals", []).append((a, b))
+        files["web/f%d.tsx" % i] = "\n".join(body) + "\n"
+    pairs = files.pop("literals")
+    listed = [a for a, _ in rnd.sample(pairs, rnd.randrange(1, min(len(pairs), 20) + 1))] + [fuzz_literal()]
+    rule = js2(call("f", arg(0, lit(*listed))))
+    every |= {x for v in listed for x in pieces_of(v)}
+    top = repo(WEB, files)
+    tag = "fuzz run %d (seed %d)" % (run, SEED)
+    p = raw_checks(top, [pattern(rule, "fz", engine=2)])
+    seen = [x for x in every if x in p.stdout or x in p.stderr]
+    check("%s: pack-checks.py output holds no literal of the files or the rule" % tag, not seen, seen[:3])
+    out = json.loads(p.stdout)
+    found = {f["file"] for f in out["results"][0]["findings"]}
+    check("%s: each finding is the check's id, file and line only" % tag, out["results"][0]["findings"]
+          and all(set(f) == {"rule_id", "message", "file", "line"} and f["rule_id"] == "fz" and f["message"] == ""
+                  and isinstance(f["line"], int) for f in out["results"][0]["findings"]), out)
+    check("%s: the findings sit in the files holding a listed literal" % tag, found and all(
+        any(code_of(v) in files[name] for v in listed) for name in found), out)
+    names = sorted(n for n in files)
+    p = engine(os.path.join(top, "web"), rule, [os.path.basename(n) for n in names])
+    seen = [x for x in every if x in p.stdout or x in p.stderr]
+    check("%s: the engine's stdout and stderr hold no literal" % tag, p.returncode in (0, 1) and not seen,
+          (p.returncode, seen[:3]))
+    # past the limit of 20 literals: exit 2, and the error does not quote them
+    over = js2(call("f", arg(0, lit(*[fuzz_literal() for _ in range(21)]))))
+    over_literals = {x for v in over["report"]["node"]["call"]["args"][0]["is"]["literal"] for x in pieces_of(v)}
+    p = engine(os.path.join(top, "web"), over, [os.path.basename(n) for n in names])
+    seen = [x for x in over_literals if x in p.stdout or x in p.stderr]
+    check("%s: past the limits the run is an error that quotes no literal" % tag, p.returncode == 2 and not seen,
+          (p.returncode, seen[:3]))
+
+# The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
+# outside this repository: the orchestrating session runs it, it is not part of this file.
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))
