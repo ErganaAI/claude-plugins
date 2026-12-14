@@ -14,7 +14,8 @@ below, one per (tool, result kind) or coded check, with `--` before the file lis
 else, or carries any field beyond the known ones (args, argv, options, a path), runs nothing and adds the note
 `not_run`. No shell, no npx, no dlx, no `npm exec` without `--no`. Each check runs in its pack's folder (a
 folder that resolves outside the checkout runs nothing) on the files the push changes whose nearest package.json is
-that folder's (a root's check never takes a nested project's files) and nothing else, with
+that folder's (a root's check never takes a nested project's files; a Ruff check gives each .py/.pyi file to the
+deepest of the check's own folders that holds it) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
 """
@@ -42,6 +43,10 @@ LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.j
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
 CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx")}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
+RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
+RUFF_EXTENSIONS = (".py", ".pyi")
+#: The tools a check may name, with their one result kind and the file in the project they run from (None: npm exec).
+TOOLS = {"eslint": ("eslint_json", None), "ruff": ("ruff_json", os.path.join(".venv", "bin", "ruff"))}
 COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders"}
 NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
 MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|could not determine executable to run"
@@ -56,8 +61,9 @@ def valid(check):
         return None
     kind = check.get("kind")
     if kind == "tool":
-        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or check.get("tool") != "eslint" \
-                or check.get("result") != "eslint_json":
+        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or not isinstance(check.get("tool"), str) \
+                or check["tool"] not in TOOLS \
+                or check.get("result") != TOOLS[check["tool"]][0]:
             return None
         rules = check.get("rule_filter", [])
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
@@ -73,7 +79,7 @@ def valid(check):
         return None
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
-    return {"kind": kind, "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
+    return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
             "name": check.get("name"), "rules": rules}
 
 
@@ -87,6 +93,20 @@ def folder_of(top, folder):
         return None
     real = os.path.realpath(os.path.join(top, folder))
     return real if inside(real, top) and os.path.isdir(real) else None
+
+
+def find_tool(top, folder, relative):
+    """The executable `relative` (a path such as .venv/bin/ruff) in `folder` or the nearest parent of it up to the checkout
+    `top`, or None. Its real path may be outside the checkout (a symlinked .venv)."""
+    here = folder
+    while inside(here, top):
+        path = os.path.join(here, relative)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+        if here == top:
+            break
+        here = os.path.dirname(here)
+    return None
 
 
 def child_env():
@@ -180,8 +200,11 @@ def manager_of(folder, top):
     return "npm"
 
 
-def command(check, manager, files):
-    """The command line for a check: a template only; no server string reaches it but the files from git."""
+def command(check, manager, files, tool=None):
+    """The command line for a check: a template only; no server string reaches it but the files from git. `tool` is the
+    path find_tool found for a check that runs a program of the project (Ruff)."""
+    if check["tool"] == "ruff":
+        return [tool] + RUFF_FLAGS + ["--"] + files
     if check["kind"] == "coded":
         return ["node", os.path.join(HERE, "pack-checks", check["name"] + ".mjs"), "--"] + files
     lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
@@ -254,8 +277,25 @@ def eslint_entries(data):
     return entries, bool(unconfigured and not linted)
 
 
+def ruff_entries(data):
+    """(entries, False) of Ruff's JSON list: (filename, code, location.row, message, fatal) per entry, fatal (and with no
+    rule id, so never a finding) when the code is invalid-syntax or missing. None when the data is not that JSON."""
+    if not isinstance(data, list):
+        return None
+    entries = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        code = entry.get("code")
+        fatal = not isinstance(code, str) or not code or code == "invalid-syntax"
+        location = entry.get("location")
+        entries.append((entry.get("filename"), None if fatal else code,
+                        location.get("row") if isinstance(location, dict) else None, entry.get("message"), fatal))
+    return entries, False
+
+
 #: One reader per result kind: it maps the tool's output to entries; the rest (path, message, line, filter) is shared.
-READERS = {"eslint_json": eslint_entries}
+READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries}
 
 
 def findings_of(kind, text, top, folder, rules):
@@ -308,6 +348,12 @@ def judge(check, code, out, err, top, folder):
     return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0
 
 
+def deepest(folders, name):
+    """The deepest of the repo-relative `folders` (`.` for the root) that holds the file `name`, or None."""
+    held = [f for f in folders if f == "." or name.startswith(f + "/")]
+    return max(held, key=lambda f: 0 if f == "." else len(f) + 1) if held else None
+
+
 def run_all(payload):
     notes, results = [], []
     exhausted = False
@@ -329,7 +375,10 @@ def run_all(payload):
         if check is None:
             notes.append("not_run")
             continue
-        extensions = CODED[check["name"]] if check["kind"] == "coded" else ESLINT_EXTENSIONS
+        ruff = check["tool"] == "ruff"
+        extensions = CODED[check["name"]] if check["kind"] == "coded" else RUFF_EXTENSIONS if ruff else ESLINT_EXTENSIONS
+        pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
+        pack_folders = [("." if n == "" else n) for n in pack_folders]
         for name in check["folders"]:
             folder = folder_of(top, name)
             name = posixpath.normpath(name) if folder is not None else name
@@ -337,8 +386,9 @@ def run_all(payload):
                 notes.append("not_run")
                 continue
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
+            here = name.strip("/") or "."
             mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
-                    and home.get(f) in (None, name.strip("/") or ".")]
+                    and (deepest(pack_folders, f) if ruff else home.get(f)) in ((here,) if ruff else (None, here))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if not mine:
                 continue
@@ -346,9 +396,15 @@ def run_all(payload):
             if left < 0.05:
                 exhausted = True
                 break
-            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine), folder, left)
             result = {"pack": check["pack"], "check_id": check["check_id"], "folder": name.strip("/") or ".",
                       "findings": [], "finding_count": 0}
+            relative = TOOLS.get(check["tool"], (None, None))[1]
+            tool = find_tool(top, folder, relative) if relative else None
+            if relative and tool is None:
+                result["outcome"] = "tool_missing"
+                results.append(result)
+                continue
+            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left)
             if timed_out:
                 result["outcome"] = "timed_out"
                 exhausted = True

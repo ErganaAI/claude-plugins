@@ -172,6 +172,7 @@ top = new_repo()
 commit(top, {"web/a.tsx": "export const a = 2\n", "web/-x.tsx": "x\n"})
 bad = {
     "tool curl": eslint_check(tool="curl"),
+    "tool not a string": eslint_check(tool=["eslint"]),
     "tool npx": eslint_check(tool="npx"),
     "tool path": eslint_check(tool="/usr/bin/eslint"),
     "coded name ../x": image_check(name="../x"),
@@ -758,6 +759,134 @@ if TOOLS_OK:
     commit(topv, {"web/ItemList.vue": "<template>\n  <div/>\n</template>\n<script>\nconst = ;\n</script>\n"})
     r = real_run(topv)
     check("real ESLint: a .vue that does not parse is error", r.get("outcome") == "error", r)
+
+# -- Ruff runs only when the project has it: .venv/bin/ruff in the pack's folder or a parent up to the checkout ----------
+def ruff_check(folders=("web",), **extra):
+    c = {"pack": "fastapi", "check_id": "ruff", "kind": "tool", "tool": "ruff", "result": "ruff_json", "folders": list(folders)}
+    c.update(extra)
+    return c
+
+
+def fake_ruff(where):
+    path = os.path.join(where, ".venv", "bin", "ruff")
+    write(path, FAKE)
+    os.chmod(path, 0o755)
+    return path
+
+
+def ruff_json(*entries):
+    return json.dumps([{"code": c, "filename": f, "location": {"row": r, "column": 1}, "message": m} for c, f, r, m in entries])
+
+
+topr = new_repo()
+commit(topr, {"web/x.py": "x = 1\n", "web/y.pyi": "y: int\n", "web/z.txt": "z\n", "web/w.js": "w\n"})
+reset()
+p, out = run_checks(topr, [ruff_check()])
+check("ruff: no .venv/bin/ruff is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"] and "not_run" not in out.get("notes", []),
+      (calls(), out, p.stderr))
+write(os.path.join(topr, "web", ".venv", "bin", "ruff"), FAKE)
+os.chmod(os.path.join(topr, "web", ".venv", "bin", "ruff"), 0o644)
+reset()
+p, out = run_checks(topr, [ruff_check()])
+check("ruff: a .venv/bin/ruff that is not executable is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"], (calls(), out))
+shutil.rmtree(os.path.join(topr, "web", ".venv"))
+fake_ruff(topr)
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("[]")})
+c = calls()
+check("ruff: a fake executable .venv/bin/ruff in a parent folder gets the exact command, cwd the pack's folder",
+      len(c) == 1 and c[0]["tool"] == "ruff" and c[0]["cwd"] == os.path.join(topr, "web")
+      and c[0]["args"] == ["check", "--output-format", "json", "--no-fix", "--force-exclude", "--", "x.py", "y.pyi"]
+      and [r["outcome"] for r in out.get("results", [])] == ["passed"], (c, out))
+for name, extra in {"args": {"args": ["--fix"]}, "argv": {"argv": ["ruff"]}, "path": {"path": "/tmp/ruff"},
+                    "ruff with eslint_json": {"result": "eslint_json"}, "eslint with ruff_json": {"tool": "eslint"}}.items():
+    reset()
+    p, out = run_checks(topr, [ruff_check(**extra)])
+    check("ruff: unknown fields run nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
+          (calls(), out))
+for name, body in {"code invalid-syntax": ruff_json(("invalid-syntax", "x.py", 1, "Expected an expression")),
+                   "no code": json.dumps([{"code": None, "filename": "x.py", "location": {"row": 1}, "message": "bad"}])}.items():
+    reset()
+    p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+    r = (out.get("results") or [{}])[0]
+    check("ruff: a syntax error (%s) is error with no finding" % name, r.get("outcome") == "error" and r.get("findings") == [], r)
+reset()
+body = ruff_json(("invalid-syntax", "x.py", 1, "bad"), ("FAST002", "x.py", 4, "Do not use Depends as a default"))
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+check("ruff: a finding beside a syntax error is failed, the syntax error not a finding",
+      r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["FAST002"], r)
+body = ruff_json(("FAST002", os.path.join(topr, "web", "x.py"), 4, "inside"), ("F401", "/elsewhere/q.py", 2, "outside"),
+                 ("E501", "../../x.py", 3, "up"))
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+fs = {f["rule_id"]: f for f in r.get("findings", [])}
+check("ruff: an absolute filename inside the checkout is repo-relative with its line; outside carries no file",
+      r.get("outcome") == "failed" and fs["FAST002"] == {"rule_id": "FAST002", "message": "inside", "file": "web/x.py", "line": 4}
+      and "file" not in fs["F401"] and "file" not in fs["E501"] and fs["F401"]["line"] == 2, r)
+for rc in ("2", "101"):
+    reset()
+    p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("[]"), "FAKE_RC": rc})
+    check("ruff: exit %s is error" % rc, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+reset()
+p, out = run_checks(topr, [ruff_check()], env={"FAKE_OUT": out_file("not json"), "FAKE_RC": "1"})
+check("ruff: exit 1 with no JSON is error", [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+
+# a Ruff check gives each changed .py/.pyi to the deepest of the check's own folders holding it
+topq2 = new_repo()
+commit(topq2, {"a.py": "a = 1\n", "api/x.py": "x = 1\n", "libs/m/pyproject.toml": "[project]\n", "libs/m/z.py": "z = 1\n",
+               "web/package.json": "{}", "web/w.py": "w = 1\n"})
+fake_ruff(topq2)
+reset()
+p, out = run_checks(topq2, [ruff_check(folders=[".", "api"])], env={"FAKE_OUT": out_file("[]")})
+got = sorted((os.path.relpath(c["cwd"], topq2), [a for a in c["args"][6:]]) for c in calls())
+check("ruff: folders . and api: api/x.py goes to api only, the rest (a.py, a workspace member's, a nested package's) to .",
+      got == [(".", ["a.py", "libs/m/z.py", "web/w.py"]), ("api", ["x.py"])], (got, out))
+
+# -- real Ruff 0.17.3 (pip --require-hashes --only-binary, linked as the project's .venv/bin/ruff) -------------------
+RUFF_DIR = os.path.join(TMP, "ruff-tools")
+pip = subprocess.run([sys.executable, "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--target", RUFF_DIR,
+                      "--no-input", "--disable-pip-version-check", "-r", os.path.join(FIXTURE, "requirements.txt")],
+                     capture_output=True, text=True, env={**os.environ, "HOME": HOME})
+RUFF_OK = pip.returncode == 0 and os.access(os.path.join(RUFF_DIR, "bin", "ruff"), os.X_OK)
+if not RUFF_OK:
+    if os.environ.get("CI"):
+        check("pip install of tests/fixtures/pack-tools/requirements.txt", False, pip.stderr[-500:])
+    else:
+        print("skip real Ruff cases: pip install of tests/fixtures/pack-tools/requirements.txt failed (%s)" % pip.stderr.strip()[-200:])
+
+
+def ruff_run(top, folder="api"):
+    p, out = run_checks(top, [ruff_check(folders=[folder])], path=REAL_PATH, budget=120)
+    return (out.get("results") or [{}])[0]
+
+
+if RUFF_OK:
+    topw = new_repo()
+    write(os.path.join(topw, ".gitignore"), ".venv\n")
+    write(os.path.join(topw, "api", "pyproject.toml"), '[project]\nname = "api"\n\n[tool.ruff.lint]\nselect = ["FAST"]\n')
+    git(topw, "add", "-A")
+    git(topw, "commit", "-q", "-m", "tooling")
+    git(topw, "push", "-q", "-u", "origin", "feat/x")
+    os.makedirs(os.path.join(topw, "api", ".venv", "bin"))
+    os.symlink(os.path.join(RUFF_DIR, "bin", "ruff"), os.path.join(topw, "api", ".venv", "bin", "ruff"))
+    head = "from fastapi import APIRouter, Depends\n"
+    commit(topw, {"api/routes.py": head + "router = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n@router.get('/')\n"
+                                   "async def read(x: int = Depends(dep)):\n    return x\n"})
+    r = ruff_run(topw)
+    f = (r.get("findings") or [{}])[0]
+    check("real Ruff: Depends as a parameter default fails with FAST002, repo-relative file and line",
+          r.get("outcome") == "failed" and f.get("rule_id") == "FAST002" and f.get("file") == "api/routes.py" and f.get("line") == 10, r)
+    commit(topw, {"api/routes.py": "from typing import Annotated\n\n" + head + "router = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n"
+                                  "@router.get('/')\nasync def read(x: Annotated[int, Depends(dep)]):\n    return x\n"})
+    r = ruff_run(topw)
+    check("real Ruff: the Annotated form passes", r.get("outcome") == "passed", r)
+    commit(topw, {"api/routes.py": "def broken(:\n"})
+    r = ruff_run(topw)
+    check("real Ruff: a file Ruff cannot parse is error", r.get("outcome") == "error", r)
 
 # -- `folders` finds each pack's applies_to file: pyproject.toml for a Python pack, with and without tomllib ------------
 PY_PACK = {"pack": "fastapi", "applies_to": {"file": "pyproject.toml", "json_has_any": ["project.dependencies"],
