@@ -1,11 +1,11 @@
 // The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
-// of a closed grammar, on the JavaScript and TypeScript files a push changes.
+// of a closed grammar, on the JavaScript, TypeScript and Python files a push changes.
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
-// is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
-// parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
+// is never an argument. It names no module, no path and no regular expression: the engine loads only the parsers it
+// embeds (vendor/babel-parser.cjs; for Python, python.mjs and vendor/node_modules/@lezer), and every string it compares is a name of the code (an identifier, a
 // callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
 // template or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
 // read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
@@ -14,7 +14,7 @@
 // it is given (the push's); other files are read only to decide about those.
 //
 // The grammar (pack-checks.py's valid() refuses anything else):
-//   rule    {engine: 1, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//   rule    {engine: 1|2, language: "js"|"python", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
@@ -25,6 +25,9 @@
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {any: [Q]}
 //   A       {name: S, present?: bool, value?: K, value_not?: K}
+//   Python  Q is {call: {callee: S, keywords?: [{name: S, present?: bool, value?: "none"|"true"|"false"|"string"}]}}
+//           | {import: {from: S}} | {identifier: {name: S}} | {decorator: {name: S}} | {attr: {name: S}} | {any: [Q]},
+//           P has no modules or importers, R no pairs (python.mjs says what each block reads)
 //   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
 //   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
@@ -34,6 +37,7 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import * as python from "./python.mjs";
 
 const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
@@ -43,6 +47,7 @@ const MAX_READ_BYTES = 200 * 1024 * 1024;
 // The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).
 const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
+const PY = /\.(py|pyi)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
@@ -99,8 +104,14 @@ const parsed = new Map();
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  const text = readCode(file);
-  if (text !== null) {
+  const py = PY.test(file);
+  const text = readCode(file, py ? PY : CODE);
+  if (text !== null && py) {
+    const tree = python.parse(text, tick, (reason) => {
+      throw new Limit(reason);
+    });
+    found = { ast: { program: tree.root }, text, file, broken: tree.broken, imports: new Map() };
+  } else if (text !== null) {
     try {
       const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
       const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
@@ -128,9 +139,13 @@ function* children(node) {
   }
 }
 
+const tick = () => {
+  if (++visited > MAX_NODES) throw new Limit("node budget");
+};
+
 // Visits each node with its parent and key; `visit` returning false skips the node's children.
 function walk(node, visit, parent = null, key = null) {
-  if (++visited > MAX_NODES) throw new Limit("node budget");
+  tick();
   if (visit(node, parent, key) === false) return;
   for (const [child, k] of children(node)) walk(child, visit, node, k);
 }
@@ -274,7 +289,9 @@ function kind(value, f) {
 }
 
 // ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
+let language = "js";
 function query(q) {
+  if (language === "python") return python.query(q, str);
   const [op, arg] = Object.entries(q)[0];
   switch (op) {
     case "any": {
@@ -363,7 +380,7 @@ function query(q) {
 const hasSeen = new WeakMap();
 function has(f, match) {
   let byFile = hasSeen.get(match);
-  if (!byFile) hasSeen.set(match, (byFile = new Map()));
+  if (!byFile) hasSeen.set(match, (byFile = new WeakMap()));
   if (byFile.has(f)) return byFile.get(f);
   let found = false;
   walk(f.ast.program, (n, p, k) => {
@@ -726,6 +743,7 @@ function pairs(real, spec, match) {
 }
 
 function run(rule, files) {
+  language = rule.language;
   const extensions = rule.files.extensions;
   const name = rule.files.name ? str(rule.files.name) : () => true;
   const where = (rule.where || []).map(predicate);
@@ -740,7 +758,11 @@ function run(rule, files) {
       unparsed += 1;
       continue;
     }
-    if (!where.every((p) => p(real))) continue;
+    if (f.broken) unparsed += 1;
+    const held = where.every((p) => p(real));
+    // A Python rule reads no other file: its tree is dropped once the file is judged.
+    if (language === "python") parsed.delete(real);
+    if (!held) continue;
     let nodes = rule.report.pairs ? pairs(real, rule.report.pairs, match) : matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) nodes = nodes.slice(0, 1);
     if (nodes.length) results.push({ filePath: real, messages: nodes.map((n) => ({ ruleId: null, severity: 2, line: line(n) })) });
@@ -767,4 +789,5 @@ try {
 for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
 if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
 process.stdout.write(JSON.stringify(outcome.results) + "\n");
-process.exit(outcome.results.length ? 1 : 0);
+// Not process.exit(): it would cut a pipe's pending write, and a JSON past the pipe's buffer would reach pack-checks.py cut.
+process.exitCode = outcome.results.length ? 1 : 0;
