@@ -7,9 +7,10 @@
 // is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
 // parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
 // callee, a JSX tag or attribute name, an import source, a directive, a file name) or a value the rule lists
-// (pattern-values.mjs: a literal of the code compared by exact equality, at most 20 in the whole rule), never a
-// template's text or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
-// read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
+// (pattern-values.mjs, engine 2: a literal of the code compared by exact equality, at most 20 in the whole rule), never a
+// template's text, an expression, a concatenation or a comment. A finding carries the check's id, the file and the
+// line, never what matched: a rule cannot read a value back out of the code. It does confirm that the file holds one
+// of the rule's listed values at that line. It reads only files with a code extension inside the folder (real path), no
 // dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
 // it is given (the push's); other files are read only to decide about those.
