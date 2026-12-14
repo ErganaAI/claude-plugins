@@ -27,6 +27,7 @@ const NO_JSX = ["typescript", "decorators-legacy"];
 const WITH_JSX = ["jsx", "typescript", "decorators-legacy"];
 const SCRIPT_LANGS = new Map([[undefined, WITH_JSX], ["js", WITH_JSX], ["jsx", WITH_JSX], ["tsx", WITH_JSX], ["ts", NO_JSX]]);
 const HTML_SCRIPT_TYPES = new Set([undefined, "", "module", "text/javascript", "application/javascript"]);
+const RAW_TEXT = new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "textarea", "title"]);
 const STYLE_LANGS = new Set([undefined, "css", "scss", "less", "postcss", "pcss"]);
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
@@ -56,28 +57,38 @@ export function vueProgram(text, file, babel) {
   const scripts = [];
   const styles = [];
 
-  // Babel at the block's own place in the file, so lines are the file's.
-  const parseScript = (node, plugins) => babel.parse(node.content, { sourceType: "module", errorRecovery: true,
-    allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins,
-    startLine: node.loc.start.line, startColumn: node.loc.start.column - 1 }).program.body;
+  // Babel at the block's own place in the file, so lines are the file's; its directives are the program's.
+  const directives = [];
+  const parseScript = (node, plugins) => {
+    const program = babel.parse(node.content, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
+      allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins, startLine: node.loc.start.line,
+      startColumn: node.loc.start.column - 1 }).program;
+    directives.push(...program.directives);
+    return program.body;
+  };
 
-  // A template expression, or a statement list as an arrow's body (`@click="a++; b()"`). A stack overflow is the
-  // run's error (a limit), never an empty expression.
-  const expression = (exp) => {
-    const options = { startLine: exp.loc.start.line, startColumn: exp.loc.start.column - 1, errorRecovery: true,
-      plugins: ["typescript"] };
+  // A template expression, or for an event handler a statement list as an arrow's body (`@click="a++; b()"`). Babel
+  // reads it strictly, with no error recovery: text that is not JavaScript (a Mustache comment `{{! x }}` in an
+  // .html file, prose) is an empty expression, never names. A stack overflow is the run's error, never empty.
+  const empty = (line) => ({ type: "JSXEmptyExpression", loc: loc(line) });
+  const expression = (exp, handler) => {
+    const line = exp.loc.start.line;
     const source = decode(exp.content);
-    for (const form of [source, "()=>{" + source + "\n}"]) {
+    if (!source.trim() || (html && source.startsWith("!"))) return empty(line);
+    const options = { startLine: line, startColumn: exp.loc.start.column - 1, plugins: ["typescript"] };
+    for (const form of handler ? [source, "()=>{" + source + "\n}"] : [source]) {
       try {
-        return babel.parseExpression(form, options);
+        const node = babel.parseExpression(form, options);
+        // A handler of comments only has no statement: empty, not a function.
+        return form === source || node.body.body.length ? node : empty(line);
       } catch (error) {
         if (error instanceof RangeError) throw error;
       }
     }
-    return { type: "JSXEmptyExpression", loc: loc(exp.loc.start.line) };
+    return empty(line);
   };
-  const container = (exp, line) => ({ type: "JSXExpressionContainer", loc: loc(line),
-    expression: exp ? expression(exp) : { type: "JSXEmptyExpression", loc: loc(line) } });
+  const container = (exp, line, handler = false) => ({ type: "JSXExpressionContainer", loc: loc(line),
+    expression: exp ? expression(exp, handler) : empty(line) });
 
   const attribute = (p) => {
     const line = p.loc.start.line;
@@ -93,7 +104,7 @@ export function vueProgram(text, file, babel) {
     const name = p.name === "bind" && p.arg.isStatic ? arg : "v-" + p.name + (arg ? ":" + arg : "");
     if (!NAME.test(name)) return null;
     // `:x` alone binds x to x (Vue 3.4): an expression all the same.
-    const value = exp || p.name === "bind" ? container(exp, line) : null;
+    const value = exp || p.name === "bind" ? container(exp, line, p.name === "on") : null;
     return { type: "JSXAttribute", name: { type: "JSXIdentifier", name }, value, loc: loc(line) };
   };
 
@@ -119,32 +130,37 @@ export function vueProgram(text, file, babel) {
   };
 
   // The props of an element, less a server template's tags written among them (`{% if a %}disabled{% endif %}`,
-  // `{{ x }}`): from the name that opens one to the name that closes it, nothing is an attribute.
+  // `{{ x }}`): a name holding an opening or closing mark, and every name while one is open, is no attribute. The
+  // marks of one name are read in order (`%}disabled{%` closes, then opens again).
   const props = (list) => {
     const kept = [];
     let open = false;
     for (const p of list) {
       const raw = p.type === ATTRIBUTE ? p.name : p.rawName || "";
-      if (!open && /\{[{%#]/.test(raw)) open = true;
-      if (open) {
-        if (/[}%#]\}/.test(raw)) open = false;
-        continue;
+      let skip = open;
+      for (const mark of raw.matchAll(/\{[{%#]|[}%#]\}/g)) {
+        open = mark[0][0] === "{";
+        skip = true;
       }
+      if (skip) continue;
       const a = attribute(p);
       if (a) kept.push(a);
     }
     return kept;
   };
 
+  // An element whose content a browser reads as raw text: Vue's tokenizer reads some of it as markup (inside <svg> or
+  // <math>, or <xmp>), which would make a string's content a tag; its children are none.
   const children = (list) => list.map(convert).filter(Boolean);
   function convert(node) {
     if (node.type === TEXT) return { type: "JSXText", value: node.content, loc: loc(node.loc.start.line) };
     if (node.type === INTERPOLATION) return container(node.content, node.loc.start.line);
     if (node.type !== ELEMENT) return null;
-    if (html && node.tag.toLowerCase() === "script") inlineScript(node);
-    if (html && node.tag.toLowerCase() === "style") style(node, false);
+    const tag = node.tag.toLowerCase();
+    if (html && tag === "script") inlineScript(node);
+    if (html && tag === "style") style(node, false);
     const line = node.loc.start.line;
-    return { type: "JSXElement", loc: loc(line), children: children(node.children),
+    return { type: "JSXElement", loc: loc(line), children: RAW_TEXT.has(tag) ? [] : children(node.children),
       openingElement: { type: "JSXOpeningElement", name: { type: "JSXIdentifier", name: NAME.test(node.tag) ? node.tag : "", loc: loc(line) },
         selfClosing: Boolean(node.isSelfClosing), attributes: props(node.props), loc: loc(line) } };
   }
@@ -165,7 +181,9 @@ export function vueProgram(text, file, babel) {
       }
     }
   }
-  return { type: "Program", body: [...scripts, ...templates, ...styles], directives: [], sourceType: "module", loc: loc(1) };
+  // In the file's order, so `once` reports the first match and findings come by line.
+  const body = [...scripts, ...templates, ...styles].sort((a, b) => a.loc.start.line - b.loc.start.line);
+  return { type: "Program", body, directives, sourceType: "module", loc: loc(1) };
 }
 
 // ---- style blocks: element selectors, on lib/tailwind4.mjs's stylesheet reader ----
@@ -175,7 +193,9 @@ export function cssElements(css, firstLine, scoped, lang, out) {
       if (child.type === "at") visit(child, inKeyframes || /^(-[a-z]+-)?keyframes$/i.test(child.name));
       if (child.type !== "rule") continue;
       const s = child.selector;
-      if (!inKeyframes && !s.includes("\u0001") && !s.startsWith("--") && !s.endsWith(":") && !(lang === "less" && /\bwhen\b/.test(s))) {
+      // A rule whose prelude reads as a declaration (`font: bold {`, a missing semicolon) holds a value: no element.
+      if (!inKeyframes && !s.includes("\u0001") && !s.startsWith("--") && !/:(\s|$)/.test(s.replace(/\([^()]*\)|\[[^\]]*\]/g, ""))
+          && !(lang === "less" && /\bwhen\b/.test(s))) {
         elementsOf(s, child.line, scoped, out);
       }
       visit(child, inKeyframes);

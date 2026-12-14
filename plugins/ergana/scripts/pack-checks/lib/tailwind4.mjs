@@ -34,20 +34,32 @@ function stripCssComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " "));
 }
 
-/** Each character of a comment (an unterminated one too), a string, a `//` comment of SCSS or Less (not one after
- * `:` or a word character, as in `url(http://x)`) and an interpolation (`#{}`, `@{}`, `${}`) to a space, newlines
- * kept, so lines stay; an interpolation's first character to \u0001, which marks its rule. One scan from the left, as
- * Sass reads: a `/*` inside a `//` comment opens nothing. */
+/** Each character of a comment (an unterminated one too), a string, an unquoted url(), a `//` comment of SCSS or
+ * Less and an interpolation (`#{}`, `@{}`, `${}`, nested ones included) to a space, newlines kept, so lines stay; an
+ * interpolation's first character to \u0001, which marks its rule. One scan from the left, as Sass reads: a `/*`
+ * inside a `//` comment opens nothing, a `//` inside url() is no comment. */
 const BLANK = (m) => m.replace(/[^\n]/g, " ");
-const CSS_NOISE = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/g;
-const SCSS_NOISE = /\/\*[\s\S]*?(?:\*\/|$)|(?<![:\w])\/\/[^\n]*|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/g;
+const CSS_NOISE = /\/\*[\s\S]*?(?:\*\/|$)|\burl\(\s*[^\s()'"]*\s*\)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/g;
+const SCSS_NOISE = new RegExp(CSS_NOISE.source + "|\\/\\/[^\\n]*", "g");
 function blankCss(text, lang) {
-  let clean = text.replace(lang === "scss" || lang === "less" ? SCSS_NOISE : CSS_NOISE, BLANK);
-  for (let before = ""; before !== clean;) {
-    before = clean;
-    clean = clean.replace(/[#@$]\{[^{}]*\}/g, (m) => "\u0001" + BLANK(m.slice(1)));
+  const clean = text.replace(lang === "scss" || lang === "less" ? SCSS_NOISE : CSS_NOISE, BLANK).split("");
+  for (let i = 0; i < clean.length - 1; i++) {
+    if (!"#@$".includes(clean[i]) || clean[i + 1] !== "{") continue;
+    clean[i] = "\u0001";
+    let depth = 0;
+    for (let j = i + 1; j < clean.length; j++) {
+      const c = clean[j];
+      if (c === "{") depth += 1;
+      else if (c === "}") depth -= 1;
+      if (c !== "\n") clean[j] = " ";
+      if (depth === 0) {
+        i = j;
+        break;
+      }
+      if (j === clean.length - 1) i = j;
+    }
   }
-  return clean;
+  return clean.join("");
 }
 
 /** A tree of {type: "root"|"at"|"rule"|"decl", name, params, selector, prop, value, line, children, parent}. Given a

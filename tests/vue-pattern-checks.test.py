@@ -183,6 +183,46 @@ out, by = results(top, [pattern(SCOPED, "scoped")])
 check("selector: a // comment holding /* does not hide the rules after it", lines(by.get("scoped", {}))
       == [("web/C.vue", 3)], out)
 
+# the code reviews' cases: url(//...) in SCSS hides nothing; a blank expression is no function; a server template's
+# else/endif are no attributes; findings come in the file's order; a script's directive is seen
+top = repo(WEB, {
+    "web/U.vue": '<template><b/></template>\n<style scoped lang="scss">\n@import url(//fonts.example.com/css);\n'
+                 '.a { color: red }\np { margin: 0 }\n</style>\n',
+    "web/E.vue": '<template>\n  <div :x="" @click=" " @keyup="/* noop */">{{ }}</div>\n  <i @click="a++; b()" />\n</template>\n',
+    "web/k.html": '<div {% if a %}disabled{% else %}hidden{% endif %} id="x"></div>\n',
+    "web/O.vue": '<template>\n  <Foo/>\n</template>\n<script>\n"use client"\nimport Foo from "./Foo.vue"\n</script>\n'})
+FUNCTION = vue({"any": [{"child": {"value": "function"}}, {"attr": {"value": "function"}}]})
+JINJA = vue({"attr": {"name": {"in": ["else", "endif", "hidden", "if", "a"]}}}, (".html",))
+FIRST = vue({"any": [{"jsx": {"tag": {"equals": "Foo"}}}, {"identifier": {"name": {"equals": "Foo"}}}]}, once=True)
+DIRECTIVE_VUE = vue({"directive": {"equals": "use client"}})
+out, by = results(top, [pattern(SCOPED, "url"), pattern(FUNCTION, "fn"), pattern(JINJA, "jinja"), pattern(FIRST, "first"),
+                        pattern(DIRECTIVE_VUE, "directive")])
+check("selector: an unquoted url(//...) in SCSS is no comment, the rules after it are read", lines(by.get("url", {}))
+      == [("web/U.vue", 5)], out)
+check("expressions: blank or comment-only ones are empty, not functions; a handler's statements are one",
+      lines(by.get("fn", {})) == [("web/E.vue", 3)], out)
+check("a server template's {% else %} and {% endif %} among attributes are no attributes",
+      by.get("jinja", {}).get("outcome") == "passed", out)
+check("once: the first match in the file's order (the template's tag before the script's import)",
+      lines(by.get("first", {})) == [("web/O.vue", 2)], out)
+check("directive: a script block's directive is the program's", lines(by.get("directive", {})) == [("web/O.vue", 5)], out)
+
+# a JavaScript rule never reads a .vue or .html sibling, even through pairs
+PAIRS_HTML = {"engine": 1, "language": "js", "files": {"extensions": [".tsx"]}, "report": {
+    "node": {"jsx": {"tag": {"equals": "Nav"}}}, "pairs": {"dirs": ["parent_children"], "name": {"suffix": ".html"},
+                                                            "segment": {"equals": "app"}, "unless_ancestor": {"name": {"equals": "none.tsx"}}}}}
+top = repo(dict(WEB, **{"web/app/a/x.html": "<Nav></Nav>\n"}), {"web/app/b/page.tsx": "export default () => <Nav></Nav>\n"})
+out, by = results(top, [pattern(PAIRS_HTML, "pairs", engine=1)])
+check("a js rule's pairs never reads an .html sibling as Vue", by.get("pairs", {}).get("outcome") == "passed", out)
+
+# nested interpolations are read in one pass (a file of 100 KB in well under the budget)
+deep = "<template><b/></template>\n<style lang=\"scss\">\n.a { b: " + "#{" * 50000 + "x" + "}" * 50000 + " }\n</style>\n"
+top = repo(WEB, {"web/I.vue": deep})
+start = __import__("time").time()
+p = engine(os.path.join(top, "web"), SCOPED, ["I.vue"])
+check("nested interpolations: one pass (100 KB in under 5 s)", p.returncode == 0 and __import__("time").time() - start < 5,
+      (p.returncode, p.stderr[-200:]))
+
 # -- 2 what a template holds that is not Vue, or not readable, is never an error --------------------------------------
 NOTHING = vue({"identifier": {"name": {"equals": "neverThere"}}}, (".vue", ".html"))
 cases = {
@@ -278,6 +318,11 @@ probe = {
     "web/probe2.vue": '<style scoped lang="scss">\n// see src/*.vue\n@for $i from 1 through 6 { h#{$i} { margin: 0 } }\n'
                       '.x { color: red }\n</style>\n',
     "web/probe3.html": '<button {%% if %s %%}disabled{%% endif %%} {{ %s }}>x</button>\n<a :[\'%s\']="y"></a>\n' % ((MARK,) * 3),
+    "web/probe4.html": '{{! %s }}\n{{!-- deploy %s --}}\n<p>{{ our pin is %s }}</p>\n'
+                       '<svg><script>const t = "<%s-a>";</script></svg><math><style>a::after{content:"<%s-b>"}</style></math>\n'
+                       '<xmp><%s-c></xmp>\n' % ((MARK,) * 6),
+    "web/probe5.vue": '<style scoped lang="scss">\n.btn// was: %s\n{ color: red; }\n.card { color: %s\n  p { margin: 0 } }\n'
+                      '.f { font: %s { family: x } }\n</style>\n' % ((MARK,) * 3),
     "web/probe.html": '<html><head><title>%s</title><script type="text/x-template"><%s-y/></script></head>\n'
                       '<body><textarea><%s-z/></textarea><p data-a="%s">{{ "%s" }}</p>\n'
                       '<script>var k = "%s";</script><style>/* %s {} */ p[x="%s"] {}</style></body></html>\n' % ((MARK,) * 8),

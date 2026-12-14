@@ -132,12 +132,14 @@ function decode(bytes) {
   return bytes.toString("utf8").replace(/^\uFEFF/, "");
 }
 
+let language = "js";
 const parsed = new Map();
 // The file's syntax tree and what the matchers need of it, or null when it cannot be read or parsed.
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  const vue = VUE.test(file);
+  // Only a vue rule reads .vue and .html files (a js rule's pairs or modules never do).
+  const vue = language === "vue" && VUE.test(file);
   const text = readCode(file, vue ? VUE : CODE);
   if (text !== null) {
     try {
@@ -999,6 +1001,7 @@ function chosen(rule, files) {
 }
 
 function run(rule, files) {
+  language = rule.language;
   const reals = chosen(rule, files);
   if (rule.language === "css") return stylesheets.run(rule, reals, { read: readCode, segments, str, tick });
   const where = (rule.where || []).map(predicate);
