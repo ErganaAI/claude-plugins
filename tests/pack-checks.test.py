@@ -482,6 +482,7 @@ if have_ts:
         "c/member.tsx": uc + 'import React from "react"\nexport default function S() { React.useEffect(() => {}); return <p /> }\n',
         "c/handler.tsx": uc + 'export default function S() { return <button onClick={() => 1}>x</button> }\n',
         "c/browser.tsx": uc + 'export default function S() { return <p>{window.innerWidth}</p> }\n',
+        "c/styled.tsx": uc + 'export default function S() { return <style jsx global>{`body { margin: 0 }`}</style> }\n',
         "c/shadow.tsx": uc + 'export default function S({ location }) { return <p>{location}</p> }\n',
         "c/fnprop.tsx": uc + 'import Table from "./Table"\nexport default function S() { return <Table format={(x) => x} /> }\n',
         "c/Table.tsx": 'export default function Table({ format }) { return <p>{format(1)}</p> }\n',
@@ -527,6 +528,9 @@ if have_ts:
     write(os.path.join(nx, "app/shadow/page.tsx"), 'import S from "../../c/shadow"\nexport default function P() { return <S /> }\n')
     p = coded(CLIENT, nx, "c/shadow.tsx")
     check("client check: a prop named like a browser API is no browser API", p.returncode == 1, (p.returncode, p.stdout))
+    write(os.path.join(nx, "app/styled/page.tsx"), 'import S from "../../c/styled"\nexport default function P() { return <S /> }\n')
+    p = coded(CLIENT, nx, "c/styled.tsx")
+    check("client check: a styled-jsx file a server page renders is not reported", p.returncode == 0, (p.returncode, p.stdout))
     p = coded(CLIENT, nx, "c/static.tsx", "c/hook.tsx")
     check("client check: only the flagged file reports", p.returncode == 1 and p.stdout.count("nextjs-client-without-interactivity") == 1, p.stdout)
     p = coded(CLIENT, nx, "../outside.tsx")
