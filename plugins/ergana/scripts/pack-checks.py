@@ -30,7 +30,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 8): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 9): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), pack-checks/vue.mjs on .vue and .html files (language vue, engine 8: with the embedded
 @vue/compiler-dom it reads templates as JSX-shaped elements, scripts as statements and style blocks' element
@@ -49,7 +49,9 @@ record). From engine 5 a class token condition may also name a utility's root (e
 its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). Engine 6 is the one engine
 of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
 and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
-(children: none or text only) and being an attribute's value, a render prop (attr_value). A finding carries the
+(children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
+of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
+.sql files as PostgreSQL's parse tree with the embedded parser (DR-0459.D1). A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -145,7 +147,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 8 is the one engine of language "vue": a .vue single-file component or .html in-DOM template read as
 #: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
 #: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
-ENGINES = (1, 2, 3, 4, 5, 6, 7, 8)
+#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files (sql-engine.mjs's header).
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -167,7 +170,7 @@ MAX_LIST = 200
 MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
 MAX_SAFE = 2 ** 53 - 1
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
-             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html")}
+             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"), "sql": (".sql",)}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
@@ -183,6 +186,7 @@ MAX_TOKEN_NAMES = 500
 TOKEN_VARIANTS = ("none", "any")
 CLASS_KEYS = ("classes", "parent", "earlier", "later")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
+ENGINE_SQL = os.path.join(HERE, "pack-checks", "sql-engine.mjs")
 
 
 def _text(v):
@@ -360,6 +364,8 @@ def _node_ok(q, lang, d, eng):
         return _list(a, lambda x: _node_ok(x, lang, d + 1, eng))
     if lang == "css":
         return op == "at" and _at_ok(a)
+    if lang == "sql":
+        return op == "node" and _sql_node_ok(a, d + 1)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -416,6 +422,65 @@ def _node_ok(q, lang, d, eng):
     return False
 
 
+# ---- the SQL language (sql-engine.mjs's header): nodes of PostgreSQL's parse tree, values by exact equality only ----
+#: The fields that hold a name of the code (a table, column, constraint, index, policy, trigger, rule, role, type,
+#: option, setting or PL/pgSQL variable): the only ones a string matcher (`name`) may read. Any other value, a
+#: literal's included, is compared only by exact equality with the rule's list (DR-0459.D1).
+SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname", "idxname", "indexname", "policy_name",
+                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod")
+#: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
+SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
+SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+SQL_MAX_PATH = 8
+SQL_MAX_COUNT = 100000
+
+
+def _sql_path(v):
+    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and all(
+        isinstance(k, str) and SQL_KEY.fullmatch(k) and k not in SQL_HIDDEN and not k.startswith("__")
+        and k not in ("constructor", "prototype") for k in v)
+
+
+def _sql_scalar(v):
+    return isinstance(v, bool) or (isinstance(v, str) and len(v) <= MAX_TEXT) or (
+        isinstance(v, (int, float)) and v == v and abs(v) <= 2 ** 53)
+
+
+def _sql_field_ok(f, d):
+    if not isinstance(f, dict) or not _sql_path(f.get("path")) or len(f) != 2:
+        return False
+    (op, a), = ((k, v) for k, v in f.items() if k != "path")
+    if op == "in":
+        return _list(a, _sql_scalar)
+    if op == "name":
+        return f["path"][-1] in SQL_NAME_FIELDS and _str_ok(a, d + 1)
+    if op == "present":
+        return _flag(a)
+    if op == "count":
+        n = lambda x: isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= SQL_MAX_COUNT  # noqa: E731
+        return _shape(a, (), ("min", "max")) and len(a) > 0 and all(n(x) for x in a.values()) \
+            and a.get("min", 0) <= a.get("max", SQL_MAX_COUNT)
+    return False
+
+
+def _sql_same_ok(v):
+    return _list(v, lambda p: isinstance(p, list) and len(p) == 2 and all(_sql_path(x) for x in p)) and len(v) <= 4
+
+
+def _sql_node_ok(n, d):
+    """The node block of the SQL language: a parse node's type, its fields, and nodes inside it or beside it."""
+    if d > MAX_RULE_DEPTH or not _shape(n, ("type",), ("fields", "has", "lacks", "also", "unless")) \
+            or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
+        return False
+    q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
+    inner = lambda h: _shape(h, ("match",), ("same",)) and q(h["match"]) and ("same" not in h or _sql_same_ok(h["same"]))  # noqa: E731
+    beside = lambda j: _shape(j, ("match", "scope", "same")) and j["scope"] in ("file", "folder") and q(j["match"]) \
+        and _sql_same_ok(j["same"])  # noqa: E731
+    return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
+        and all(k not in n or _list(n[k], inner) for k in ("has", "lacks")) \
+        and all(k not in n or _list(n[k], beside) for k in ("also", "unless"))
+
+
 def _depth(v, low, high):
     return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
 
@@ -448,8 +513,8 @@ def _file_ok(p, lang, d, eng):
 
 
 def pattern_ok(rule):
-    """A rule of engines 1 to 5's closed grammar (language js or python) or of engine 6's (language css), within its
-    limits; anything else is never run."""
+    """A rule of engines 1 to 5's closed grammar (language js or python), or of engine 6's (css), 8's (vue) or 9's
+    (sql), within its limits; anything else is never run."""
     global VALUES
     VALUES = None
     try:
@@ -466,6 +531,8 @@ def pattern_ok(rule):
         return False
     if (lang == "vue") != (eng == 8):  # engine 8 is the vue engine, and the only one
         return False
+    if (lang == "sql") != (eng == 9):  # engine 9 is the SQL engine, and the only one
+        return False
     if eng >= 2 and lang == "python":  # class tokens are JSX's
         return False
     VALUES = [0] if eng >= 3 and lang == "js" else None
@@ -476,7 +543,8 @@ def pattern_ok(rule):
     if "where" in rule and not _list(rule["where"], lambda p: _file_ok(p, lang, 1, eng), low=0):
         return False
     report = rule["report"]
-    if not _shape(report, ("node",), ("once",) if lang == "css" else ("outermost", "once", "pairs")) \
+    extra = ("once",) if lang == "css" else ("outermost", "once") if lang == "sql" else ("outermost", "once", "pairs")
+    if not _shape(report, ("node",), extra) \
             or not _node_ok(report["node"], lang, 1, eng) or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
         return False
     pairs = report.get("pairs")
@@ -845,6 +913,8 @@ def command(check, manager, files, tool=None):
     if check["kind"] == "pattern":
         if check["rule"]["language"] == "python":
             return [sys.executable, "-I", os.path.abspath(__file__), "pattern", "--"] + files
+        if check["rule"]["language"] == "sql":
+            return ["node", ENGINE_SQL, "--"] + files
         return ["node", ENGINE_JS, "--"] + files
     lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
     return lead + ESLINT_FLAGS + ["--"] + files

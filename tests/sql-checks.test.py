@@ -1,16 +1,34 @@
 #!/usr/bin/env python3
 """The SQL language of the rule packs' pattern checks: rules served as data, run by pack-checks.py with
-pack-checks/sql-engine.mjs and the PostgreSQL parser it loads (pack-checks/vendor/libpg-query.*), with a real `node`:
+pack-checks/sql-engine.mjs and the PostgreSQL parser it loads (pack-checks/vendor/libpg-query.*), with a real `node`
+and git:
 
     python3 tests/sql-checks.test.py
+
+The vendored parser is the pinned one; each block finds its fixture on its line and passes its clean twin; every abuse
+of the rule runs nothing; what is read stays inside the folder and its limits, past which the run is an error; a
+finding carries the check's id, its file and its line, and no output ever holds the code's text.
 """
 import hashlib
+import json
 import os
+import random
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VENDOR = os.path.join(ROOT, "plugins", "ergana", "scripts", "pack-checks", "vendor")
+SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
+CHECKS = os.path.join(SCRIPTS, "pack-checks.py")
+ENGINE = os.path.join(SCRIPTS, "pack-checks", "sql-engine.mjs")
+VENDOR = os.path.join(SCRIPTS, "pack-checks", "vendor")
+TMP = os.path.realpath(tempfile.mkdtemp())
+HOME = os.path.join(TMP, "home")
+os.mkdir(HOME)
+ENV = {"PATH": os.environ["PATH"], "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null"}
+FIXED = ("capped: limit", "capped: depth", "error: engine", "error: no rule on stdin", "no file given")
 failed = []
 
 
@@ -25,10 +43,337 @@ def check(name, cond, detail=""):
 # -- vendored parser pinned: the files of libpg-query 18.3.0's published tarball (vendor/README.md) -----------------
 PINNED = {"libpg-query.cjs": "51a907f7a5e76317cdb7b0fe4bbe5352d93e0f9239804847bce864266ff1bf78",
           "libpg-query.wasm": "a25bef317620a7862466edf1fad148bb03b7e1514ff2eedd5032fc591ded4bc0"}
-for name, digest in PINNED.items():
-    with open(os.path.join(VENDOR, name), "rb") as f:
+for vendored, digest in PINNED.items():
+    with open(os.path.join(VENDOR, vendored), "rb") as f:
         got = hashlib.sha256(f.read()).hexdigest()
-    check("vendored parser pinned: " + name, got == digest, got)
+    check("vendored parser pinned: " + vendored, got == digest, got)
 
-print("%d failed" % len(failed) if failed else "all ok")
-sys.exit(1 if failed else 0)
+
+def sh(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=True, env=ENV).stdout
+
+
+def git(top, *args):
+    return sh("git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args)
+
+
+def write(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def repo(base, changed):
+    """A checkout holding `base` on main (pushed), then `changed` committed on a branch: the push's files."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    bare = top + ".git"
+    sh("git", "init", "-q", "--bare", "-b", "main", bare)
+    sh("git", "init", "-q", "-b", "main", top)
+    for rel, text in base.items():
+        write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "base", "--allow-empty")
+    git(top, "remote", "add", "origin", bare)
+    git(top, "push", "-q", "-u", "origin", "main")
+    git(top, "checkout", "-q", "-b", "feat")
+    for rel, text in changed.items():
+        write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "change")
+    return top
+
+
+def pattern(rule, check_id="s-check", folders=("db",), engine=9):
+    return {"pack": "pg", "check_id": check_id, "kind": "pattern", "engine": engine, "rule": rule, "result": "exit_code",
+            "folders": list(folders)}
+
+
+def results(top, checks):
+    payload = {"top": top, "session_top": top, "checks": checks, "budget": 120}
+    p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                       env=ENV, cwd=top, timeout=300)
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        out = {"error": p.stdout + p.stderr}
+    return out, {r["check_id"]: r for r in out.get("results", [])}
+
+
+def engine(folder, rule, files, env=None):
+    e = dict(ENV)
+    e.update(env or {})
+    return subprocess.run(["node", ENGINE, "--"] + files, cwd=folder, input=json.dumps({"check_id": "x", "rule": rule}),
+                          capture_output=True, text=True, env=e, timeout=300)
+
+
+def sql(node, where=None, name=None, **report):
+    rule = {"engine": 9, "language": "sql", "files": {"extensions": [".sql"]}, "report": dict(node=node, **report)}
+    if name:
+        rule["files"]["name"] = name
+    if where is not None:
+        rule["where"] = where
+    return rule
+
+
+def N(type_, **parts):
+    return {"node": dict(type=type_, **parts)}
+
+
+def F(path, **test):
+    return dict(path=path, **test)
+
+
+def lines(result):
+    return sorted((f["file"], f["line"]) for f in result.get("findings", []))
+
+
+DB = {"db/package.json": "{}"}
+
+# -- 1 each block finds its fixture on its line and passes its clean twin -------------------------------------------
+PG_PREFIX = sql(N("CreateStmt", fields=[F(["relation", "relname"], name={"prefix": "pg_"})]))
+TIMETZ = sql(N("ColumnDef", fields=[F(["typeName", "names", "String", "sval"], **{"in": ["timetz"]})]))
+NOT_CONCURRENT = sql(N("IndexStmt", fields=[F(["concurrent"], **{"in": [False]})]))
+LIMIT_NO_ORDER = sql(N("SelectStmt", fields=[F(["limitCount"], present=True), F(["sortClause"], present=False)]))
+DESC_SINGLE = sql(N("IndexStmt", fields=[F(["indexParams"], count={"max": 1}),
+                                         F(["indexParams", "IndexElem", "ordering"], **{"in": ["SORTBY_DESC"]})]))
+SECURITY = {"match": N("DefElem", fields=[F(["defname"], **{"in": ["security"]}), F(["arg", "Boolean", "boolval"], **{"in": [True]})])}
+SEARCH_PATH = {"match": N("DefElem", fields=[F(["defname"], **{"in": ["set"]}),
+                                             F(["arg", "VariableSetStmt", "name"], **{"in": ["search_path"]})])}
+SECDEF = sql(N("CreateFunctionStmt", has=[SECURITY], lacks=[SEARCH_PATH]))
+OWN_COLUMN = sql(N("ColumnDef", has=[{"match": N("Constraint", fields=[F(["contype"], **{"in": ["CONSTR_CHECK"]})])}],
+                   lacks=[{"match": N("ColumnRef"), "same": [[["colname"], ["fields", "String", "sval"]]]}]))
+ENABLES = {"match": N("AlterTableStmt", fields=[F(["cmds", "AlterTableCmd", "subtype"], **{"in": ["AT_EnableRowSecurity"]})]),
+           "same": [[["table", "relname"], ["relation", "relname"]]]}
+RLS_FILE = sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="file")]))
+RLS_FOLDER = sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="folder")]))
+SEVERAL_ALTERS = sql(N("AlterTableStmt", also=[{"match": N("AlterTableStmt"), "scope": "file",
+                                                "same": [[["relation", "relname"], ["relation", "relname"]]]}]))
+RANDOM = {"match": N("FuncCall", fields=[F(["funcname", "String", "sval"], **{"in": ["random", "setval", "nextval"]})])}
+IMMUTABLE = {"match": N("DefElem", fields=[F(["defname"], **{"in": ["volatility"]}),
+                                           F(["arg", "String", "sval"], **{"in": ["immutable", "stable"]})])}
+VOLATILE_BODY = sql(N("CreateFunctionStmt", has=[IMMUTABLE, RANDOM]))
+RANDOM_CALL = sql(RANDOM["match"])
+CONCAT = sql(N("PLpgSQL_stmt_dynexecute", has=[{"match": N("A_Expr", fields=[
+    F(["name", "String", "sval"], **{"in": ["||"]}), F(["rexpr", "ColumnRef"], present=True)])}]))
+SINGLE_QUOTED = sql(N("Body", fields=[F(["quote"], **{"in": ["single"]})]))
+TABLES = sql(N("CreateStmt"))
+
+files = {
+    "db/m1.sql": "-- héllo wörld, accents before the finding\n-- é é é é é é é é\nCREATE TABLE app_users (id int);\n"
+                 "CREATE TABLE pg_users (id int);\n",
+    "db/m1-ok.sql": "CREATE TABLE app_ok (id int, at timestamptz);\nCREATE INDEX CONCURRENTLY i ON app_ok (id);\n"
+                    "SELECT 1 FROM app_ok ORDER BY id LIMIT 3;\nCREATE INDEX CONCURRENTLY j ON app_ok (id DESC, at);\n",
+    "db/types.sql": "CREATE TABLE t1 (\n  a int,\n  b timetz\n);\n",
+    "db/index.sql": "SELECT 1;\n\nCREATE INDEX i1 ON t1 (a DESC);\n",
+    "db/limit.sql": "SELECT 1;\nSELECT a FROM t1\n  LIMIT 3;\n",
+    "db/func.sql": "CREATE FUNCTION f1() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;\n"
+                   "CREATE FUNCTION f2() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp\n"
+                   "  AS $$ SELECT 1 $$;\n",
+    "db/check.sql": "CREATE TABLE t2 (\n  a int CHECK (b > 0),\n  b int CHECK (b > 0)\n);\n",
+    "db/rls.sql": "CREATE TABLE t3 (a int);\nCREATE POLICY p3 ON t3 USING (a = 1);\nCREATE TABLE t4 (a int);\n"
+                  "ALTER TABLE t4 ENABLE ROW LEVEL SECURITY;\nCREATE POLICY p4 ON t4 USING (a = 1);\n",
+    "db/alters.sql": "ALTER TABLE t5 ADD COLUMN a int;\nALTER TABLE t6 ADD COLUMN a int;\nALTER TABLE t5 ADD COLUMN b int;\n",
+    "db/body.sql": "CREATE FUNCTION f3() RETURNS int LANGUAGE sql IMMUTABLE\nAS $$\n  SELECT 1;\n  SELECT random()::int;\n$$;\n"
+                   "CREATE FUNCTION f4() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT random()::int $$;\n",
+    "db/plpgsql.sql": "CREATE FUNCTION f5(t text, v text) RETURNS void LANGUAGE plpgsql AS $body$\nDECLARE n int;\nBEGIN\n"
+                      "  EXECUTE format('select %I', t) USING v;\n  EXECUTE 'DELETE FROM ' || t;\n  n := nextval('s');\nEND\n"
+                      "$body$;\n",
+    "db/quoted.sql": "CREATE FUNCTION f6() RETURNS int LANGUAGE sql\n  AS 'SELECT 1';\n",
+    "db/stmt.sql": "/* a block\n comment */\n\n  BEGIN;\nCREATE TABLE\n  t7 (a int);\n",
+    "db/policy.sql": "SELECT 1;\nCREATE POLICY p9 ON t9\n    FOR DELETE USING (a = 1);\n",
+}
+top = repo(DB, files)
+checks = [("pg_prefix", PG_PREFIX), ("timetz", TIMETZ), ("not_concurrent", NOT_CONCURRENT), ("limit", LIMIT_NO_ORDER),
+          ("desc", DESC_SINGLE), ("secdef", SECDEF), ("own_column", OWN_COLUMN), ("rls_file", RLS_FILE),
+          ("rls_folder", RLS_FOLDER), ("alters", SEVERAL_ALTERS), ("volatile", VOLATILE_BODY), ("random", RANDOM_CALL),
+          ("concat", CONCAT), ("quoted", SINGLE_QUOTED), ("tables", TABLES),
+          ("transaction", sql(N("TransactionStmt", fields=[F(["kind"], **{"in": ["TRANS_STMT_BEGIN"]})])))]
+out, by = results(top, [pattern(rule, cid) for cid, rule in checks])
+expected = {
+    "pg_prefix": [("db/m1.sql", 4)],
+    "timetz": [("db/types.sql", 3)],
+    "not_concurrent": [("db/index.sql", 3)],
+    "limit": [("db/limit.sql", 2)],
+    "desc": [("db/index.sql", 3)],
+    "secdef": [("db/func.sql", 1)],
+    "own_column": [("db/check.sql", 2)],
+    "rls_file": [("db/policy.sql", 2), ("db/rls.sql", 2)],
+    "rls_folder": [("db/policy.sql", 2), ("db/rls.sql", 2)],
+    "alters": [("db/alters.sql", 1), ("db/alters.sql", 3)],
+    "volatile": [("db/body.sql", 1)],
+    "random": [("db/body.sql", 4), ("db/body.sql", 6), ("db/plpgsql.sql", 6)],
+    "concat": [("db/plpgsql.sql", 5)],
+    "quoted": [("db/quoted.sql", 2)],
+    "transaction": [("db/stmt.sql", 4)],
+}
+for cid, want in expected.items():
+    check("block %s: finds its fixture on its line, passes its twin" % cid, lines(by.get(cid, {})) == want,
+          (lines(by.get(cid, {})), by.get(cid), out.get("notes")))
+tables = lines(by.get("tables", {}))
+check("line: a node with no location of its own is on its table name's line", ("db/stmt.sql", 6) in tables, tables)
+check("line: byte offsets after accented comments", ("db/m1.sql", 3) in tables and ("db/m1.sql", 4) in tables, tables)
+check("a finding carries the check's id, the file and the line, nothing else",
+      by.get("tables", {}).get("findings") and all(set(f) == {"file", "line", "rule_id", "message"} and f["message"] == ""
+                                                   for f in by["tables"]["findings"]),
+      by.get("tables"))
+
+# also/unless in folder scope: a table another migration file enables row security on is not reported
+top = repo(DB, {"db/a.sql": "CREATE POLICY p ON t8 USING (true);\n", "db/b.sql": "ALTER TABLE t8 ENABLE ROW LEVEL SECURITY;\n"})
+out, by = results(top, [pattern(RLS_FOLDER, "folder"), pattern(RLS_FILE, "file")])
+check("unless folder: another file of the folder settles it", by.get("folder", {}).get("outcome") == "passed", out)
+check("unless file: only the same file counts", lines(by.get("file", {})) == [("db/a.sql", 1)], out)
+
+# a PL/pgSQL expression's nodes are on their statement's line
+top = repo(DB, {"db/p.sql": files["db/plpgsql.sql"]})
+out, by = results(top, [pattern(RANDOM_CALL, "nextval")])
+check("line: an expression parsed under a PL/pgSQL statement is on that statement's line",
+      lines(by.get("nextval", {})) == [("db/p.sql", 6)], out)
+
+# where predicates, outermost, once
+top = repo(DB, {"db/migrations/1.up.sql": "CREATE TABLE a (x int);\nCREATE TABLE b (x int);\n",
+                "db/seeds/1.up.sql": "CREATE TABLE c (x int);\n", "db/migrations/1.down.sql": "CREATE TABLE d (x int);\n"})
+out, by = results(top, [
+    pattern(sql(N("CreateStmt"), where=[{"segment": {"equals": "migrations"}}], name={"suffix": ".up.sql"}), "where"),
+    pattern(sql(N("CreateStmt"), where=[{"has": N("CreateStmt", fields=[F(["relation", "relname"], name={"equals": "c"})])}]), "has"),
+    pattern(sql(N("CreateStmt"), where=[{"lacks": N("CreateStmt", fields=[F(["relation", "relname"], name={"equals": "c"})])}],
+                once=True), "once"),
+    pattern(sql({"any": [N("CreateStmt"), N("ColumnDef")]}, outermost=True), "outermost")])
+check("where: segment and file name", lines(by.get("where", {})) == [("db/migrations/1.up.sql", 1), ("db/migrations/1.up.sql", 2)], out)
+check("where: has", lines(by.get("has", {})) == [("db/seeds/1.up.sql", 1)], out)
+check("where: lacks, once", lines(by.get("once", {})) == [("db/migrations/1.down.sql", 1), ("db/migrations/1.up.sql", 1)], out)
+check("outermost: a column inside a reported table is not reported again",
+      len(by.get("outermost", {}).get("findings", [])) == 4, out)
+
+# -- 2 a rule outside the grammar runs nothing ----------------------------------------------------------------------
+BAD = {
+    "regex key": sql(N("CreateStmt", fields=[F(["relation", "relname"], regex="^pg_")])),
+    "name on a literal": sql(N("A_Const", fields=[F(["sval", "sval"], name={"prefix": "sk_"})])),
+    "unknown node key": sql(N("CreateStmt", like="x")),
+    "location key": sql(N("A_Const", fields=[F(["location"], **{"in": [3]})])),
+    "stmt_len key": sql(N("CreateStmt", fields=[F(["stmt_len"], present=True)])),
+    "__proto__ key": sql(N("CreateStmt", fields=[F(["__proto__", "x"], present=True)])),
+    "constructor key": sql(N("CreateStmt", fields=[F(["constructor"], present=True)])),
+    "path of 9 keys": sql(N("CreateStmt", fields=[F(["a"] * 9, present=True)])),
+    "list of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["t%d" % i for i in range(201)]})])),
+    "text of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["x" * 201]})])),
+    "null in a list": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": [None]})])),
+    "bad scope": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="repo")])),
+    "join without same": sql(N("CreatePolicyStmt", unless=[{"match": ENABLES["match"], "scope": "file"}])),
+    "count with nothing": sql(N("IndexStmt", fields=[F(["indexParams"], count={})])),
+    "count min over max": sql(N("IndexStmt", fields=[F(["indexParams"], count={"min": 3, "max": 1})])),
+    "two tests in a field": sql(N("IndexStmt", fields=[F(["concurrent"], present=True, **{"in": [True]})])),
+    "type not a name": sql(N("Create Stmt")),
+    "pairs report": dict(sql(N("CreateStmt")), report={"node": N("CreateStmt"), "pairs": {}}),
+    "sql rule of engine 1": dict(sql(N("CreateStmt")), engine=1),
+    "js rule of engine 9": {"engine": 9, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": {"jsx": {}}}},
+    "js extension": dict(sql(N("CreateStmt")), files={"extensions": [".ts"]}),
+    "depth past the limit": sql(json.loads('{"node": {"type": "A", "has": [{"match": ' * 13 + '{"node": {"type": "B"}}'
+                                           + '}]}}' * 13)),
+}
+top = repo(DB, {"db/x.sql": "CREATE TABLE pg_x (a int);\n"})
+out, by = results(top, [pattern(rule, "bad%d" % i, engine=rule["engine"]) for i, rule in enumerate(BAD.values())])
+for i, label in enumerate(BAD):
+    check("grammar: %s runs nothing" % label, "bad%d" % i not in by, by.get("bad%d" % i))
+check("grammar: the refused checks are noted not_run, none ran", "not_run" in out.get("notes", []) and not by, out)
+good = {"node": {"type": "CreateStmt", "fields": [{"path": ["relation", "relname"], "name": {"prefix": "pg_"}}]}}
+out, by = results(top, [pattern(sql(good), "good")])
+check("grammar: the same folder runs a valid rule", lines(by.get("good", {})) == [("db/x.sql", 1)], out)
+
+# -- 3 limits: an error, never a pass; reads stay in the folder ------------------------------------------------------
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "a.sql"), "CREATE TABLE a (x int);\n" * 50)
+p = engine(folder, TABLES, ["a.sql"], {"ERGANA_PATTERN_LIMITS": "100"})
+check("limit: the node budget hit exits 2 with a fixed text", p.returncode == 2 and p.stderr.strip() == "capped: limit"
+      and not p.stdout, (p.returncode, p.stderr))
+write(os.path.join(folder, "big.sql"), "CREATE TABLE b (x int);\n" + "--\n" * (3 * 1024 * 1024))
+p = engine(folder, TABLES, ["big.sql"])
+check("limit: a file over 5 MB is never read (exit 2)", p.returncode == 2 and not p.stdout, (p.returncode, p.stderr))
+write(os.path.join(folder, "bad.sql"), "CREATE TABEL nope;\n")
+p = engine(folder, TABLES, ["bad.sql"])
+check("a file the parser refuses exits 2, a fixed text", p.returncode == 2 and "nope" not in p.stderr
+      and "TABEL" not in p.stderr, (p.returncode, p.stderr))
+p = engine(folder, TABLES, ["bad.sql", "a.sql"])
+check("a refused file next to a finding: the finding counts", p.returncode == 1, (p.returncode, p.stderr))
+many = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(many, "p.sql"), "CREATE POLICY p ON t USING (true);\n")
+for i in range(5001):
+    write(os.path.join(many, "m", "%04d.sql" % i), "SELECT 1;\n")
+p = engine(many, RLS_FOLDER, ["p.sql"])
+check("limit: a folder past 5000 files read exits 2", p.returncode == 2 and p.stderr.strip() == "capped: limit",
+      (p.returncode, p.stderr))
+outside = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(outside, "enable.sql"), "ALTER TABLE t ENABLE ROW LEVEL SECURITY;\n")
+top = repo(DB, {"db/p.sql": "CREATE POLICY p ON t USING (true);\n",
+                "db/.hidden/enable.sql": "ALTER TABLE t ENABLE ROW LEVEL SECURITY;\n"})
+os.symlink(os.path.join(outside, "enable.sql"), os.path.join(top, "db", "linked.sql"))
+out, by = results(top, [pattern(RLS_FOLDER, "rls")])
+check("reads: a symlink out of the folder and a dot folder are never read", lines(by.get("rls", {})) == [("db/p.sql", 1)], out)
+p = engine(folder, TABLES, ["../" + os.path.basename(outside) + "/enable.sql"])
+check("reads: a pushed file outside the folder is skipped", p.returncode == 0 and p.stdout.strip() == "[]", (p.returncode, p.stdout))
+
+# -- 4 fuzz: no output ever holds the code's text --------------------------------------------------------------------
+rng = random.Random(4590)
+MARK = "zq%04dmark"
+fuzz = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+
+
+def statement(i):
+    m = MARK % i
+    return rng.choice([
+        "CREATE TABLE %s (a int CHECK (a > 0), b text DEFAULT '%s');" % (m, m),
+        "INSERT INTO t VALUES ('%s', %d);" % (m, i),
+        "-- %s\nSELECT '%s' AS %s LIMIT 1;" % (m, m, m),
+        "CREATE FUNCTION %s() RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT length('%s') $$;" % (m, m),
+        "DO $$ BEGIN EXECUTE 'SELECT ' || '%s'; END $$;" % m,
+        "CREATE POLICY %s ON t USING (a = '%s');" % (m, m),
+        "ALTER TABLE t ADD COLUMN %s int;" % m,
+        "CREATE TABEL %s '%s';" % (m, m),
+    ])
+
+
+PATHS = [["relation", "relname"], ["colname"], ["sval", "sval"], ["funcname", "String", "sval"], ["policy_name"],
+         ["fields", "String", "sval"], ["name"], ["defname"], ["kind"], ["contype"]]
+TYPES = ["CreateStmt", "ColumnDef", "A_Const", "FuncCall", "CreatePolicyStmt", "DefElem", "ColumnRef", "SelectStmt",
+         "PLpgSQL_stmt_dynexecute", "A_Expr", "Body"]
+
+
+def random_node(depth=0):
+    fields = []
+    for _ in range(rng.randint(0, 2)):
+        path = rng.choice(PATHS)
+        kind = rng.choice(["in", "present", "count"] + (["name"] if path[-1] != "sval" else []))
+        fields.append(F(path, **({"in": [MARK % rng.randint(0, 40), rng.randint(0, 3), True]} if kind == "in" else
+                                 {"present": rng.random() < 0.5} if kind == "present" else
+                                 {"count": {"min": rng.randint(0, 2)}} if kind == "count" else
+                                 {"name": {"prefix": rng.choice(["zq", "a", "t", "pg_"])}})))
+    node = {"type": rng.choice(TYPES), "fields": fields}
+    if depth < 2 and rng.random() < 0.5:
+        node[rng.choice(["has", "lacks"])] = [{"match": {"node": random_node(depth + 1)}}]
+    if depth < 1 and rng.random() < 0.3:
+        node[rng.choice(["also", "unless"])] = [{"match": {"node": random_node(depth + 1)}, "scope": rng.choice(["file", "folder"]),
+                                                 "same": [[rng.choice(PATHS), rng.choice(PATHS)]]}]
+    return node
+
+
+names = []
+for i in range(12):
+    names.append("f%02d.sql" % i)
+    write(os.path.join(fuzz, names[-1]), "\n".join(statement(rng.randint(0, 40)) for _ in range(rng.randint(1, 8))) + "\n")
+leaks, runs, found = [], 0, 0
+for _ in range(150):
+    rule = sql({"node": random_node()}, outermost=rng.random() < 0.3, once=rng.random() < 0.3)
+    p = engine(fuzz, rule, rng.sample(names, rng.randint(1, len(names))))
+    runs += 1
+    found += p.returncode == 1
+    if "mark" in p.stdout or "mark" in p.stderr or "zq" in p.stderr or p.returncode not in (0, 1, 2) or \
+            (p.returncode == 2 and p.stderr.strip() not in FIXED and not p.stderr.strip().endswith("file(s) the parser cannot read")):
+        leaks.append((p.returncode, p.stdout[:200], p.stderr[:200], rule))
+check("fuzz: %d random rules, %d with findings, no output holds the code's text" % (runs, found), not leaks and found > 0,
+      leaks[:2])
+
+print()
+if failed:
+    print("FAILED: " + ", ".join(failed))
+    sys.exit(1)
+print("all ok")
+shutil.rmtree(TMP, ignore_errors=True)
