@@ -160,6 +160,28 @@ for tool in tools:
         want = 1
         if len(hit) != want:
             bad.append(f"{tool} ({how.__name__}): {len(hit)} ergana-tools.sh entries match: {hit}")
+# A Claude.ai connector's copy of the tools ergana-tools.sh prepares has one entry of its own, which refuses it
+# (0.25.7), when the connector's name holds Ergana; its other tools, another service's connector (whose tools may
+# share a name), another server's and a longer name reach none.
+copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__report_step")]
+prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
+            "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
+            "record_step", "open_change", "report_change", "abandon_change", "get_messages"]
+if len(copies) != 1:
+    bad.append(f"the connector's copies: {len(copies)} entries")
+else:
+    for server in ["claude_ai_Ergana", "claude_ai_Ergana_AI", "claude_ai_My_ergana", "claude_ai_ERGANA-prod"]:
+        for tool in prepared:
+            if [g for g in entries if re.search(g["matcher"], f"mcp__{server}__{tool}")] != copies:
+                bad.append(f"mcp__{server}__{tool} does not reach the connector's entry alone")
+    for name in ["mcp__claude_ai_Ergana__find_decisions", "mcp__claude_ai_Ergana__report_step_x",
+                 "mcp__claude_ai_Gmail__send_message", "mcp__plugin_other_ergana__report_step",
+                 "mcp__claude_ai_Intercom__get_messages", "mcp__claude_ai_Linear__next_step",
+                 "mcp__claude_ai_x-1__check_done"]:
+        hit = [g["matcher"] for g in entries if re.search(g["matcher"], name)]
+        if hit:
+            bad.append(f"{name} reaches ergana-tools.sh: {hit}")
+    entries = [g for g in entries if g is not copies[0]]
 checks = [g for g in entries if re.search(g["matcher"], "mcp__plugin_ergana_ergana__begin_check")]
 if len(checks) != 1 or not re.search(checks[0]["matcher"], "mcp__plugin_ergana_ergana__record_check"):
     bad.append("begin_check and record_check do not share one entry")
@@ -185,7 +207,7 @@ if tools_line != "Read, mcp__plugin_ergana_ergana__begin_check, mcp__plugin_erga
 if bad:
     print("FAIL check hooks:", *bad, sep="\n  ")
     sys.exit(1)
-print("ok   one ergana-tools.sh entry per tool; the check tools' own is a 60-second blocking hook; check-work.py on begin_check; the check agent has Read and the two check tools only")
+print("ok   one ergana-tools.sh entry per tool; the check tools' own is a 60-second blocking hook; check-work.py on begin_check; the check agent has Read and the two check tools only; a connector's copy of a prepared tool has its own entry")
 PY
 [ $? -eq 0 ] || exit 1
 # check-read.sh: the check agent reads only the prepared code of this session's check folders
