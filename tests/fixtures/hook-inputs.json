@@ -9,6 +9,7 @@
     {"tool_name": "Bash", "tool_input": {"command": "cd . && gh pr create --head fix/greeting --fill"}, "stub": "recording_first"},
     {"tool_name": "Bash", "agent_type": "ergana:check", "agent_id": "a1", "tool_input": {"command": "echo hi > hello.txt"}},
     {"tool_name": "mcp__plugin_ergana_ergana__report_step", "tool_input": {"cwd": "/somewhere", "step": "test"}},
+    {"tool_name": "mcp__claude_ai_Ergana__report_step", "tool_input": {"step": "test"}},
     {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}},
     {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_refused"},
     {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}, "stub": "pack_time_limit"},

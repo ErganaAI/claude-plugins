@@ -205,6 +205,13 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   session working in two repositories could push the other one with no check.
 - From 0.25.4 a changed file whose prepared diff passes 1,000,000 characters is left out of the rules check (`why` "oversized", with its size) and the rest is judged, where it refused the whole check and the session could not stop. It needs the Ergana server of 11 Dec 2026 or later, which accepts that reason.
 - From 0.25.6 a push's report to Ergana carries `duration_ms` (the hook's start to the report) and, for each check, `finding_count` (the findings after the pack's rule filter, before the cap of 20 sent), numbers only. It needs the Ergana server that reads them.
+- From 0.25.7 the plugin keeps its own server when Ergana is also a Claude.ai connector. Claude Code drops a
+  plugin's MCP server that has the same address as a claude.ai connector, and the rules check then could not run: its
+  tools, and every hook, are the plugin's. The plugin's server is now `https://app.ergana.ai/mcp?client=plugin`, so
+  both stay, and a connector's copy of the tools the plugin prepares (the session's steps, its change, the check) is
+  refused with the plugin's tool to call instead. A connector is signed in to the workspace chosen in Claude.ai, not
+  the one the repository's `.ergana` names. If Claude Code still drops the plugin's server, run `/reload-plugins`, or
+  turn the connector off for Claude Code.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
