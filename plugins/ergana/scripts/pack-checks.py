@@ -130,16 +130,17 @@ def load_packs():
     return scope
 
 
-def nearest_project(top, name, known):
-    """The repo-relative folder of the nearest package.json above the file `name` within the checkout (`.` for the
-    root), or None. `known` maps the folders already looked at to whether they hold one."""
+def nearest_project(top, name, known, project_file="package.json"):
+    """The repo-relative folder of the nearest `project_file` above the file `name` within the checkout (`.` for the
+    root), or None. `known` maps (file name, folder) of the folders already looked at to whether they hold one."""
     parts = name.split("/")[:-1]
     while True:
         folder = "/".join(parts) or "."
-        if folder not in known:
-            path = os.path.join(top, *parts, "package.json")
-            known[folder] = os.path.isfile(path) and inside(os.path.realpath(path), top)
-        if known[folder]:
+        key = (project_file, folder)
+        if key not in known:
+            path = os.path.join(top, *parts, project_file)
+            known[key] = os.path.isfile(path) and inside(os.path.realpath(path), top)
+        if known[key]:
             return folder
         if not parts:
             return None
@@ -147,10 +148,10 @@ def nearest_project(top, name, known):
 
 
 def project_folders(top, packs):
-    """The push's projects, for before_edit's `pack_folders`: for each file it changes, the repo-relative folder of the
-    nearest package.json above it within the checkout (`.` for the root), kept only when a pack on (`packs`, from
-    plugin_settings' `rule_packs`) applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path
-    (DR-0314.D1)."""
+    """The push's projects, for before_edit's `pack_folders`: for each pack on (`packs`, from plugin_settings'
+    `rule_packs`) and each file the push changes, the repo-relative folder of the nearest file the pack's `applies_to`
+    names (package.json, pyproject.toml) above it within the checkout (`.` for the root), kept only when the pack
+    applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path (DR-0314.D1)."""
     top = os.path.realpath(top)
     shared = load_packs()
     rules = [r for r in map(shared["rule_of"], packs if isinstance(packs, list) else []) if r is not None]
@@ -159,10 +160,11 @@ def project_folders(top, packs):
     applies = shared["applies"]
     known, found = {}, set()
     for name in changed_files(top):
-        folder = nearest_project(top, name, known)
-        if folder is not None:
-            found.add(folder)
-    return sorted(f for f in found if any(applies(top, r, f) for r in rules))[:MAX_FOLDERS]
+        for rule in rules:
+            folder = nearest_project(top, name, known, rule["file"])
+            if folder is not None and applies(top, rule, folder):
+                found.add(folder)
+    return sorted(found)[:MAX_FOLDERS]
 
 
 def manager_of(folder, top):

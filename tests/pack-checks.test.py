@@ -759,6 +759,67 @@ if TOOLS_OK:
     r = real_run(topv)
     check("real ESLint: a .vue that does not parse is error", r.get("outcome") == "error", r)
 
+# -- `folders` finds each pack's applies_to file: pyproject.toml for a Python pack, with and without tomllib ------------
+PY_PACK = {"pack": "fastapi", "applies_to": {"file": "pyproject.toml", "json_has_any": ["project.dependencies"],
+                                              "max_depth": 3, "ignore": [".venv"]},
+           "detect": {"file": "pyproject.toml", "json_has_any": ["tool.ruff"]}}
+NO_TOMLLIB = os.path.join(TMP, "no_tomllib.py")
+write(NO_TOMLLIB, "import runpy, sys\nsys.modules['tomllib'] = None\n"
+                  "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
+def folders_of(top, packs, toml=True):
+    argv = [sys.executable, "-I"] + ([] if toml else [NO_TOMLLIB]) + [CHECKS, "folders", top]
+    r = subprocess.run(argv, input=json.dumps(packs), capture_output=True, text=True, timeout=60, cwd=top,
+                       env={"PATH": REAL_PATH, "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return (r.stdout, r.stderr)
+
+
+topp = new_repo()
+commit(topp, {"api/pyproject.toml": '[project]\nname = "api"\ndependencies = ["fastapi"]\n', "api/app/main.py": "x = 1\n",
+              "tools/pyproject.toml": '[tool.ruff]\nline-length = 100\n', "tools/t.py": "x = 1\n",
+              "web/a.tsx": "export const a = 2\n"})
+check("folders: a changed api/app/main.py names api, the folder of its pyproject.toml with project.dependencies",
+      folders_of(topp, [PY_PACK]) == ["api"], folders_of(topp, [PY_PACK]))
+check("folders: a pyproject.toml without the pack's keys names no folder (tools/ has [tool.ruff] only)",
+      "tools" not in folders_of(topp, [PY_PACK]), folders_of(topp, [PY_PACK]))
+check("folders without tomllib: a pyproject.toml that exists counts as holding the keys, so tools/ is named too",
+      folders_of(topp, [PY_PACK], toml=False) == ["api", "tools"], folders_of(topp, [PY_PACK], toml=False))
+write(os.path.join(topp, "web", "package.json"), NEXT)
+git(topp, "add", "-A")
+git(topp, "commit", "-q", "-m", "next")
+check("folders: a package.json pack names web, and the Python pack api",
+      folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
+write(os.path.join(topp, "web", "pyproject.toml"), '[project]\nname = "w"\ndependencies = ["x"]\n')
+git(topp, "add", "-A")
+git(topp, "commit", "-q", "-m", "both")
+check("folders: a folder holding both package.json and pyproject.toml is named once, by either pack",
+      folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
+
+# the probe reports no state for a detect file it cannot read (a TOML file without tomllib)
+topq = gate_repo()
+write(os.path.join(topq, "api", "pyproject.toml"), '[project]\nname = "api"\ndependencies = ["fastapi"]\n[tool.ruff]\n')
+git(topq, "add", "-A")
+git(topq, "commit", "-q", "-m", "api")
+
+
+def probe_states(toml):
+    srv.calls.clear()
+    srv.answers = {"plugin_settings": json.dumps({"rule_packs": [PY_PACK]}), "report_pack_tools": "{}"}
+    argv = [sys.executable, "-I"] + ([] if toml else [NO_TOMLLIB]) + [INSTALL, "probe"]
+    subprocess.run(argv, input=json.dumps({"session_id": "s1", "cwd": topq}), capture_output=True, text=True, cwd=topq,
+                   timeout=60, env={"PATH": REAL_PATH, "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                                    "ERGANA_ORIGIN": srv.origin, "CLAUDE_PROJECT_DIR": topq, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    sent = srv.named("report_pack_tools")
+    return sorted((t["folder"], t["state"]) for t in sent[0]["arguments"]["tools"]) if sent else None
+
+
+check("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
+check("probe without tomllib: no state for the detect file it cannot read", probe_states(False) == [], probe_states(False))
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))
