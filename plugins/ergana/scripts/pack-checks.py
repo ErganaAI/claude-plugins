@@ -41,7 +41,7 @@ SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
 CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx")}
-ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
 COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders"}
 NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
 MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|could not determine executable to run"
@@ -73,7 +73,7 @@ def valid(check):
         return None
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
-    return {"kind": kind, "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
+    return {"kind": kind, "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
             "name": check.get("name"), "rules": rules}
 
 
@@ -229,38 +229,58 @@ def run(argv, cwd, timeout):
     return p.returncode, out, err, timed_out
 
 
-def findings_of(text, top, folder, rules):
-    """The findings of an ESLint-shaped JSON output (every message with a ruleId), the rules filter applied (judge caps them),
-    or None when the output is not that JSON."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
+UNCONFIGURED = "no matching configuration was supplied"
+
+
+def eslint_entries(data):
+    """(entries, not_linted) of an ESLint JSON result: entries are (path, rule id, line, message, fatal), one per message;
+    not_linted is True when some file had no configuration (its only message says so: it is left out) and no file was
+    linted. None when the data is not that JSON."""
     if not isinstance(data, list):
         return None
-    found = []
+    entries, linted, unconfigured = [], 0, 0
     for entry in data:
         if not isinstance(entry, dict) or not isinstance(entry.get("messages"), list):
             continue
-        path = entry.get("filePath")
-        rel = None
+        messages = [m for m in entry["messages"] if isinstance(m, dict)]
+        if len(messages) == 1 and isinstance(messages[0].get("message"), str) and UNCONFIGURED in messages[0]["message"]:
+            unconfigured += 1
+            continue
+        linted += 1
+        for m in messages:
+            entries.append((entry.get("filePath"), m.get("ruleId"), m.get("line"), m.get("message"), m.get("fatal") is True))
+    return entries, bool(unconfigured and not linted)
+
+
+#: One reader per result kind: it maps the tool's output to entries; the rest (path, message, line, filter) is shared.
+READERS = {"eslint_json": eslint_entries}
+
+
+def findings_of(kind, text, top, folder, rules):
+    """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
+    an entry with a rule id the filter keeps (judge caps them); the file is repo-relative, and only when its real path is
+    inside the checkout. Nothing else of the output is kept."""
+    try:
+        read = READERS[kind](json.loads(text))
+    except ValueError:
+        return None
+    if read is None:
+        return None
+    entries, not_linted = read
+    found, fatal = [], False
+    for path, rule, line, message, is_fatal in entries:
+        fatal = fatal or is_fatal
+        if not isinstance(rule, str) or not rule or (rules and rule not in rules):
+            continue
+        item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
         if isinstance(path, str) and path:
             real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
             if inside(real, top):
-                rel = os.path.relpath(real, top).replace(os.sep, "/")
-        for m in entry["messages"]:
-            rule = m.get("ruleId") if isinstance(m, dict) else None
-            if not isinstance(rule, str) or not rule or (rules and rule not in rules):
-                continue
-            line = m.get("line")
-            item = {"rule_id": rule[:80], "message": m.get("message") if isinstance(m.get("message"), str) else ""}
-            item["message"] = item["message"][:200]
-            if rel:
-                item["file"] = rel
-            if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 10000000:
-                item["line"] = line
-            found.append(item)
-    return found
+                item["file"] = os.path.relpath(real, top).replace(os.sep, "/")
+        if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 10000000:
+            item["line"] = line
+        found.append(item)
+    return found, fatal, not_linted
 
 
 def judge(check, code, out, err, top, folder):
@@ -271,13 +291,18 @@ def judge(check, code, out, err, top, folder):
         if code == 0:
             return "passed", [], 0
         if code == 1:
-            found = findings_of(out, top, folder, [])
+            read = findings_of("eslint_json", out, top, folder, [])
+            found = read[0] if read else []
             # a crash exits 1 too: never a refusal
             return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if found else ("error", [], 0)
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0
-    found = findings_of(out, top, folder, check["rules"]) if code in (0, 1) else None
-    if found is not None:
-        return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if code == 1 and found else ("passed", [], 0)
+    read = findings_of(check["result"], out, top, folder, check["rules"]) if code in (0, 1) else None
+    if read is not None:
+        found, fatal, not_linted = read
+        if code == 1 and found:
+            return "failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)
+        # a parse error is no pass; nothing linted is no tool
+        return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0
     return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0
 
 

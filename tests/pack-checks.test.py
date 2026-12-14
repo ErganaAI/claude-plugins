@@ -316,6 +316,32 @@ check("finding_count after the rule filter: 3, not 25", r.get("finding_count") =
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
 check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
+
+# -- Vue files, parse errors, files ESLint does not lint, paths -----------------------------------------------------
+commit(top3, {"web/v.vue": "<template><div/></template>\n"})
+r = eslint(0, eslint_output([], path=os.path.join(top3, "web", "v.vue")))
+c = calls()
+check("a changed .vue file reaches ESLint after --", c and "--" in c[0]["args"] and "v.vue" in c[0]["args"][c[0]["args"].index("--"):], c)
+r = eslint(1, eslint_output([{"ruleId": None, "fatal": True, "message": "Parsing error: x", "line": 1, "severity": 2}],
+                            path=os.path.join(top3, "web", "v.vue")))
+check("a fatal ESLint message (a parse error) with exit 1: error, never passed", r.get("outcome") == "error", r)
+r = eslint(1, eslint_output([{"ruleId": None, "fatal": True, "message": "Parsing error: x", "severity": 2},
+                             msg("react/jsx-key", 2)], path=os.path.join(top3, "web", "v.vue")))
+check("a finding beside a parse error: failed", r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "react/jsx-key", r)
+NOCONF = {"ruleId": None, "severity": 1, "message": "File ignored because no matching configuration was supplied."}
+two = json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]},
+                  {"filePath": os.path.join(top3, "web", "v.vue"), "messages": []}])
+r = eslint(1, two)
+check("one file unconfigured beside a clean linted file: passed", r.get("outcome") == "passed", r)
+r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]}]))
+check("every file unconfigured: tool_missing", r.get("outcome") == "tool_missing", r)
+for label, path in (("outside the checkout", "/elsewhere/web/a.tsx"), ("a relative path out of it", "../../../etc/passwd")):
+    r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path=path))
+    check("a finding in a file %s keeps no file" % label,
+          r.get("outcome") == "failed" and r["findings"] and "file" not in r["findings"][0], r)
+r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path="a.tsx"))
+check("a relative path inside the checkout becomes repo-relative",
+      r.get("outcome") == "failed" and r["findings"][0].get("file") == "web/a.tsx", r)
 big = [{"filePath": os.path.join(top3, "web", "a.tsx"), "source": "x" * 3000000,
         "messages": [{"ruleId": "react/jsx-key", "line": 2, "message": "m"}]}]
 r = eslint(1, json.dumps(big))
@@ -689,6 +715,49 @@ srv.calls.clear()
 p = subprocess.run([sys.executable, "-I", INSTALL, "answer", "s1", "nextjs", "yes", "http://evil/x"], capture_output=True,
                    text=True, cwd=top6, timeout=60, env=env6)
 check("a link that is not a pull request is refused before any call", p.returncode != 0 and not srv.calls, (p.returncode, srv.calls))
+
+# -- real tools: ESLint with eslint-plugin-vue from tests/fixtures/pack-tools (npm ci --ignore-scripts) ---------------
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pack-tools")
+TOOLS = os.path.join(TMP, "pack-tools")
+shutil.copytree(FIXTURE, TOOLS)
+ci = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=TOOLS, capture_output=True,
+                    text=True, env={**os.environ, "HOME": HOME})
+TOOLS_OK = ci.returncode == 0
+if not TOOLS_OK:
+    if os.environ.get("CI"):
+        check("npm ci of tests/fixtures/pack-tools", False, ci.stderr[-500:])
+    else:
+        print("skip real-tool cases: npm ci of tests/fixtures/pack-tools failed (%s)" % ci.stderr.strip()[-200:])
+
+
+def real_run(top, folder="web"):
+    p, out = run_checks(top, [eslint_check(folders=[folder])], path=REAL_PATH, budget=120)
+    return (out.get("results") or [{}])[0]
+
+
+if TOOLS_OK:
+    topv = new_repo()
+    shutil.copy(os.path.join(TOOLS, "package.json"), os.path.join(topv, "web", "package.json"))
+    shutil.copy(os.path.join(TOOLS, "package-lock.json"), os.path.join(topv, "web", "package-lock.json"))
+    os.remove(os.path.join(topv, "web", "pnpm-lock.yaml"))
+    os.symlink(os.path.join(TOOLS, "node_modules"), os.path.join(topv, "web", "node_modules"))
+    write(os.path.join(topv, ".gitignore"), "node_modules\n")
+    write(os.path.join(topv, "web", "eslint.config.mjs"),
+          "import vue from 'eslint-plugin-vue'\nexport default [...vue.configs['flat/essential']]\n")
+    git(topv, "add", "-A")
+    git(topv, "commit", "-q", "-m", "tooling")
+    git(topv, "push", "-q", "-u", "origin", "feat/x")
+    commit(topv, {"web/ItemList.vue": "<template>\n  <ul>\n    <li v-for=\"i in items\">{{ i }}</li>\n  </ul>\n</template>\n"})
+    r = real_run(topv)
+    f = (r.get("findings") or [{}])[0]
+    check("real ESLint: a .vue with v-for and no :key fails with vue/require-v-for-key, repo-relative file and line",
+          r.get("outcome") == "failed" and f.get("rule_id") == "vue/require-v-for-key" and f.get("file") == "web/ItemList.vue"
+          and f.get("line") == 3, r)
+    commit(topv, {"web/ItemList.vue": "<template>\n  <ul>\n    <li v-for=\"i in items\" :key=\"i\">{{ i }}</li>\n  </ul>\n</template>\n"})
+    check("real ESLint: the same component with :key passes", real_run(topv).get("outcome") == "passed", real_run(topv))
+    commit(topv, {"web/ItemList.vue": "<template>\n  <div/>\n</template>\n<script>\nconst = ;\n</script>\n"})
+    r = real_run(topv)
+    check("real ESLint: a .vue that does not parse is error", r.get("outcome") == "error", r)
 
 print()
 if failed:
