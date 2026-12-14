@@ -527,7 +527,7 @@ const CHECKS = {
   "tailwind-element-styles-base-layer": sheetCheck((s) => (s.tailwind ? s.root.children : [])
     .filter((n) => n.type === "rule" && n.selector.split(",").every((p) => /^[a-z][a-z0-9]*(::?[a-z-]+)*$/.test(p.trim())) &&
       hasRealDecl(n))
-    .map((n) => at(n.line, `default styles for ${n.selector} outside @layer base`))),
+    .map((n) => at(n.line, `default styles for ${n.selector.replace(/\s+/g, " ")} outside @layer base`))),
 
   "tailwind-dark-variant-directive": sheetCheck((s) => {
     if (!s.tailwind) return [];
