@@ -30,13 +30,16 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 7): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 8): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
-pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
+pack-checks/vendor), pack-checks/vue.mjs on .vue and .html files (language vue, engine 8: with the embedded
+@vue/compiler-dom it reads templates as JSX-shaped elements, scripts as statements and style blocks' element
+selectors, DR-0459.D1), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
 module name or a path: such a check runs nothing (not_run). The rule goes to the engine on stdin, never in the command
 line, which stays a template with `--` before the files. A rule of engine 1 compares names of the code only
-(identifiers, callees, JSX names, import sources, directives, file names), never a literal's value or a comment. From
+(identifiers, callees, JSX and template names, CSS element selectors, import sources, directives, file names), never a
+literal's value or a comment. From
 engine 2 (JavaScript and TypeScript) a rule may also compare a JSX element's class tokens and its parent's and
 siblings', each only by exact equality with a closed list of at most MAX_TOKEN_NAMES names (DR-0462.D1). From engine 3
 it may also compare a literal or an object key by exact equality with a closed list of at most 20 entries a rule, never
