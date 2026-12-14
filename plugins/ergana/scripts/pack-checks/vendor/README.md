@@ -1,7 +1,8 @@
-# Vendored parser
+# Vendored parsers
 
-`babel-parser.cjs` is `lib/index.js` of `@babel/parser` 7.29.19 (MIT, `LICENSE-babel-parser`), unchanged: the one module
-`pattern-engine.mjs` loads, so a rule pack's pattern checks run with nothing installed on the developer's machine.
+`babel-parser.cjs` is `lib/index.js` of `@babel/parser` 7.29.19 (MIT, `LICENSE-babel-parser`), unchanged: the JavaScript and
+TypeScript parser of `pattern-engine.mjs`, so a rule pack's pattern checks run with nothing installed on the developer's
+machine.
 
 - Source: https://registry.npmjs.org/@babel/parser/-/parser-7.29.19.tgz
 - Tarball integrity (npm's `dist.integrity`): `sha512-zLFoY8ICIT25yZLAN+y6TwE6B2tCqS0N68EKlsIIaF+7l2uYt10aytozcrz8rd3NIyYSJmDPw1cGmsHj0ePprg==`
@@ -39,3 +40,22 @@ To rebuild the same bytes: `cd scripts/stylesheet-parsers && npm ci && npm run b
 vulnerability) and the sha256 above. To bump a parser: change its exact version in `package.json`, `npm install`, rebuild, check
 `npm audit`, copy the new `LICENSE` files into `LICENSE-stylesheet-parsers`, then update the versions, size and sha256 here and
 the sha256 in the test.
+
+## Vue template parser
+
+`vue-compiler-dom.mjs` is `dist/compiler-dom.esm-browser.js` of `@vue/compiler-dom` 3.5.47 (MIT, `LICENSE-vue`),
+unchanged: the template parser of `../vue.mjs`, the pattern engine's vue language (.vue single-file components and
+.html in-DOM templates, DR-0459.D1). It is one ES module with `@vue/compiler-core` and `@vue/shared` inside and no
+import; its only use of a browser is its default HTML entity decoder (`document`), which `vue.mjs` replaces.
+
+- Source: https://registry.npmjs.org/@vue/compiler-dom/-/compiler-dom-3.5.47.tgz
+- Tarball integrity (npm's `dist.integrity`): `sha512-FSRyMXkIo+qfYNAUFpPipSvXzsbH7uQ2cIcNIk4/kpcSwoy2osIIrVyuPNG1vW6Anvf6kU8Oib+iYs2hBRoikA==`
+- `vue-compiler-dom.mjs` sha256: `ef1494ca873dbce195f8919164a532b8fcf383feee44bbe0c381c29e919f5017` (pinned in `tests/vue-pattern-checks.test.py`)
+
+Why this file: 198 KB, readable, no dependency. `@vue/compiler-sfc` bundles PostCSS, Babel and more (several MB) for
+what `vue.mjs` needs of it (the block split, which compiler-dom's `parseMode: "sfc"` does); the CommonJS builds
+require `@vue/compiler-core`, `@vue/shared`, `entities` and `@babel/parser` as separate packages.
+
+To bump it: as above, with `npm view @vue/compiler-dom@<version> dist.integrity dist.tarball`, copying
+`package/dist/compiler-dom.esm-browser.js` here as `vue-compiler-dom.mjs` and `package/LICENSE` as `LICENSE-vue`, then
+checking the advisories for `@vue/compiler-dom`, `@vue/compiler-core` and `@vue/shared`.
