@@ -60,7 +60,7 @@
         ]
       },
       {
-        "matcher": "^mcp__claude_ai_[A-Za-z0-9_-]+__(before_edit|session_state|session_agent|subagent_stop|report_pack_checks|report_pack_tools|answer_pack_install|check_done|begin_check|record_check|report_step|next_step|record_step|open_change|report_change|abandon_change|get_messages)$",
+        "matcher": "^mcp__claude_ai_[A-Za-z0-9_-]*[Ee][Rr][Gg][Aa][Nn][Aa][A-Za-z0-9_-]*__(before_edit|session_state|session_agent|subagent_stop|report_pack_checks|report_pack_tools|answer_pack_install|check_done|begin_check|record_check|report_step|next_step|record_step|open_change|report_change|abandon_change|get_messages)$",
         "hooks": [
           {
             "type": "command",

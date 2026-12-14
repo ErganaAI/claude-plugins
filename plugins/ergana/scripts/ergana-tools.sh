@@ -68,7 +68,8 @@ split=$(printf '%s' "$input" | awk '{
 args=$(printf '%s\n' "$split" | sed -n 1p)
 outer=$(printf '%s\n' "$split" | sed -n 2p)
 [ -n "$outer" ] || outer=$input
-# A Claude.ai connector's copy of a tool this script prepares (its own entry in hooks.json, 0.25.7): a connector is
+# A Claude.ai connector's copy of a tool this script prepares (its own entry in hooks.json, 0.25.7, for a connector
+# whose name holds Ergana: another service's connector may have a tool of the same name): a connector is
 # signed in to the workspace chosen in Claude.ai, not the one this repository names, and nothing here prepares its
 # call, so the session's change, steps and check would be split between two servers. The plugin's own server stays
 # beside it (its address carries ?client=plugin, so Claude Code does not drop it as a duplicate).
