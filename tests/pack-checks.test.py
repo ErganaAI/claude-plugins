@@ -5,6 +5,7 @@ HOME:
 
     python3 tests/pack-checks.test.py
 """
+import atexit
 import json
 import os
 import shutil
@@ -24,6 +25,8 @@ INSTALL = os.path.join(SCRIPTS, "pack-install.py")
 HOOK = os.path.join(SCRIPTS, "ergana-hook.py")
 IMAGE = os.path.join(SCRIPTS, "pack-checks", "nextjs-image-fill-sizes.mjs")
 TMP = os.path.realpath(tempfile.mkdtemp())
+# ~5,700 files a run: removed when the run ends, or every run leaves them in $TMPDIR.
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 HOME = os.path.join(TMP, "home")
 os.mkdir(HOME)
 failed = []
