@@ -1,4 +1,4 @@
-// The pattern engine of the rule packs (DR-0399.D1, DR-0406.D1): it runs a check the server serves as data, a rule
+// The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
 // of a closed grammar, on the JavaScript and TypeScript files a push changes.
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it

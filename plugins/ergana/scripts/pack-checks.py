@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0406.D1).
+"""The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0456.D1).
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
     pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the

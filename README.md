@@ -176,7 +176,7 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `cd`). On a branch that holds no change it is refused once with the path rules; the agent records its change and
   runs the command again. Any other command runs nothing and sends nothing. Only `shell` (`commit`, `push` or `pr`),
   the checkout's branch, origin without credentials and the sha256 of its root go; never the command line.
-- From 0.25.0 the checks of the rule packs on in your repository run when the agent pushes (DR-0402.D1 to DR-0406.D1).
+- From 0.25.0 the checks of the rule packs on in your repository run when the agent pushes (DR-0402.D1 to DR-0405.D1, DR-0456.D1).
   Ergana's answer to a push names each check (a tool and a result kind, or one of its own coded checks) and the folders it
   applies to; `scripts/pack-checks.py` builds every command line itself from templates it ships, runs nothing the server
   adds, uses no shell, and runs each check in its pack's folder, on the files the push changes (since the upstream

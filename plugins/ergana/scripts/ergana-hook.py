@@ -335,7 +335,7 @@ def printable(line):
 
 
 def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=None):
-    """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0406.D1): `pack_checks`
+    """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0405.D1, DR-0456.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
     runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
     refuse is a deny with its line and its findings as additionalContext, allow lets the push through. A report that
