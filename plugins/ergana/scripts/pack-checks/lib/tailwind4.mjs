@@ -34,9 +34,27 @@ function stripCssComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " "));
 }
 
-/** A tree of {type: "root"|"at"|"rule"|"decl", name, params, selector, prop, value, line, children, parent}. */
-export function parseCss(text, firstLine = 1) {
-  const src = stripCssComments(text);
+/** Each character of a comment (an unterminated one too), a string, a `//` comment of SCSS or Less (not one after
+ * `:` or a word character, as in `url(http://x)`) and an interpolation (`#{}`, `@{}`, `${}`) to a space, newlines
+ * kept, so lines stay; an interpolation's first character to \u0001, which marks its rule. One scan from the left, as
+ * Sass reads: a `/*` inside a `//` comment opens nothing. */
+const BLANK = (m) => m.replace(/[^\n]/g, " ");
+const CSS_NOISE = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/g;
+const SCSS_NOISE = /\/\*[\s\S]*?(?:\*\/|$)|(?<![:\w])\/\/[^\n]*|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/g;
+function blankCss(text, lang) {
+  let clean = text.replace(lang === "scss" || lang === "less" ? SCSS_NOISE : CSS_NOISE, BLANK);
+  for (let before = ""; before !== clean;) {
+    before = clean;
+    clean = clean.replace(/[#@$]\{[^{}]*\}/g, (m) => "\u0001" + BLANK(m.slice(1)));
+  }
+  return clean;
+}
+
+/** A tree of {type: "root"|"at"|"rule"|"decl", name, params, selector, prop, value, line, children, parent}. Given a
+ * `lang` (css, scss, less, postcss), the text is blanked first (blankCss): how the pattern engine's vue language reads
+ * a style block, names only. */
+export function parseCss(text, firstLine = 1, lang = null) {
+  const src = lang ? blankCss(text, lang) : stripCssComments(text);
   const root = { type: "root", children: [], parent: null };
   let node = root;
   let buf = "";

@@ -58,6 +58,8 @@ import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
 
+import { vueProgram } from "./vue.mjs";
+
 // The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
 const tally = values.tally();
 const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
@@ -69,6 +71,7 @@ const MAX_READ_BYTES = 200 * 1024 * 1024;
 const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
+const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
 const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
@@ -124,12 +127,14 @@ const parsed = new Map();
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  const text = readCode(file);
+  const vue = VUE.test(file);
+  const text = readCode(file, vue ? VUE : CODE);
   if (text !== null) {
     try {
       const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
-      const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
-        allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins });
+      const ast = vue ? { program: vueProgram(text, file, babel) } : babel.parse(text, { sourceType: "module",
+        errorRecovery: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowUndeclaredExports: true,
+        plugins });
       found = facts(ast, text, file);
     } catch (error) {
       if (error instanceof Limit) throw error;
@@ -380,6 +385,7 @@ function query(q) {
           if (!i || i.typeOnly || !from(i.from) || !imported(i.imported)) return false;
         }
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
+        if (arg.self_closing !== undefined && Boolean(o.selfClosing) !== arg.self_closing) return false;
         for (const a of attrs) {
           const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not) &&
@@ -438,6 +444,10 @@ function query(q) {
     case "directive": {
       const value = str(arg);
       return (n, p) => n.type === "Directive" && p && p.type === "Program" && value(n.value.value);
+    }
+    case "selector": {
+      const element = str(arg.element);
+      return (n) => n.type === "CSSSelector" && element(n.element) && (arg.scoped === undefined || n.scoped === arg.scoped);
     }
     case "heritage":
       return (n) => ((n.type === "ClassDeclaration" || n.type === "ClassExpression") && (Boolean(n.superClass) ||
