@@ -269,6 +269,15 @@ out, by = results(top, [pattern(COOKIE, "cookie", folders=("api",))])
 check("python: a pushed file the parser cannot read and no finding is an error, never a pass",
       by.get("cookie", {}).get("outcome") == "error", out)
 
+# a file at the folder's root has no folder segment, on both sides: `segment` never matches it
+ROOTSEG = [{"segment": {"contains": "."}}]
+top = repo(dict(WEB, **PYBASE), {"web/r.ts": "useX()\n", "api/r.py": "useX()\n"})
+out, by = results(top, [pattern(js({"node": {"call": {"callee": {"equals": "useX"}}}}, where=ROOTSEG), "segjs"),
+                        pattern(py({"node": {"call": {"callee": {"equals": "useX"}}}}, where=ROOTSEG), "segpy",
+                                folders=("api",))])
+check("segment: a file at the folder's root matches no segment, on the JavaScript and the Python side alike",
+      by.get("segjs", {}).get("outcome") == "passed" and by.get("segpy", {}).get("outcome") == "passed", out)
+
 # -- 3 abuse: a rule outside the grammar runs nothing, the push's other checks still run -----------------------------
 good = pattern(HOOK, "hook")
 bad_rules = {
@@ -292,6 +301,9 @@ bad_rules = {
     "a table as a python keyword's value": py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
         {"name": {"equals": "secure"}, "value": {"equals": "x"}}]}}}),
     "a list as the language": dict(HOOK, language=["js"]),
+    "a pairs block on a node that is not JSX": js({"node": {"call": {"callee": {"equals": "x"}}}, "pairs": {
+        "dirs": ["parent_children"], "name": {"prefix": "page"}, "segment": {"equals": "app"},
+        "unless_ancestor": {"name": {"prefix": "layout"}}}}),
 }
 top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/s.ts": 'const k = "sk_live_abc"\n// password\n'})
 for why, rule in bad_rules.items():

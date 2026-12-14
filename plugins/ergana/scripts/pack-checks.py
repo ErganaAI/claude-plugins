@@ -177,6 +177,12 @@ def _one(v):
     return isinstance(v, dict) and len(v) == 1
 
 
+def _jsx_only(q):
+    """A node matcher that matches JSX elements only (`jsx`, or `any` of those): what report.pairs compares."""
+    (op, a), = q.items()
+    return op == "jsx" or (op == "any" and all(_jsx_only(x) for x in a))
+
+
 def _node_ok(q, lang, d):
     """A node matcher of the rule's language."""
     if d > MAX_RULE_DEPTH or not _one(q):
@@ -274,7 +280,7 @@ def pattern_ok(rule):
         return False
     pairs = report.get("pairs")
     if pairs is not None:
-        return lang == "js" and _shape(pairs, ("dirs", "name", "segment", "unless_ancestor")) \
+        return lang == "js" and _jsx_only(report["node"]) and _shape(pairs, ("dirs", "name", "segment", "unless_ancestor")) \
             and _list(pairs["dirs"], lambda x: x in PAIR_DIRS) and len(set(pairs["dirs"])) == len(pairs["dirs"]) \
             and _str_ok(pairs["name"], 1) and _str_ok(pairs["segment"], 1) \
             and _shape(pairs["unless_ancestor"], ("name",)) and _str_ok(pairs["unless_ancestor"]["name"], 1)
@@ -284,6 +290,8 @@ def pattern_ok(rule):
 # ---- the Python side of the pattern engine: .py rules on the stdlib ast, in its own process ----
 PATTERN_FILE_BYTES = 5 * 1024 * 1024
 PATTERN_NODES = 20000000
+PATTERN_READ_FILES = 20000  # pattern-engine.mjs's MAX_READ_FILES and MAX_READ_BYTES
+PATTERN_READ_BYTES = 200 * 1024 * 1024
 
 
 class Limit(Exception):
@@ -367,10 +375,17 @@ def _py_query(q):
     return lambda n: isinstance(n, ast.Name) and name(n.id)
 
 
+def _segments(rel):
+    """The folders of a folder-relative path; none at the folder's root (as pattern-engine.mjs)."""
+    return [] if rel == "." else rel.split(os.sep)
+
+
 class _Run:
     def __init__(self, folder):
         self.folder = folder
         self.nodes = 0
+        self.read_files = 0
+        self.read_bytes = 0
         self.trees = {}
 
     def tree(self, real):
@@ -380,6 +395,10 @@ class _Run:
             if inside(real, self.folder) and real.endswith(LANGUAGES["python"]) and not any(
                     p.startswith(".") for p in rel.split(os.sep)) and os.path.isfile(real) \
                     and os.path.getsize(real) <= PATTERN_FILE_BYTES:
+                self.read_files += 1
+                self.read_bytes += os.path.getsize(real)
+                if self.read_files > PATTERN_READ_FILES or self.read_bytes > PATTERN_READ_BYTES:
+                    raise Limit("read limit")
                 try:
                     with open(real, "rb") as f:
                         self.trees[real] = ast.parse(f.read(), real)
@@ -414,7 +433,7 @@ class _Run:
             return lambda real: m(os.path.basename(real))
         if op == "segment":
             m = _matcher(a)
-            return lambda real: any(m(s) for s in os.path.relpath(os.path.dirname(real), self.folder).split(os.sep))
+            return lambda real: any(m(s) for s in _segments(os.path.relpath(os.path.dirname(real), self.folder)))
         if op in ("has", "lacks"):
             q = _py_query(a)
             want = op == "has"

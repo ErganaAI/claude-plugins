@@ -15,7 +15,7 @@
 //
 // The grammar (pack-checks.py's valid() refuses anything else):
 //   rule    {engine: 1, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
-//   R       {node: Q, outermost?: bool, once?: bool, pairs?: {dirs: ["parent_children"|"parent"|"children"...],
+//   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
@@ -358,13 +358,20 @@ function query(q) {
   }
 }
 
+// One walk per (file, matcher) for the whole run: a file reached from many pushed files (a shared layout) is not walked
+// again, so it does not spend the node budget again.
+const hasSeen = new WeakMap();
 function has(f, match) {
+  let byFile = hasSeen.get(match);
+  if (!byFile) hasSeen.set(match, (byFile = new Map()));
+  if (byFile.has(f)) return byFile.get(f);
   let found = false;
   walk(f.ast.program, (n, p, k) => {
     if (found) return false;
     if (match(n, p, k, f)) found = true;
     return !found;
   });
+  byFile.set(f, found);
   return found;
 }
 
@@ -456,6 +463,12 @@ const realOrNull = (file) => {
 };
 
 // ---- file predicates: a compiled predicate is (file) -> bool ----
+// The folders between the checked folder and a file; none for a file at the folder's root (as pack-checks.py).
+function segments(file) {
+  const rel = path.relative(folder, path.dirname(file));
+  return rel ? rel.split(path.sep) : [];
+}
+
 function predicate(pred) {
   const [op, arg] = Object.entries(pred)[0];
   switch (op) {
@@ -465,7 +478,7 @@ function predicate(pred) {
     }
     case "segment": {
       const m = str(arg);
-      return (file) => path.relative(folder, path.dirname(file)).split(path.sep).some(m);
+      return (file) => segments(file).some(m);
     }
     case "has":
     case "lacks": {
