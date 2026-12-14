@@ -16,3 +16,32 @@ against that integrity (`openssl dgst -sha512 -binary parser.tgz | base64`), cop
 `babel-parser.cjs` and `package/LICENSE` as `LICENSE-babel-parser`, check the GitHub advisories for `@babel/parser`,
 then update the version and both hashes here and the sha256 in the test. The `.cjs` extension keeps it CommonJS
 whatever `package.json` sits above the plugin.
+
+# Vendored Python parser
+
+`node_modules/@lezer/{python,lr,common,highlight}` hold `dist/index.cjs`, `package.json` and `LICENSE` (MIT) of each
+package's published tarball, unchanged: `python.mjs` loads `./vendor/node_modules/@lezer/python/dist/index.cjs` by its
+path, and that file's own `require("@lezer/lr")` (and `common`, `highlight`) resolves in this `node_modules` first.
+
+| Package | Version | Tarball integrity (npm's `dist.integrity`) | `dist/index.cjs` sha256 |
+| --- | --- | --- | --- |
+| `@lezer/python` | 1.1.22 | `sha512-GWrnkZE2KAHPIcuMXiWlYsqR8yMj/1Nb2zQCeA4KpdmQWoJLPnXAVHRL2sZlJVCsgEfgAuyQF/n2hVmPyn7zEw==` | `fa3d2fbf5133e50dc735faa14746084b08ba73df38d7d4c68da39617095c4ef1` |
+| `@lezer/lr` | 1.4.14 | `sha512-f1RBJ41YrcpBXZZyQ29T47mF0QiMlkyPzmAfjejqBIl4pbtsF2lXMVcxI6KR4JjDvT4Jn3Jl2KlQECP74L8r3Q==` | `ae624f4cc7c1deb62b5fbe7848eac742a899b25f6dcc6e69f614811917794369` |
+| `@lezer/common` | 1.5.7 | `sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg==` | `73df8c26112cd05a8b84366dc04276fe770f66b3292c27d4a3e0a021cafc4490` |
+| `@lezer/highlight` | 1.2.5 | `sha512-O1GMVKgtf5YspFaRzpmqkVgMtIk2HG9uMAbH6wdAIdNh3TVzCsch/+cRi+6l2//UGDKe6NB9BW3cvuR5ezMQ0w==` | `85fc7960707870c896961f786778a4ac27098d75f2dd6c4ffd8f6bc25ca0cd2e` |
+
+The sha256 are pinned in `tests/pattern-checks.test.py`, which also checks that the three inner requires resolve here.
+
+Why this parser: it is the smallest maintained pure-JavaScript Python parser (234 KB for the four files, no native
+code, no WebAssembly, no syntax newer than the engine's own), MIT, published by the CodeMirror project (last release December 2026), and it
+parses current Python (match, `type`, PEP 695 type parameters, f-strings, decorators). Set aside: `web-tree-sitter` with
+`tree-sitter-python` (WebAssembly, about 5 MB unpacked for the runtime alone), ANTLR-based parsers such as
+`dt-python-parser` (several MB with the ANTLR runtime), `filbert` (unmaintained since 2015, Python 3 subset), and the
+standard library's `ast` used until engine 1 (its grammar is the developer's Python version: 3.9 refuses `match`).
+Its known gaps: a bare `yield` (let through by `python.mjs`), `*` in a subscript and an empty class pattern
+(`case X():`) are marked as errors; a file with such a mark and no finding is an error, never a pass.
+
+To bump it: for each package `npm view @lezer/<name>@<version> dist.integrity dist.tarball`, download the tarball, check
+its sha512 against that integrity (`openssl dgst -sha512 -binary <name>.tgz | base64`), copy `package/dist/index.cjs`,
+`package/package.json` and `package/LICENSE` here, check the GitHub advisories, then update this table and the sha256
+in the test; run `tests/pattern-checks.test.py`, whose Python cases pin the tree shapes `python.mjs` reads.
