@@ -888,6 +888,123 @@ if RUFF_OK:
     r = ruff_run(topw)
     check("real Ruff: a file Ruff cannot parse is error", r.get("outcome") == "error", r)
 
+# -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
+def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
+    c = {"pack": "postgres", "check_id": "squawk", "kind": "tool", "tool": "squawk", "result": "squawk_json",
+         "folders": list(folders)}
+    if rule_filter is not None:
+        c["rule_filter"] = list(rule_filter)
+    c.update(extra)
+    return c
+
+
+def squawk_json(*entries):
+    return json.dumps([{"file": f, "line": l, "column": 0, "level": "Warning", "message": m, "note": None, "help": None,
+                        "rule_name": r, "column_end": 3, "line_end": l} for r, f, l, m in entries])
+
+
+def fake_squawk(where):
+    path = os.path.join(where, "node_modules", ".bin", "squawk")
+    write(path, FAKE)
+    os.chmod(path, 0o755)
+    return path
+
+
+tops = new_repo()
+commit(tops, {"web/m.sql": "select 1;\n", "web/n.txt": "n\n", "web/w.js": "w\n", "web/dir[1]/o*.sql": "select 2;\n"})
+reset()
+p, out = run_checks(tops, [squawk_check()])
+check("squawk: no node_modules/.bin/squawk is tool_missing and nothing runs",
+      calls() == [] and [r["outcome"] for r in out.get("results", [])] == ["tool_missing"] and "not_run" not in out.get("notes", []),
+      (calls(), out, p.stderr))
+fake_squawk(tops)
+body = squawk_json(("require-concurrent-index-creation", "m.sql", 0, "blocks writes"), ("prefer-robust-stmts", "m.sql", 0, "outside"))
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+c = calls()
+r = (out.get("results") or [{}])[0]
+check("squawk: a fake executable gets exactly --reporter json -- files (glob-escaped), cwd the pack's folder",
+      len(c) == 1 and c[0]["tool"] == "squawk" and c[0]["cwd"] == os.path.join(tops, "web")
+      and c[0]["args"] == ["--reporter", "json", "--", "dir[[]1]/o[*].sql", "m.sql"], (c, out))
+check("squawk: line 0 is sent as 1, a finding outside the rule filter is dropped",
+      r.get("outcome") == "failed" and r.get("findings") == [{"rule_id": "require-concurrent-index-creation", "message": "blocks writes",
+                                                             "file": "web/m.sql", "line": 1}], r)
+reset()
+p, out = run_checks(tops, [squawk_check(rule_filter=None)], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+check("squawk: without a rule filter every rule is a finding",
+      len((out.get("results") or [{}])[0].get("findings", [])) == 2, out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("prefer-robust-stmts", "m.sql", 0, "x"))), "FAKE_RC": "1"})
+check("squawk: exit 1 with only findings outside the filter passes",
+      [r["outcome"] for r in out.get("results", [])] == ["passed"], out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file("[]")})
+check("squawk: exit 0 passes", [r["outcome"] for r in out.get("results", [])] == ["passed"], out)
+for name, extra in {"args": {"args": ["--fix"]}, "path": {"path": "/tmp/squawk"}, "squawk with eslint_json": {"result": "eslint_json"},
+                    "eslint with squawk_json": {"tool": "eslint"}}.items():
+    reset()
+    p, out = run_checks(tops, [squawk_check(**extra)])
+    check("squawk: unknown fields run nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
+          (calls(), out))
+for label, bad in {"a syntax-error entry": squawk_json(("syntax-error", "m.sql", 0, "missing select clause")),
+                   "an entry with no rule_name": json.dumps([{"file": "m.sql", "line": 0, "message": "x"}]),
+                   "not JSON": "not json", "a JSON object": "{}"}.items():
+    reset()
+    p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(bad), "FAKE_RC": "1"})
+    check("squawk: exit 1 with %s is error" % label, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("syntax-error", "m.sql", 0, "bad"),
+                    ("require-concurrent-index-creation", "m.sql", 1, "blocks"))), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+check("squawk: a finding beside a syntax error is failed, the syntax error not a finding",
+      r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["require-concurrent-index-creation"], r)
+body = squawk_json(*[("require-concurrent-index-creation", f, 4, f) for f in ("sub/a.sql", os.path.join(tops, "web", "x.sql"),
+                                                                           "/elsewhere/q.sql", "../../x.sql")])
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
+fs = {f["message"]: f for f in (out.get("results") or [{}])[0].get("findings", [])}
+check("squawk: a file relative to the pack's folder or absolute inside the checkout is repo-relative; outside carries no file",
+      fs.get("sub/a.sql", {}).get("file") == "web/sub/a.sql" and fs.get(os.path.join(tops, "web", "x.sql"), {}).get("file") == "web/x.sql"
+      and "file" not in fs.get("/elsewhere/q.sql", {"file": 1}) and "file" not in fs.get("../../x.sql", {"file": 1})
+      and all(f["line"] == 5 for f in fs.values()), fs)
+for rc in ("2", "101"):
+    reset()
+    p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file("[]"), "FAKE_RC": rc})
+    check("squawk: exit %s is error" % rc, [r["outcome"] for r in out.get("results", [])] == ["error"], out)
+
+# -- real squawk-cli 2.74.0 (tests/fixtures/pack-tools, linked as the project's node_modules) ---------------------------
+if TOOLS_OK:
+    tops2 = new_repo()
+    os.symlink(os.path.join(TOOLS, "node_modules"), os.path.join(tops2, "web", "node_modules"))
+    write(os.path.join(tops2, ".gitignore"), "node_modules\n")
+    git(tops2, "add", "-A")
+    git(tops2, "commit", "-q", "-m", "tooling")
+    git(tops2, "push", "-q", "-u", "origin", "feat/x")
+
+    def squawk_run(top, **kw):
+        p, out = run_checks(top, [squawk_check(**kw)], path=REAL_PATH, budget=120)
+        return (out.get("results") or [{}])[0]
+
+    commit(tops2, {"web/m.sql": "select 1;\nCREATE INDEX idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    f = (r.get("findings") or [{}])[0]
+    check("real Squawk: CREATE INDEX without CONCURRENTLY on line 2 fails with require-concurrent-index-creation at line 2",
+          r.get("outcome") == "failed" and r.get("finding_count") == 1 and f.get("rule_id") == "require-concurrent-index-creation"
+          and f.get("file") == "web/m.sql" and f.get("line") == 2, r)
+    commit(tops2, {"web/m.sql": "select 1;\nCREATE INDEX CONCURRENTLY idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    check("real Squawk: CREATE INDEX CONCURRENTLY passes with the pack's filter though Squawk exits 1",
+          r.get("outcome") == "passed" and r.get("exit_code") == 1, r)
+    r = squawk_run(tops2, rule_filter=None)
+    check("real Squawk: with no filter its other warnings fail", r.get("outcome") == "failed", r)
+    commit(tops2, {"web/a[1].sql": "select 1;\nCREATE INDEX idx ON t (c);\n"})
+    r = squawk_run(tops2)
+    f = (r.get("findings") or [{}])[0]
+    check("real Squawk: a file named a[1].sql is linted", r.get("outcome") == "failed" and f.get("file") == "web/a[1].sql", r)
+    commit(tops2, {"web/a[1].sql": "select 1;\n", "web/m.sql": "selec 1 from;;\n"})
+    r = squawk_run(tops2)
+    check("real Squawk: SQL it cannot parse is error", r.get("outcome") == "error", r)
+
 # -- `folders` finds each pack's applies_to file: pyproject.toml for a Python pack, with and without tomllib ------------
 PY_PACK = {"pack": "fastapi", "applies_to": {"file": "pyproject.toml", "json_has_any": ["project.dependencies"],
                                               "max_depth": 3, "ignore": [".venv"]},

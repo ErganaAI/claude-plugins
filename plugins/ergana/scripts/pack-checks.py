@@ -19,6 +19,7 @@ deepest of the check's own folders that holds it) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
 """
+import glob
 import json
 import os
 import posixpath
@@ -45,8 +46,12 @@ CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx")}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_EXTENSIONS = (".py", ".pyi")
+SQUAWK_FLAGS = ["--reporter", "json"]
+SQUAWK_EXTENSIONS = (".sql",)
+EXTENSIONS = {"eslint": ESLINT_EXTENSIONS, "ruff": RUFF_EXTENSIONS, "squawk": SQUAWK_EXTENSIONS}
 #: The tools a check may name, with their one result kind and the file in the project they run from (None: npm exec).
-TOOLS = {"eslint": ("eslint_json", None), "ruff": ("ruff_json", os.path.join(".venv", "bin", "ruff"))}
+TOOLS = {"eslint": ("eslint_json", None), "ruff": ("ruff_json", os.path.join(".venv", "bin", "ruff")),
+         "squawk": ("squawk_json", os.path.join("node_modules", ".bin", "squawk"))}
 COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders"}
 NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
 MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|could not determine executable to run"
@@ -202,7 +207,10 @@ def manager_of(folder, top):
 
 def command(check, manager, files, tool=None):
     """The command line for a check: a template only; no server string reaches it but the files from git. `tool` is the
-    path find_tool found for a check that runs a program of the project (Ruff)."""
+    path find_tool found for a check that runs a program of the project (Ruff, Squawk); Squawk reads each file argument as
+    a glob pattern, so each is escaped."""
+    if check["tool"] == "squawk":
+        return [tool] + SQUAWK_FLAGS + ["--"] + [glob.escape(f) for f in files]
     if check["tool"] == "ruff":
         return [tool] + RUFF_FLAGS + ["--"] + files
     if check["kind"] == "coded":
@@ -294,8 +302,26 @@ def ruff_entries(data):
     return entries, False
 
 
+def squawk_entries(data):
+    """(entries, False) of Squawk's JSON list: (file, rule_name, line + 1, message, fatal) per entry (Squawk counts lines
+    from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing. None when the data
+    is not that JSON."""
+    if not isinstance(data, list):
+        return None
+    entries = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        rule = entry.get("rule_name")
+        fatal = not isinstance(rule, str) or not rule or rule == "syntax-error"
+        line = entry.get("line")
+        entries.append((entry.get("file"), None if fatal else rule,
+                        line + 1 if isinstance(line, int) and not isinstance(line, bool) else None, entry.get("message"), fatal))
+    return entries, False
+
+
 #: One reader per result kind: it maps the tool's output to entries; the rest (path, message, line, filter) is shared.
-READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries}
+READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries, "squawk_json": squawk_entries}
 
 
 def findings_of(kind, text, top, folder, rules):
@@ -376,7 +402,7 @@ def run_all(payload):
             notes.append("not_run")
             continue
         ruff = check["tool"] == "ruff"
-        extensions = CODED[check["name"]] if check["kind"] == "coded" else RUFF_EXTENSIONS if ruff else ESLINT_EXTENSIONS
+        extensions = CODED[check["name"]] if check["kind"] == "coded" else EXTENSIONS[check["tool"]]
         pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
         pack_folders = [("." if n == "" else n) for n in pack_folders]
         for name in check["folders"]:
