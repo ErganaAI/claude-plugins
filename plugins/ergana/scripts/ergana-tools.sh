@@ -68,6 +68,14 @@ split=$(printf '%s' "$input" | awk '{
 args=$(printf '%s\n' "$split" | sed -n 1p)
 outer=$(printf '%s\n' "$split" | sed -n 2p)
 [ -n "$outer" ] || outer=$input
+# A Claude.ai connector's copy of a tool this script prepares (its own entry in hooks.json, 0.25.7): a connector is
+# signed in to the workspace chosen in Claude.ai, not the one this repository names, and nothing here prepares its
+# call, so the session's change, steps and check would be split between two servers. The plugin's own server stays
+# beside it (its address carries ?client=plugin, so Claude Code does not drop it as a duplicate).
+copy=$(printf '%s' "$outer" | sed -nE 's/.*[{,]"tool_name":"mcp__(claude_ai_[A-Za-z0-9_-]{1,64})__([a-z_]{1,64})".*/\1 \2/p')
+if [ -n "$copy" ]; then
+  deny "Call mcp__plugin_ergana_ergana__${copy#* } instead: mcp__${copy%% *}__${copy#* } is a Claude.ai connector's copy of Ergana's tool, which goes to the workspace that connector is signed in to, without what Ergana's plugin adds to the call. If no mcp__plugin_ergana_ergana__ tool exists in this session, Claude Code dropped the plugin's own server beside that connector: tell the developer to run /reload-plugins, or to turn the connector off for Claude Code."
+fi
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
   before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install)
