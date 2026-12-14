@@ -123,13 +123,14 @@ MAX_RULE_CHARS = 32768
 MAX_RULE_DEPTH = 12
 MAX_TEXT = 200
 MAX_LIST = 200
-LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
+LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"), "sql": (".sql",)}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
          "python": ("none", "true", "false", "string")}
 PAIR_DIRS = ("parent_children", "parent", "children")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
+ENGINE_SQL = os.path.join(HERE, "pack-checks", "sql-engine.mjs")
 
 
 def _text(v):
@@ -189,6 +190,8 @@ def _node_ok(q, lang, d):
     s = lambda x: _str_ok(x, d + 1)  # noqa: E731
     if op == "any":
         return _list(a, lambda x: _node_ok(x, lang, d + 1))
+    if lang == "sql":
+        return op == "node" and _sql_node_ok(a, d + 1)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -224,6 +227,65 @@ def _node_ok(q, lang, d):
     if op == "directive":
         return s(a)
     return False
+
+
+# ---- the SQL language (sql-engine.mjs's header): nodes of PostgreSQL's parse tree, values by exact equality only ----
+#: The fields that hold a name of the code (a table, column, constraint, index, policy, trigger, rule, role, type,
+#: option, setting or PL/pgSQL variable): the only ones a string matcher (`name`) may read. Any other value, a
+#: literal's included, is compared only by exact equality with the rule's list (DR-0459.D1).
+SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname", "idxname", "indexname", "policy_name",
+                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod")
+#: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
+SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
+SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+SQL_MAX_PATH = 8
+SQL_MAX_COUNT = 100000
+
+
+def _sql_path(v):
+    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and all(
+        isinstance(k, str) and SQL_KEY.fullmatch(k) and k not in SQL_HIDDEN and not k.startswith("__")
+        and k not in ("constructor", "prototype") for k in v)
+
+
+def _sql_scalar(v):
+    return isinstance(v, bool) or (isinstance(v, str) and len(v) <= MAX_TEXT) or (
+        isinstance(v, (int, float)) and v == v and abs(v) <= 2 ** 53)
+
+
+def _sql_field_ok(f, d):
+    if not isinstance(f, dict) or not _sql_path(f.get("path")) or len(f) != 2:
+        return False
+    (op, a), = ((k, v) for k, v in f.items() if k != "path")
+    if op == "in":
+        return _list(a, _sql_scalar)
+    if op == "name":
+        return f["path"][-1] in SQL_NAME_FIELDS and _str_ok(a, d + 1)
+    if op == "present":
+        return _flag(a)
+    if op == "count":
+        n = lambda x: isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= SQL_MAX_COUNT  # noqa: E731
+        return _shape(a, (), ("min", "max")) and len(a) > 0 and all(n(x) for x in a.values()) \
+            and a.get("min", 0) <= a.get("max", SQL_MAX_COUNT)
+    return False
+
+
+def _sql_same_ok(v):
+    return _list(v, lambda p: isinstance(p, list) and len(p) == 2 and all(_sql_path(x) for x in p)) and len(v) <= 4
+
+
+def _sql_node_ok(n, d):
+    """The node block of the SQL language: a parse node's type, its fields, and nodes inside it or beside it."""
+    if d > MAX_RULE_DEPTH or not _shape(n, ("type",), ("fields", "has", "lacks", "also", "unless")) \
+            or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
+        return False
+    q = lambda x: _node_ok(x, "sql", d + 1)  # noqa: E731
+    inner = lambda h: _shape(h, ("match",), ("same",)) and q(h["match"]) and ("same" not in h or _sql_same_ok(h["same"]))  # noqa: E731
+    beside = lambda j: _shape(j, ("match", "scope", "same")) and j["scope"] in ("file", "folder") and q(j["match"]) \
+        and _sql_same_ok(j["same"])  # noqa: E731
+    return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
+        and all(k not in n or _list(n[k], inner) for k in ("has", "lacks")) \
+        and all(k not in n or _list(n[k], beside) for k in ("also", "unless"))
 
 
 def _depth(v, low, high):
@@ -642,6 +704,8 @@ def command(check, manager, files, tool=None):
     if check["kind"] == "pattern":
         if check["rule"]["language"] == "python":
             return [sys.executable, "-I", os.path.abspath(__file__), "pattern", "--"] + files
+        if check["rule"]["language"] == "sql":
+            return ["node", ENGINE_SQL, "--"] + files
         return ["node", ENGINE_JS, "--"] + files
     lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
     return lead + ESLINT_FLAGS + ["--"] + files
