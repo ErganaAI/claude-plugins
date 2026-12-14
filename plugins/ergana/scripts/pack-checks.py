@@ -50,8 +50,44 @@ MAX_FOLDERS = 50
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
+#: The Tailwind CSS v4 pack's coded checks (pack-checks/lib/tailwind4.mjs), by the files each reads.
+TW_CSS = (".css", ".pcss", ".vue", ".svelte", ".astro")
+TW_MARKUP = (".tsx", ".jsx", ".js", ".ts", ".mjs", ".cjs", ".html", ".vue", ".svelte", ".astro")
+TW_JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+TW_PRE = (".scss", ".sass", ".less", ".styl", ".vue", ".svelte", ".astro")
 CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx"), "nextjs-layout-shared-ui": (".tsx", ".jsx", ".js"),
-         "nextjs-client-without-interactivity": (".tsx", ".jsx", ".js", ".ts")}
+         "nextjs-client-without-interactivity": (".tsx", ".jsx", ".js", ".ts"),
+         "tailwind-theme-top-level": TW_CSS,
+         "tailwind-keyframes-in-theme": TW_CSS,
+         "tailwind-keyframes-outside-theme": TW_CSS,
+         "tailwind-theme-inline-references": TW_CSS,
+         "tailwind-color-inline-references": TW_CSS,
+         "tailwind-breakpoint-units": TW_CSS,
+         "tailwind-element-styles-base-layer": TW_CSS,
+         "tailwind-dark-variant-directive": TW_CSS,
+         "tailwind-variant-stacking": TW_CSS,
+         "tailwind-variant-comma-list": TW_CSS,
+         "tailwind-utility-nesting": TW_CSS,
+         "tailwind-theme-function-dot": TW_CSS,
+         "tailwind-theme-function-var": TW_CSS,
+         "tailwind-theme-function-media": TW_CSS,
+         "tailwind-no-tailwind-directives": TW_CSS,
+         "tailwind-theme-vars-unprefixed": TW_CSS,
+         "tailwind-isolated-styles-reference": TW_CSS,
+         "tailwind-apply-needs-reference": TW_CSS,
+         "tailwind-arbitrary-value-spaces": TW_MARKUP + (".css", ".pcss"),
+         "tailwind-arbitrary-variant-underscore": TW_MARKUP + (".css", ".pcss"),
+         "tailwind-escaped-underscore-string-raw": TW_MARKUP + (".css", ".pcss"),
+         "tailwind-ambiguous-variable-type": TW_MARKUP + (".css", ".pcss"),
+         "tailwind-grid-object-commas": TW_MARKUP + (".css", ".pcss"),
+         "tailwind-peer-before-target": TW_MARKUP,
+         "tailwind-child-variant-override": TW_MARKUP,
+         "tailwind-container-size-block-units": TW_MARKUP,
+         "tailwind-hidden-attribute-display": TW_MARKUP,
+         "tailwind-outline-color-base": TW_MARKUP,
+         "tailwind-transform-none-reset": TW_MARKUP,
+         "tailwind-transition-list-transform": TW_MARKUP,
+         "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_EXTENSIONS = (".py", ".pyi")
