@@ -127,8 +127,9 @@ MAX_TEXT = 200
 MAX_LIST = 200
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
-KINDS = {"js": {"none", "true", "false", "string", "function", "local_function_or_import"},
-         "python": {"none", "true", "false", "string"}}
+#: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
+KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
+         "python": ("none", "true", "false", "string")}
 PAIR_DIRS = ("parent_children", "parent", "children")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
 
@@ -258,7 +259,7 @@ def pattern_ok(rule):
     except (TypeError, ValueError):
         return False
     if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or rule["engine"] != ENGINE \
-            or isinstance(rule["engine"], bool) or rule["language"] not in LANGUAGES:
+            or isinstance(rule["engine"], bool) or rule["language"] not in tuple(LANGUAGES):
         return False
     lang = rule["language"]
     files = rule["files"]
@@ -475,7 +476,7 @@ def valid(check):
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
             return None
     elif kind == "coded":
-        if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in CODED or check.get("result") != "exit_code":
+        if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in tuple(CODED) or check.get("result") != "exit_code":
             return None
         rules = []
     elif kind == "pattern":

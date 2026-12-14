@@ -287,6 +287,11 @@ bad_rules = {
     "an extension of another language": js({"node": {"heritage": {}}}, extensions=(".env",)),
     "a pairs block on python": py({"node": {"call": {"callee": {"equals": "x"}}}, "pairs": {}}),
     "a python rule with a JS block": py({"node": {"heritage": {}}}),
+    "a literal to compare as a value": js({"node": {"attr": {"name": {"equals": "src"}, "value": {"equals": "x"}}}}),
+    "a list as a child's value": js({"node": {"child": {"value": ["string"]}}}),
+    "a table as a python keyword's value": py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
+        {"name": {"equals": "secure"}, "value": {"equals": "x"}}]}}}),
+    "a list as the language": dict(HOOK, language=["js"]),
 }
 top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/s.ts": 'const k = "sk_live_abc"\n// password\n'})
 for why, rule in bad_rules.items():
