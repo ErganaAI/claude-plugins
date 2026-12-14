@@ -1160,6 +1160,101 @@ git(topp, "commit", "-q", "-m", "both")
 check("folders: a folder holding both package.json and pyproject.toml is named once, by either pack",
       folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
 
+# -- 7c the Tailwind CSS v4 pack's coded checks (pack-checks/lib/tailwind4.mjs) ---------------------------------------
+import importlib.util  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("pack_checks", CHECKS)
+pc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pc)
+check("every coded check has its script", all(os.path.isfile(os.path.join(SCRIPTS, "pack-checks", n + ".mjs"))
+                                              for n in pc.CODED), sorted(pc.CODED))
+TW = "@import \"tailwindcss\";\n"
+#: name: (file, faulty, correct)
+TAILWIND = {
+    "theme-top-level": ("a.css", TW + "@media print { @theme { --color-x: red; } }", TW + "@theme { --color-x: red; }"),
+    "keyframes-in-theme": ("a.css", TW + "@theme { --animate-w: w 1s; }\n@keyframes w { to { opacity: 0; } }",
+                           TW + "@theme { --animate-w: w 1s; @keyframes w { to { opacity: 0; } } }"),
+    "keyframes-outside-theme": ("a.css", TW + "@theme { --color-x: red; @keyframes s { to { opacity: 0; } } }",
+                                TW + "@theme { --color-x: red; }\n@keyframes s { to { opacity: 0; } }"),
+    "theme-inline-references": ("a.css", TW + "@theme { --font-body: var(--f); }", TW + "@theme inline { --font-body: var(--f); }"),
+    "color-inline-references": ("a.css", TW + "@theme { --color-c: var(--c); }", TW + "@theme inline { --color-c: var(--c); }"),
+    "breakpoint-units": ("a.css", "@theme { --breakpoint-xs: 30rem; --breakpoint-3xl: 1920px; }",
+                         "@theme { --breakpoint-xs: 30rem; --breakpoint-3xl: 120rem; }"),
+    "element-styles-base-layer": ("a.css", TW + "h1 { font-size: 2rem; }", TW + "@layer base { h1 { font-size: 2rem; } }"),
+    "dark-variant-directive": ("a.css", TW + "@media (prefers-color-scheme: dark) { .s { color: white; } }",
+                               TW + ".s { @variant dark { color: white; } }\n@media (prefers-color-scheme: dark) { :root { --c: #000; } }"),
+    "variant-stacking": ("a.css", ".l { @variant hover { @variant focus { color: red; } } }", ".l { @variant hover:focus { color: red; } }"),
+    "variant-comma-list": ("a.css", ".l { @variant hover { color: red; } @variant focus { color: red; } }",
+                           ".l { @variant hover, focus { color: red; } }"),
+    "utility-nesting": ("a.css", "@utility sh { x: 1; }\n@utility sh::-webkit-scrollbar { display: none; }",
+                        "@utility sh { x: 1; &::-webkit-scrollbar { display: none; } }"),
+    "theme-function-dot": ("a.css", ".s { padding: theme(spacing.12); }", ".s { padding: var(--spacing-12); }"),
+    "theme-function-var": ("a.css", ".s { color: theme(--color-red-500); }", "@utility t { color: --theme(--color-red-500); }"),
+    "theme-function-media": ("a.css", "@media (min-width: theme(screens.xl)) { .l { x: 1; } }",
+                             "@media (min-width: theme(--breakpoint-xl)) { .l { x: 1; } }"),
+    "no-tailwind-directives": ("a.css", "@tailwind base;\n@tailwind utilities;", TW),
+    "theme-vars-unprefixed": ("a.css", "@import \"tailwindcss\" prefix(tw);\n@theme { --tw-color-a: red; }",
+                              "@import \"tailwindcss\" prefix(tw);\n@theme { --color-a: red; }"),
+    "isolated-styles-reference": ("a.vue", "<style scoped>\n@import \"../main.css\";\n.c { @apply p-4; }\n</style>",
+                                  "<style scoped>\n@reference \"../main.css\";\n.c { @apply p-4; }\n</style>"),
+    "apply-needs-reference": ("a.module.css", ".p { @apply bg-brand-50 md:p-6; }", "@reference \"../app.css\";\n.p { @apply bg-brand-50; }"),
+    "no-preprocessor": ("a.scss", "$g: 1rem;\n.t { @apply flex; gap: $g; }", "$g: 1rem;\n.t { display: flex; gap: $g; }"),
+    "no-resolve-config": ("a.js", "import resolveConfig from \"tailwindcss/resolveConfig\";\n", "export const a = 1;\n"),
+    "arbitrary-value-spaces": ("a.tsx", "export const A = () => <div className=\"grid grid-cols-[1fr 2fr]\" />;\n",
+                               "export const A = () => <div className={`grid grid-cols-[${n}]`} />;\n"),
+    "arbitrary-variant-underscore": ("a.tsx", "export const A = () => <div className=\"[&p]:mb-4\" />;\n",
+                                     "export const A = () => <div className=\"[&_p]:mb-4 [&>svg]:size-4 [&:nth-child(2)]:p-1\" />;\n"),
+    "escaped-underscore-string-raw": ("a.tsx", "export const A = () => <i className={\"content-['a\\_b']\"} />;\n",
+                                      "export const A = () => <i className={String.raw`content-['a\\_b']`} />;\n"),
+    "ambiguous-variable-type": ("a.tsx", "export const A = () => <h2 className=\"text-(--size)\" />;\n",
+                                "export const A = () => <h2 className=\"text-(length:--size) bg-(--c)\" />;\n"),
+    "grid-object-commas": ("a.tsx", "export const A = () => <div className=\"grid-cols-[max-content,auto]\" />;\n",
+                           "export const A = () => <div className=\"grid-cols-[repeat(2,1fr)] object-[50%_25%]\" />;\n"),
+    "peer-before-target": ("a.tsx", "export const A = () => <label><span className=\"peer-invalid:block\" /><input className=\"peer\" /></label>;\n",
+                           "export const A = () => <label><input className=\"peer\" /><span className=\"peer-invalid:block\" /></label>;\n"),
+    "child-variant-override": ("a.tsx", "export const A = () => <div className=\"*:bg-gray-100\"><b className=\"bg-red-600\" /></div>;\n",
+                               "export const A = () => <div className=\"*:bg-gray-100\"><b className=\"text-white\" /></div>;\n"),
+    "container-size-block-units": ("a.tsx", "export const A = () => <div className=\"@container\"><p className=\"h-[50cqh]\" /></div>;\n",
+                                   "export const A = () => <div className=\"@container-size\"><p className=\"h-[50cqh]\" /></div>;\n"),
+    "hidden-attribute-display": ("a.tsx", "export const A = () => <div hidden className=\"flex\" />;\n",
+                                 "export const A = ({ o }) => <div hidden={!o} className=\"flex\" />;\n"),
+    "outline-color-base": ("a.tsx", "export const A = () => <a className=\"outline transition-colors hover:outline-blue-500\" />;\n",
+                           "export const A = () => <a className=\"outline outline-transparent transition-colors hover:outline-blue-500\" />;\n"),
+    "transform-none-reset": ("a.tsx", "export const A = () => <img className=\"scale-110 hover:transform-none\" />;\n",
+                             "export const A = () => <img className=\"scale-110 hover:scale-none\" />;\n"),
+    "transition-list-transform": ("a.tsx", "export const A = () => <b className=\"scale-100 transition-[opacity,transform]\" />;\n",
+                                  "export const A = () => <b className=\"scale-100 transition-[opacity,transform,scale]\" />;\n"),
+}
+check("the Tailwind table covers every tailwind- check", sorted("tailwind-" + n for n in TAILWIND)
+      == sorted(n for n in pc.CODED if n.startswith("tailwind-")))
+if have_ts:
+    tw = os.path.join(TMP, "tw")
+    write(os.path.join(tw, "package.json"), "{}")
+    os.makedirs(os.path.join(tw, "node_modules"))
+    os.symlink(TS, os.path.join(tw, "node_modules", "typescript"))
+    for n, (name, faulty, correct) in TAILWIND.items():
+        script = os.path.join(SCRIPTS, "pack-checks", "tailwind-" + n + ".mjs")
+        for text, code in ((faulty, 1), (correct, 0)):
+            write(os.path.join(tw, name), text)
+            p = coded(script, tw, name)
+            ids = {m["ruleId"] for f in json.loads(p.stdout or "[]") for m in f["messages"]}
+            check("tailwind-%s: %s exits %d" % (n, "faulty" if code else "correct", code),
+                  p.returncode == code and ids == ({"tailwind-" + n} if code else set()), (p.returncode, p.stdout, p.stderr))
+            os.remove(os.path.join(tw, name))
+    write(os.path.join(tw, "x.css"), ".a { color: red; }")
+    p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-theme-top-level.mjs"), tw, "../outside.css")
+    check("tailwind check: a file outside the folder is its own error, exit 2", p.returncode == 2, (p.returncode, p.stderr))
+    bare = os.path.join(TMP, "tw-bare")
+    write(os.path.join(bare, "a.tsx"), "export const A = () => <div />;\n")
+    write(os.path.join(bare, "a.css"), "@tailwind base;\n")
+    p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-peer-before-target.mjs"), bare, "a.tsx")
+    check("tailwind markup check without typescript: tool_missing, exit 2", p.returncode == 2 and "tool_missing" in p.stderr,
+          (p.returncode, p.stderr))
+    p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-no-tailwind-directives.mjs"), bare, "a.css")
+    check("tailwind stylesheet check needs no typescript", p.returncode == 1, (p.returncode, p.stderr))
+else:
+    print("skip Tailwind check fixtures: no typescript package (set ERGANA_TEST_TYPESCRIPT)")
+
 # the probe reports no state for a detect file it cannot read (a TOML file without tomllib)
 topq = gate_repo()
 write(os.path.join(topq, "api", "pyproject.toml"), '[project]\nname = "api"\ndependencies = ["fastapi"]\n[tool.ruff]\n')
