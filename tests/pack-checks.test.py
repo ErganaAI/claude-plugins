@@ -1318,6 +1318,13 @@ def probe_states(toml):
 check("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
 check("probe without tomllib: no state for the detect file it cannot read", probe_states(False) == [], probe_states(False))
 
+# -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
+import hashlib  # noqa: E402
+
+with open(os.path.join(SCRIPTS, "pack-checks", "vendor", "babel-parser.cjs"), "rb") as f:
+    check("vendored parser: babel-parser.cjs is @babel/parser 7.29.19's lib/index.js", hashlib.sha256(f.read()).hexdigest()
+          == "3a241d43b5ab6f6a4a1cba77e79ffc47f579184b18f8c8fe41457cbd0fd1d796")
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))
