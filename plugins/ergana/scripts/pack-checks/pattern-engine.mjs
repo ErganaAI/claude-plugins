@@ -6,8 +6,9 @@
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
 // is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
 // parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
-// callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
-// template or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
+// callee, a JSX tag or attribute name, an import source, a directive, a file name) or a value the rule lists
+// (pattern-values.mjs: a literal of the code compared by exact equality, at most 20 in the whole rule), never a
+// template's text or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
 // read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
 // dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
@@ -20,21 +21,28 @@
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
-//   Q       {call: {callee: S}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
-//            spread?: bool}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K}} | {child: {value: K}}
+//   Q       {call: {callee: S, args?: [G]}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
+//            spread?: bool}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K, is?: V}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
-//           | {directive: S} | {heritage: {}} | {any: [Q]}
-//   A       {name: S, present?: bool, value?: K, value_not?: K}
+//           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
+//   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V}
+//   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
+//           arguments (an index, present, is): grammar, equality, three-valued matching (a spread hides what it may
+//           hold, so it never reports) and limits in pattern-values.mjs's header.
 //   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
 //   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
 // `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
 // Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
-// 0 with none, 2 on an error (a limit hit, a pushed file the parser cannot read and no finding).
+// 0 with none, 2 on an error (a limit hit, a rule past a limit of pattern-values.mjs, a pushed file the parser cannot
+// read and no finding).
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import * as values from "./pattern-values.mjs";
 
+// The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
+const tally = values.tally();
 const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -283,13 +291,14 @@ function query(q) {
     }
     case "call": {
       const callee = str(arg.callee);
+      const given = "args" in arg ? values.args(arg.args, tally) : null;
       return (n) => {
         if (n.type !== "CallExpression" && n.type !== "OptionalCallExpression") return false;
         const c = n.callee;
         const name = c.type === "Identifier" ? c.name
           : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
             c.property.type === "Identifier" ? c.property.name : "";
-        return callee(name);
+        return callee(name) && (!given || given(n) === true);
       };
     }
     case "jsx": {
@@ -298,7 +307,7 @@ function query(q) {
       const from = arg.tag_import && str(arg.tag_import.from);
       const imported = arg.tag_import && str(arg.tag_import.name);
       const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
-        not: a.value_not }));
+        not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null }));
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
         const o = n.openingElement;
@@ -311,8 +320,9 @@ function query(q) {
         }
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
         for (const a of attrs) {
-          const hit = o.attributes.some((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
+          const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
+          const hit = a.is ? values.or3(named.map((x) => a.is(values.jsxValue(x)))) : named.length > 0;
           if (hit !== a.present) return false;
         }
         return true;
@@ -323,8 +333,10 @@ function query(q) {
     case "attr": {
       const name = arg.name && str(arg.name);
       const tag = arg.tag && str(arg.tag);
+      const is = "is" in arg ? values.value(arg.is, tally) : null;
       return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
-        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value);
+        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
+        (!is || is(values.jsxValue(n)) === true);
     }
     case "child":
       return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
@@ -339,6 +351,10 @@ function query(q) {
           (p.type === "ObjectProperty" && k === "key" && !p.computed) || (p.type === "TSQualifiedName" && k === "right"));
         return !named;
       };
+    }
+    case "property": {
+      const match = values.property(arg, tally);
+      return (n, p) => match(n, p) === true;
     }
     case "import": {
       const from = str(arg.from);
