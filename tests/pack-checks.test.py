@@ -23,7 +23,8 @@ SCRIPTS = os.path.join(PLUGIN, "scripts")
 CHECKS = os.path.join(SCRIPTS, "pack-checks.py")
 INSTALL = os.path.join(SCRIPTS, "pack-install.py")
 HOOK = os.path.join(SCRIPTS, "ergana-hook.py")
-IMAGE = os.path.join(SCRIPTS, "pack-checks", "nextjs-image-fill-sizes.mjs")
+CODED_NAME = "tailwind-theme-top-level"
+CODED_SCRIPT = os.path.join(SCRIPTS, "pack-checks", CODED_NAME + ".mjs")
 TMP = os.path.realpath(tempfile.mkdtemp())
 # ~5,700 files a run: removed when the run ends, or every run leaves them in $TMPDIR.
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
@@ -140,8 +141,8 @@ def eslint_check(folders=("web",), rule_filter=None, **extra):
     return c
 
 
-def image_check(folders=("web",), **extra):
-    c = {"pack": "nextjs", "check_id": "image-fill-sizes", "kind": "coded", "name": "nextjs-image-fill-sizes",
+def coded_check(folders=("web",), **extra):
+    c = {"pack": "tailwind", "check_id": "theme-top-level", "kind": "coded", "name": CODED_NAME,
          "result": "exit_code", "folders": list(folders)}
     c.update(extra)
     return c
@@ -178,8 +179,8 @@ bad = {
     "tool not a string": eslint_check(tool=["eslint"]),
     "tool npx": eslint_check(tool="npx"),
     "tool path": eslint_check(tool="/usr/bin/eslint"),
-    "coded name ../x": image_check(name="../x"),
-    "coded name unknown": image_check(name="rm-rf"),
+    "coded name ../x": coded_check(name="../x"),
+    "coded name unknown": coded_check(name="rm-rf"),
     "unknown result kind": eslint_check(result="shell"),
     "unknown kind": eslint_check(kind="shell"),
     "args": eslint_check(args=["--mcp"]),
@@ -188,7 +189,7 @@ bad = {
     "argv": eslint_check(argv=["eslint"]),
     "options": eslint_check(options={"fix": True}),
     "path": eslint_check(path="/tmp/eslint"),
-    "coded with args": image_check(args=["--x"]),
+    "coded with args": coded_check(args=["--x"]),
     "folder ..": eslint_check(folders=["../x"]),
     "folder absolute": eslint_check(folders=["/etc"]),
 }
@@ -230,7 +231,7 @@ FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix", "--"]
 reset()
 commit(top, {"web/a.tsx": "export const a = 3\n", "docs/c.js": "y\n", "web/-x.tsx": "y\n"})
 git(top, "push", "-q", "-u", "origin", "feat/x")
-commit(top, {"web/a.tsx": "export const a = 4\n", "docs/c.js": "z\n"})
+commit(top, {"web/a.tsx": "export const a = 4\n", "docs/c.js": "z\n", "web/a.css": "a{}\n"})
 run_checks(top, [eslint_check(folders=["web", "docs"], rule_filter=["react/jsx-key"])])
 c = calls()
 by = {x["tool"]: x for x in c}
@@ -247,10 +248,10 @@ run_checks(top, [eslint_check(folders=["web"])])
 c = calls()
 check("yarn.lock gives yarn exec", c and c[0]["tool"] == "yarn" and c[0]["args"][:2] == ["exec", "eslint"], c)
 reset()
-run_checks(top, [image_check()])
+run_checks(top, [coded_check()])
 c = calls()
 check("coded command is the template, node, the plugin's script, --, files",
-      c and c[0]["tool"] == "node" and c[0]["args"] == [IMAGE, "--", "a.tsx"], c)
+      c and c[0]["tool"] == "node" and c[0]["args"] == [CODED_SCRIPT, "--", "a.css"], c)
 
 # -- 8 cwd is the pack's folder -----------------------------------------------------------------------------------
 reset()
@@ -261,7 +262,7 @@ check("child cwd is the pack's folder, files relative to it",
 
 # -- 4 changed files only, the 2,000 cap ---------------------------------------------------------------------------
 top2 = new_repo()
-commit(top2, {"web/a.tsx": "export const a = 9\n"})
+commit(top2, {"web/a.tsx": "export const a = 9\n", "web/a.css": "a{}\n"})
 reset()
 run_checks(top2, [eslint_check(folders=["web", "docs"])])
 c = calls()
@@ -277,7 +278,7 @@ check("at most 2,000 files are parsed, with a warning", c and len([a for a in c[
 # -- 5 time ---------------------------------------------------------------------------------------------------------
 reset()
 t0 = time.monotonic()
-p, out = run_checks(top2, [eslint_check(folders=["web"]), image_check(folders=["web"])], budget=1,
+p, out = run_checks(top2, [eslint_check(folders=["web"]), coded_check(folders=["web"])], budget=1,
                     env={"FAKE_SLEEP": "30"})
 took = time.monotonic() - t0
 res = out.get("results", [])
@@ -375,197 +376,32 @@ os.symlink(shutil.which("git"), os.path.join(GITONLY, "git"))
 p, out = run_checks(top3, [eslint_check()], path=GITONLY)
 check("no package manager on PATH: tool_missing", (out.get("results") or [{}])[0].get("outcome") == "tool_missing", out)
 
-# -- 7 the coded image check -------------------------------------------------------------------------------------
+# -- 7 coded checks through pack-checks.py: the exit code is the outcome --------------------
+# typescript for the Tailwind coded checks (and, next to them, the helper that runs one script directly)
 TS = os.environ.get("ERGANA_TEST_TYPESCRIPT") or "/Users/john/Projects/server/web/node_modules/typescript"
 if not os.path.isfile(os.path.join(TS, "package.json")):
     TS = os.path.join(TMP, "ts", "node_modules", "typescript")
     subprocess.run(["npm", "install", "--silent", "--no-audit", "--no-fund", "--prefix", os.path.join(TMP, "ts"),
                     "typescript@5"], capture_output=True)
 have_ts = os.path.isfile(os.path.join(TS, "package.json"))
-proj = os.path.join(TMP, "proj")
-write(os.path.join(proj, "package.json"), "{}")
-if have_ts:
-    os.makedirs(os.path.join(proj, "node_modules"))
-    os.symlink(TS, os.path.join(proj, "node_modules", "typescript"))
-FILES = {
-    "flag.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" fill />\n',
-    "alias.tsx": 'import Pic from "next/image"\nexport const A = () => <Pic src="/a.png" alt="" fill={true} />\n',
-    "sizes.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" fill sizes="100vw" />\n',
-    "nofill.tsx": 'import Image from "next/image"\nexport const A = () => <Image src="/a.png" alt="" width={1} height={1} />\n',
-    "spread.tsx": 'import Image from "next/image"\nexport const A = (p) => <Image src="/a.png" alt="" fill {...p} />\n',
-    "other.tsx": 'import Image from "./image"\nexport const A = () => <Image src="/a.png" alt="" fill />\n',
-    "dashed.tsx": 'import Image from "next/image"\nexport const A = () => <img src="/a.png" fill />\n',
-}
-for n, t in FILES.items():
-    write(os.path.join(proj, n), t)
-
-
-def image(*files, folder=proj, env=None):
-    e = {"PATH": REAL_PATH, "HOME": HOME}
-    e.update(env or {})
-    return subprocess.run(["node", IMAGE, "--"] + list(files), cwd=folder, capture_output=True, text=True, env=e)
-
-
-if have_ts:
-    p = image("flag.tsx")
-    out = json.loads(p.stdout or "[]")
-    msgs_ = [m for f in out for m in f["messages"]]
-    check("image check: fill with no sizes is flagged, exit 1, rule id", p.returncode == 1 and len(msgs_) == 1
-          and msgs_[0]["ruleId"] == "nextjs-image-fill-sizes" and msgs_[0]["line"] == 2, (p.returncode, p.stdout, p.stderr))
-    p = image("alias.tsx")
-    check("image check: an aliased import is flagged", p.returncode == 1, (p.returncode, p.stdout, p.stderr))
-    for n in ("sizes.tsx", "nofill.tsx", "spread.tsx", "other.tsx", "dashed.tsx"):
-        p = image(n)
-        check("image check: not reported, exit 0 (%s)" % n, p.returncode == 0 and "nextjs-image-fill-sizes" not in p.stdout,
-              (p.returncode, p.stdout, p.stderr))
-    p = image("flag.tsx", "sizes.tsx")
-    check("image check: only the flagged file reports", p.returncode == 1 and p.stdout.count("nextjs-image-fill-sizes") == 1, p.stdout)
-    p = image("missing.tsx")
-    check("image check: its own error exits 2", p.returncode == 2, (p.returncode, p.stdout, p.stderr))
-    p = image("../outside.tsx")
-    check("image check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
-    before = subprocess.run(["find", proj, "-type", "f", "-newer", IMAGE], capture_output=True, text=True).stdout
-    image("flag.tsx")
-    check("image check writes no file", subprocess.run(["find", proj, "-type", "f", "-newer", IMAGE], capture_output=True,
-                                                         text=True).stdout == before)
-else:
-    print("skip image check fixtures: no typescript package (set ERGANA_TEST_TYPESCRIPT)")
-# -- 7b the coded layout and client-boundary checks -------------------------------------------------------------
-LAYOUT = os.path.join(SCRIPTS, "pack-checks", "nextjs-layout-shared-ui.mjs")
-CLIENT = os.path.join(SCRIPTS, "pack-checks", "nextjs-client-without-interactivity.mjs")
 
 
 def coded(script, folder, *files):
     return subprocess.run(["node", script, "--"] + list(files), cwd=folder, capture_output=True, text=True,
                           env={"PATH": REAL_PATH, "HOME": HOME})
 
-
-if have_ts:
-    nx = os.path.join(TMP, "nx")
-    write(os.path.join(nx, "package.json"), "{}")
-    os.makedirs(os.path.join(nx, "node_modules"))
-    os.symlink(TS, os.path.join(nx, "node_modules", "typescript"))
-    side = 'import Sidebar from "../Sidebar"\n'
-    for n, t in {
-        "app/settings/Sidebar.tsx": "export default function Sidebar() { return <aside>menu</aside> }\n",
-        "app/settings/account/page.tsx": side + 'import PageHeader from "../PageHeader"\nexport default function P() '
-                                         '{ return <div><Sidebar /><PageHeader title="Account" /></div> }\n',
-        "app/settings/flag/page.tsx": side + "export default function P() { return <div><Sidebar /><h1>Profile</h1></div> }\n",
-        "app/settings/title/page.tsx": 'import PageHeader from "../PageHeader"\nexport default function P() '
-                                       '{ return <PageHeader title="Billing" /> }\n',
-        "app/settings/Sidebar.test.tsx": "",
-        "app/shop/layout.tsx": 'import Sidebar from "../settings/Sidebar"\nexport default function L({ children }) '
-                               '{ return <div><Sidebar />{children}</div> }\n',
-        "app/shop/a/page.tsx": 'import Sidebar from "../../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
-        "app/shop/b/page.tsx": 'import Sidebar from "../../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
-        "app/solo/page.tsx": 'import Sidebar from "../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
-        "pages/x.tsx": side + "export default function P() { return <Sidebar /> }\n",
-        "app/settings/flag/Nav.tsx": side + "export default function N() { return <Sidebar /> }\n",
-    }.items():
-        write(os.path.join(nx, n), t)
-    p = coded(LAYOUT, nx, "app/settings/flag/page.tsx")
-    out = json.loads(p.stdout or "[]")
-    msgs_ = [m for f in out for m in f["messages"]]
-    check("layout check: a Sidebar its sibling page renders, no layout: flagged once, exit 1", p.returncode == 1
-          and len(msgs_) == 1 and msgs_[0]["ruleId"] == "nextjs-layout-shared-ui" and "account/page.tsx" in msgs_[0]["message"],
-          (p.returncode, p.stdout, p.stderr))
-    for n, why in (("app/settings/title/page.tsx", "a header whose props differ"), ("app/shop/a/page.tsx", "the layout renders it"),
-                   ("app/solo/page.tsx", "no sibling page renders it"), ("pages/x.tsx", "not under app/"),
-                   ("app/settings/flag/Nav.tsx", "not a page file")):
-        p = coded(LAYOUT, nx, n)
-        check("layout check: not reported (%s)" % why, p.returncode == 0 and "nextjs-layout-shared-ui" not in p.stdout,
-              (p.returncode, p.stdout, p.stderr))
-    p = coded(LAYOUT, nx, "../outside.tsx")
-    check("layout check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
-
-    uc = '"use client"\n'
-    for n, t in {
-        "c/static.tsx": uc + 'import Link from "next/link"\nexport default function S() { return <p><Link href="/">a</Link></p> }\n',
-        "c/hook.tsx": uc + 'import { useState } from "react"\nexport default function S() { const [n] = useState(0); return <p>{n}</p> }\n',
-        "c/member.tsx": uc + 'import React from "react"\nexport default function S() { React.useEffect(() => {}); return <p /> }\n',
-        "c/handler.tsx": uc + 'export default function S() { return <button onClick={() => 1}>x</button> }\n',
-        "c/browser.tsx": uc + 'export default function S() { return <p>{window.innerWidth}</p> }\n',
-        "c/styled.tsx": uc + 'export default function S() { return <style jsx global>{`body { margin: 0 }`}</style> }\n',
-        "c/shadow.tsx": uc + 'export default function S({ location }) { return <p>{location}</p> }\n',
-        "c/fnprop.tsx": uc + 'import Table from "./Table"\nexport default function S() { return <Table format={(x) => x} /> }\n',
-        "c/Table.tsx": 'export default function Table({ format }) { return <p>{format(1)}</p> }\n',
-        "c/lib.tsx": uc + 'import { Carousel } from "acme-carousel"\nexport default function S() { return <Carousel /> }\n',
-        "c/reexport.tsx": uc + 'export { Carousel } from "acme-carousel"\n',
-        "c/nojsx.ts": uc + "export const items = [1, 2]\n",
-        "c/error.tsx": uc + "export default function E() { return <p>Something went wrong</p> }\n",
-        "c/theme-provider.tsx": uc + "export default function T({ children }) { return <div>{children}</div> }\n",
-        "c/context.tsx": uc + 'import { createContext } from "react"\nconst C = createContext(0)\nexport default function T({ children }) '
-                              "{ return <C.Provider value={1}>{children}</C.Provider> }\n",
-        "c/parent.tsx": uc + 'import Counter from "@/c/Counter"\nexport default function S() { return <div><Counter /></div> }\n',
-        "c/Counter.tsx": 'import { useState } from "react"\nexport default function Counter() { useState(0); return <p /> }\n',
-        "c/plain-parent.tsx": uc + 'import Box from "./Box"\nexport default function S() { return <Box /> }\n',
-        "c/Box.tsx": "export default function Box() { return <div>box</div> }\n",
-        "c/unresolved.tsx": uc + 'import Gone from "./Gone"\nexport default function S() { return <Gone /> }\n',
-        "c/server.tsx": "export default function S() { return <p>static</p> }\n",
-        "c/orphan.tsx": uc + "export default function S() { return <p>static</p> }\n",
-        "c/clientonly.tsx": uc + "export default function S() { return <p>static</p> }\n",
-        "c/uses-clientonly.tsx": uc + 'import { useState } from "react"\nimport C from "./clientonly"\n'
-                                      "export default function U() { useState(0); return <C /> }\n",
-        "c/barrel.ts": 'export { default as Plain } from "./plain-parent"\n',
-        "app/home/page.tsx": 'import S from "../../c/static"\nimport { Plain } from "@/c/barrel"\nimport U from "../../c/uses-clientonly"\n'
-                             "export default function P() { return <div><S /><Plain /><U /></div> }\n",
-        "tsconfig.json": '{ // comment\n "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./*"] } } }\n',
-    }.items():
-        write(os.path.join(nx, n), t)
-    for n in ("c/static.tsx", "c/plain-parent.tsx"):
-        p = coded(CLIENT, nx, n)
-        out = json.loads(p.stdout or "[]")
-        check("client check: static use client file a server page renders, flagged at line 1 (%s)" % n, p.returncode == 1
-              and len(out) == 1 and out[0]["messages"][0]["ruleId"] == "nextjs-client-without-interactivity"
-              and out[0]["messages"][0]["line"] == 1 and "app/home/page.tsx" in out[0]["messages"][0]["message"],
-              (p.returncode, p.stdout, p.stderr))
-    for n, why in (("c/orphan.tsx", "no importer"), ("c/clientonly.tsx", "only a client module imports it")):
-        p = coded(CLIENT, nx, n)
-        check("client check: not reported (%s)" % why, p.returncode == 0, (p.returncode, p.stdout, p.stderr))
-    for n in ("hook", "member", "handler", "browser", "fnprop", "lib", "reexport", "nojsx", "error", "theme-provider",
-              "context", "parent", "unresolved", "server"):
-        f = "c/%s.%s" % (n, "ts" if n == "nojsx" else "tsx")
-        p = coded(CLIENT, nx, f)
-        check("client check: not reported (%s)" % n, p.returncode == 0 and "nextjs-client-without-interactivity" not in p.stdout,
-              (p.returncode, p.stdout, p.stderr))
-    write(os.path.join(nx, "app/shadow/page.tsx"), 'import S from "../../c/shadow"\nexport default function P() { return <S /> }\n')
-    p = coded(CLIENT, nx, "c/shadow.tsx")
-    check("client check: a prop named like a browser API is no browser API", p.returncode == 1, (p.returncode, p.stdout))
-    write(os.path.join(nx, "app/styled/page.tsx"), 'import S from "../../c/styled"\nexport default function P() { return <S /> }\n')
-    p = coded(CLIENT, nx, "c/styled.tsx")
-    check("client check: a styled-jsx file a server page renders is not reported", p.returncode == 0, (p.returncode, p.stdout))
-    p = coded(CLIENT, nx, "c/static.tsx", "c/hook.tsx")
-    check("client check: only the flagged file reports", p.returncode == 1 and p.stdout.count("nextjs-client-without-interactivity") == 1, p.stdout)
-    p = coded(CLIENT, nx, "../outside.tsx")
-    check("client check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
-    before = subprocess.run(["find", nx, "-type", "f", "-newer", CLIENT], capture_output=True, text=True).stdout
-    coded(CLIENT, nx, "c/static.tsx", "c/parent.tsx")
-    coded(LAYOUT, nx, "app/settings/flag/page.tsx")
-    check("layout and client checks write no file", subprocess.run(["find", nx, "-type", "f", "-newer", CLIENT],
-                                                                     capture_output=True, text=True).stdout == before)
-nots2 = os.path.join(TMP, "nots2")
-write(os.path.join(nots2, "x.tsx"), "export const a = 1\n")
-for script in (LAYOUT, CLIENT):
-    p = coded(script, nots2, "x.tsx")
-    check("%s: no typescript in the folder exits 2 with tool_missing" % os.path.basename(script),
-          p.returncode == 2 and "tool_missing" in p.stderr, (p.returncode, p.stderr))
-bare = os.path.join(TMP, "nots")
-write(os.path.join(bare, "x.tsx"), FILES["flag.tsx"])
-p = image("x.tsx", folder=bare)
-check("image check: no typescript in the folder exits 2 with tool_missing", p.returncode == 2 and "tool_missing" in p.stderr,
-      (p.returncode, p.stderr))
 # through pack-checks: exit 1 is failed with findings, exit 2 with tool_missing is tool_missing, other exit 2 is error
 top4 = new_repo()
-commit(top4, {"web/a.tsx": "export const a = 5\n"})
+commit(top4, {"web/a.tsx": "export const a = 5\n", "web/a.css": "a{}\n"})
 for rc, err, want in ((1, "", "failed"), (0, "", "passed"), (2, "tool_missing: typescript", "tool_missing"),
                        (2, "boom", "error")):
     reset()
-    out_text = eslint_output([{"ruleId": "nextjs-image-fill-sizes", "line": 2, "message": "m"}], path=os.path.join(top4, "web", "a.tsx")) if rc == 1 else ""
-    p, out = run_checks(top4, [image_check()], env={"FAKE_RC": str(rc), "FAKE_OUT": out_file(out_text), "FAKE_ERR": out_file(err)})
+    out_text = eslint_output([{"ruleId": CODED_NAME, "line": 2, "message": "m"}], path=os.path.join(top4, "web", "a.tsx")) if rc == 1 else ""
+    p, out = run_checks(top4, [coded_check()], env={"FAKE_RC": str(rc), "FAKE_OUT": out_file(out_text), "FAKE_ERR": out_file(err)})
     r = (out.get("results") or [{}])[0]
     check("coded exit %d (%s) is %s" % (rc, err or "-", want), r.get("outcome") == want and r.get("exit_code") == rc, r)
     if want == "failed":
-        check("coded findings carry rule_id and file", r["findings"][0]["rule_id"] == "nextjs-image-fill-sizes"
+        check("coded findings carry rule_id and file", r["findings"][0]["rule_id"] == CODED_NAME
               and r["findings"][0]["file"] == "web/a.tsx", r)
 
 # -- the gate in ergana-hook.py and the server's answers -----------------------------------------------------------
