@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""The rule packs' pattern checks (kind pattern, engine 1): rules served as data, run by pack-checks.py with
+pack-checks/pattern-engine.mjs (JavaScript and TypeScript, the vendored parser) or the stdlib ast (Python), with a real
+`node` and git:
+
+    python3 tests/pattern-checks.test.py
+
+Each building block finds its fixture and passes its clean twin; every abuse of the rule (unknown field, regular
+expression, module or path, engine 2, nesting, depth) runs nothing; what is read stays inside the folder and its
+limits; a finding carries the check's id, its file and its line, never what matched.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLUGIN = os.path.join(ROOT, "plugins", "ergana")
+SCRIPTS = os.path.join(PLUGIN, "scripts")
+CHECKS = os.path.join(SCRIPTS, "pack-checks.py")
+ENGINE = os.path.join(SCRIPTS, "pack-checks", "pattern-engine.mjs")
+TMP = os.path.realpath(tempfile.mkdtemp())
+HOME = os.path.join(TMP, "home")
+os.mkdir(HOME)
+ENV = {"PATH": os.environ["PATH"], "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null"}
+failed = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("ok   " + name)
+    else:
+        print("FAIL %s: %s" % (name, str(detail)[:900]))
+        failed.append(name)
+
+
+def sh(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=True, env=ENV).stdout
+
+
+def git(top, *args):
+    return sh("git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args)
+
+
+def write(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def repo(base, changed):
+    """A checkout holding `base` on main (pushed), then `changed` committed on a branch: the push's files."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    bare = top + ".git"
+    sh("git", "init", "-q", "--bare", "-b", "main", bare)
+    sh("git", "init", "-q", "-b", "main", top)
+    for rel, text in base.items():
+        write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "base", "--allow-empty")
+    git(top, "remote", "add", "origin", bare)
+    git(top, "push", "-q", "-u", "origin", "main")
+    git(top, "checkout", "-q", "-b", "feat")
+    for rel, text in changed.items():
+        write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "change")
+    return top
+
+
+def pattern(rule, check_id="p-check", folders=("web",), **extra):
+    c = {"pack": "pk", "check_id": check_id, "kind": "pattern", "engine": 1, "rule": rule, "result": "exit_code",
+         "folders": list(folders)}
+    c.update(extra)
+    return c
+
+
+def run_checks(top, checks, budget=60):
+    payload = {"top": top, "session_top": top, "checks": checks, "budget": budget}
+    p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                       env=ENV, cwd=top, timeout=budget + 60)
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        return {"error": p.stdout + p.stderr}
+
+
+def results(top, checks):
+    out = run_checks(top, checks)
+    return out, {r["check_id"]: r for r in out.get("results", [])}
+
+
+def engine(folder, rule, files, env=None):
+    e = dict(ENV)
+    e.update(env or {})
+    return subprocess.run(["node", ENGINE, "--"] + files, cwd=folder, input=json.dumps({"check_id": "x", "rule": rule}),
+                          capture_output=True, text=True, env=e, timeout=120)
+
+
+def js(report, where=None, extensions=(".tsx", ".ts", ".jsx", ".js"), name=None):
+    rule = {"engine": 1, "language": "js", "files": {"extensions": list(extensions)}, "report": report}
+    if name:
+        rule["files"]["name"] = name
+    if where is not None:
+        rule["where"] = where
+    return rule
+
+
+def py(report, where=None):
+    rule = {"engine": 1, "language": "python", "files": {"extensions": [".py"]}, "report": report}
+    if where is not None:
+        rule["where"] = where
+    return rule
+
+
+def lines(result):
+    return sorted((f["file"], f["line"]) for f in result.get("findings", []))
+
+
+WEB = {"web/package.json": "{}"}
+
+# -- 1 each block of the JavaScript side finds its fixture and passes its clean twin ---------------------------------
+IMAGE = js({"node": {"jsx": {"tag_import": {"from": {"equals": "next/image"}, "name": {"equals": "default"}},
+                             "spread": False, "attrs": [{"name": {"equals": "fill"}, "value_not": "false"},
+                                                        {"name": {"equals": "sizes"}, "present": False}]}}},
+           extensions=(".tsx", ".jsx"))
+HOOK = js({"node": {"call": {"callee": {"any": [{"word_prefix": "use"}, {"in": ["createContext"]}]}}}})
+cases = {
+    "web/img.tsx": 'import Img from "next/image"\nexport const A = () => <div>\n  <Img fill src="/a.png" />\n</div>\n',
+    "web/img-ok.tsx": 'import Img from "next/image"\nexport const A = () => <><Img fill sizes="50vw" src="/a" />'
+                      '<Img fill={false} src="/b" /><Img {...p} fill /></>\n',
+    "web/other-img.tsx": 'import Img from "./Img"\nexport const A = () => <Img fill src="/a" />\n',
+    "web/hook.tsx": "export function A() {\n  const [a] = React.useState(1)\n  return a\n}\n",
+    "web/user.ts": "export const u = user(1) + useless(2)\n",
+}
+top = repo(WEB, cases)
+out, by = results(top, [pattern(IMAGE, "image"), pattern(HOOK, "hook")])
+check("jsx: the default import of next/image with fill and no sizes, aliased: one finding", lines(by.get("image", {}))
+      == [("web/img.tsx", 3)], out)
+check("jsx: the finding carries the check's id, file and line, and nothing else", by.get("image", {}).get("findings")
+      == [{"rule_id": "image", "message": "", "file": "web/img.tsx", "line": 3}], out)
+check("jsx: a failing pattern check is failed with exit 1", by.get("image", {}).get("outcome") == "failed"
+      and by["image"].get("exit_code") == 1, out)
+check("call: useState through a member is found, user() and useless() are not", lines(by.get("hook", {}))
+      == [("web/hook.tsx", 2)], out)
+
+# attributes, children, free identifiers, imports, re-exports, heritage
+CLIENTISH = js({"node": {"any": [
+    {"attr": {"name": {"word_prefix": "on"}}}, {"attr": {"name": {"equals": "jsx"}, "tag": {"equals": "style"}}},
+    {"attr": {"value": "local_function_or_import"}}, {"child": {"value": "function"}},
+    {"identifier": {"name": {"in": ["window"]}, "free": True}},
+    {"import": {"from": {"equals": "next/dynamic"}, "bindings": True}}, {"export_from": {}}, {"heritage": {}}]}})
+cases = {
+    "web/a1.tsx": "export const A = () => <button onClick={go}>x</button>\n",
+    "web/a2.tsx": "export const A = () => <style jsx>{css}</style>\n",
+    "web/a3.tsx": "function go() {}\nexport const A = () => <i x={go} />\n",
+    "web/a4.tsx": "export const A = () => <L>{(v) => v}</L>\n",
+    "web/a5.tsx": "export const w = window.innerWidth\n",
+    "web/a6.tsx": 'import dynamic from "next/dynamic"\n',
+    "web/a7.ts": 'export { a } from "./a1"\n',
+    "web/a8.tsx": "class B extends C {}\n",
+    "web/clean.tsx": 'import "next/dynamic"\nconst window = 1\nexport const A = ({ onX }) => <><i one="1" x={y} />'
+                     '{window}{o.window}</>\nconst o = { window: 1 }\n',
+}
+top = repo(WEB, cases)
+out, by = results(top, [pattern(CLIENTISH, "client")])
+check("attr, child, free identifier, import, export from, heritage: each fixture found once, the clean file passes",
+      [f for f, _ in lines(by.get("client", {}))] == ["web/a%d.%s" % (i, "ts" if i == 7 else "tsx") for i in range(1, 9)],
+      out)
+
+DIRECTIVE = js({"node": {"directive": {"equals": "use client"}}, "once": True},
+               where=[{"has": {"any": [{"jsx": {}}, {"fragment": {}}]}},
+                      {"lacks": {"call": {"callee": {"word_prefix": "use"}}}}],
+               name={"not": {"contains": "provider", "ignore_case": True}})
+cases = {
+    "web/c1.tsx": '"use client"\n"use client"\nexport const A = () => <></>\n',
+    "web/c2.tsx": '"use client"\nexport const A = () => { useMemo(f); return <b /> }\n',
+    "web/c3.tsx": "export const A = () => <b />\n",
+    "web/ThemeProvider.tsx": '"use client"\nexport const A = () => <b />\n',
+    "web/c4.tsx": 'function f() { "use client" }\nexport const A = () => <b />\n',
+}
+top = repo(WEB, cases)
+out, by = results(top, [pattern(DIRECTIVE, "directive")])
+check("directive, where (has, lacks), file name not: only c1, once, at its first directive",
+      lines(by.get("directive", {})) == [("web/c1.tsx", 1)], out)
+
+# modules followed through a tsconfig paths alias (with comments and trailing commas), to depth 2
+MODULES = js({"node": {"directive": {"equals": "use client"}}}, where=[
+    {"modules": {"follow": "rendered", "depth": 2, "trusted": {"equals": "react"},
+                 "stop": {"has": {"directive": {"equals": "use client"}}},
+                 "lacks": {"call": {"callee": {"word_prefix": "use"}}}}}])
+base = dict(WEB, **{
+    "web/tsconfig.json": '{\n  // paths\n  "compilerOptions": { "paths": { "@/*": ["./src/*"], }, },\n}\n',
+    "web/src/Plain.tsx": 'import Deep from "./Deep"\nexport default () => <Deep />\n',
+    "web/src/Deep.tsx": "export default () => <i />\n",
+    "web/src/Hooked.tsx": "export default () => useX()\n",
+    "web/src/Client.tsx": '"use client"\nexport default () => useX()\n',
+    "web/src/L1.tsx": 'import L2 from "./L2"\nexport default () => <L2 />\n',
+    "web/src/L2.tsx": 'import L3 from "./L3"\nexport default () => <L3 />\n',
+    "web/src/L3.tsx": "export default () => <i />\n",
+})
+cases = {
+    "web/m1.tsx": '"use client"\nimport Plain from "@/Plain"\nimport { useState } from "react"\nexport default () => <Plain />\n',
+    "web/m2.tsx": '"use client"\nimport Hooked from "@/Hooked"\nexport default () => <Hooked />\n',
+    "web/m3.tsx": '"use client"\nimport Client from "@/Client"\nexport default () => <Client />\n',
+    "web/m4.tsx": '"use client"\nimport Pkg from "some-package"\nexport default () => <Pkg />\n',
+    "web/m5.tsx": '"use client"\nimport L1 from "./src/L1"\nexport default () => <L1 />\n',
+    "web/m6.tsx": '"use client"\nimport Gone from "@/Gone"\nexport default () => <Gone />\n',
+}
+top = repo(base, cases)
+out, by = results(top, [pattern(MODULES, "modules")])
+check("modules: clean through the alias (m1) and past a module with its own directive (m3); a hook (m2), a package "
+      "(m4), past the depth (m5) and unresolved (m6) are not clean", lines(by.get("modules", {}))
+      == [("web/m1.tsx", 1), ("web/m3.tsx", 1)], out)
+
+# importers: a route file imports the pushed file through a file without the directive
+IMPORTERS = js({"node": {"directive": {"equals": "use client"}}}, where=[
+    {"importers": {"depth": 1, "through": {"not": {"has": {"directive": {"equals": "use client"}}}},
+                   "reaches": {"all": [{"name": {"equals": "page.tsx"}}, {"segment": {"equals": "app"}}]}}}])
+base = dict(WEB, **{
+    "web/app/page.tsx": 'import Mid from "../ui/Mid"\nexport default () => <Mid />\n',
+    "web/ui/Mid.tsx": 'import A from "./A"\nexport default () => <A />\n',
+    "web/ui/Wrap.tsx": '"use client"\nimport C from "./C"\nexport default () => <C />\n',
+    "web/app/x/page.tsx": 'import Wrap from "../../ui/Wrap"\nexport default () => <Wrap />\n',
+})
+cases = {"web/ui/A.tsx": '"use client"\nexport default () => <i />\n',
+         "web/ui/C.tsx": '"use client"\nexport default () => <i />\n'}
+top = repo(base, cases)
+out, by = results(top, [pattern(IMPORTERS, "importers")])
+check("importers: reached from app/page.tsx through ui/Mid.tsx (A); not through a client file (C)",
+      lines(by.get("importers", {})) == [("web/ui/A.tsx", 1)], out)
+
+# pairs: an element written the same in a sibling page, unless a layout above renders that tag
+PAIRS = js({"node": {"jsx": {"tag_last": {"word": "Nav"}}},
+            "pairs": {"dirs": ["parent_children", "parent", "children"], "name": {"equals": "page.tsx"},
+                      "segment": {"equals": "app"}, "unless_ancestor": {"name": {"equals": "layout.tsx"}}}},
+           name={"equals": "page.tsx"})
+nav = 'import SideNav from "../../../ui/SideNav"\n'
+base = dict(WEB, **{
+    "web/app/s/a/page.tsx": nav + "export default () => <div><SideNav  current={1} /></div>\n",
+    "web/app/s/c/page.tsx": nav + "export default () => <SideNav current={2} />\n",
+    "web/app/t/layout.tsx": 'import SideNav from "../../ui/SideNav"\nexport default ({ children }) => <SideNav />\n',
+    "web/app/t/a/page.tsx": nav + "export default () => <SideNav />\n",
+})
+cases = {"web/app/s/b/page.tsx": nav + "export default () => <main>\n  <SideNav current={1} />\n</main>\n",
+         "web/app/t/b/page.tsx": nav + "export default () => <SideNav />\n"}
+top = repo(base, cases)
+out, by = results(top, [pattern(PAIRS, "pairs")])
+check("pairs: the same element in a sibling page is found (white space aside); one whose props differ is not; one a "
+      "layout above renders is not; the unchanged sibling is never reported",
+      lines(by.get("pairs", {})) == [("web/app/s/b/page.tsx", 3)], out)
+
+# -- 2 the Python side ------------------------------------------------------------------------------------------------
+COOKIE = py({"node": {"call": {"callee": {"equals": "set_cookie"}, "keywords": [
+    {"name": {"equals": "secure"}, "value": "true", "present": False}]}}},
+    where=[{"lacks": {"import": {"from": {"equals": "flask_talisman"}}}}])
+PYBASE = {"api/pyproject.toml": "[project]\nname = 'api'\n"}
+top = repo(PYBASE, {"api/views.py": "def v(r):\n    r.set_cookie('a', 'b')\n    r.set_cookie('a', 'b', secure=True)\n",
+                    "api/safe.py": "import flask_talisman\nr.set_cookie('a', 'b')\n",
+                    "api/broken.py": "def (:\n"})
+out, by = results(top, [pattern(COOKIE, "cookie", folders=("api",))])
+check("python: set_cookie without secure=True is found; a file importing flask_talisman passes; one finding only",
+      lines(by.get("cookie", {})) == [("api/views.py", 2)] and by["cookie"]["outcome"] == "failed", out)
+top = repo(PYBASE, {"api/broken.py": "def (:\n"})
+out, by = results(top, [pattern(COOKIE, "cookie", folders=("api",))])
+check("python: a pushed file the parser cannot read and no finding is an error, never a pass",
+      by.get("cookie", {}).get("outcome") == "error", out)
+
+# a file at the folder's root has no folder segment, on both sides: `segment` never matches it
+ROOTSEG = [{"segment": {"contains": "."}}]
+top = repo(dict(WEB, **PYBASE), {"web/r.ts": "useX()\n", "api/r.py": "useX()\n"})
+out, by = results(top, [pattern(js({"node": {"call": {"callee": {"equals": "useX"}}}}, where=ROOTSEG), "segjs"),
+                        pattern(py({"node": {"call": {"callee": {"equals": "useX"}}}}, where=ROOTSEG), "segpy",
+                                folders=("api",))])
+check("segment: a file at the folder's root matches no segment, on the JavaScript and the Python side alike",
+      by.get("segjs", {}).get("outcome") == "passed" and by.get("segpy", {}).get("outcome") == "passed", out)
+
+# -- 3 abuse: a rule outside the grammar runs nothing, the push's other checks still run -----------------------------
+good = pattern(HOOK, "hook")
+bad_rules = {
+    "an unknown field": dict(HOOK, extra=1),
+    "a regular expression": js({"node": {"call": {"callee": {"regex": "^use"}}}}),
+    "a module name": dict(HOOK, require="fs"),
+    "a path": js({"node": {"call": {"callee": {"equals": "x"}}}}, where=[{"name": {"equals": "a"}, "path": "../x"}]),
+    "engine 2": dict(HOOK, engine=2),
+    "a bool as engine": dict(HOOK, engine=True),
+    "a string literal's value": js({"node": {"string": {"prefix": "sk_live_"}}}),
+    "a comment": js({"node": {"comment": {"contains": "password"}}}),
+    "a message template": dict(HOOK, message="{{name}}"),
+    "a depth over 4": js({"node": {"directive": {"equals": "x"}}}, where=[
+        {"modules": {"follow": "rendered", "depth": 5, "lacks": {"heritage": {}}}}]),
+    "nesting past the limit": js({"node": {"call": {"callee": json.loads('{"not": ' * 20 + '{"equals": "a"}' + "}" * 20)}}}),
+    "an extension of another language": js({"node": {"heritage": {}}}, extensions=(".env",)),
+    "a pairs block on python": py({"node": {"call": {"callee": {"equals": "x"}}}, "pairs": {}}),
+    "a python rule with a JS block": py({"node": {"heritage": {}}}),
+    "a literal to compare as a value": js({"node": {"attr": {"name": {"equals": "src"}, "value": {"equals": "x"}}}}),
+    "a list as a child's value": js({"node": {"child": {"value": ["string"]}}}),
+    "a table as a python keyword's value": py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
+        {"name": {"equals": "secure"}, "value": {"equals": "x"}}]}}}),
+    "a list as the language": dict(HOOK, language=["js"]),
+    "a pairs block on a node that is not JSX": js({"node": {"call": {"callee": {"equals": "x"}}}, "pairs": {
+        "dirs": ["parent_children"], "name": {"prefix": "page"}, "segment": {"equals": "app"},
+        "unless_ancestor": {"name": {"prefix": "layout"}}}}),
+}
+top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/s.ts": 'const k = "sk_live_abc"\n// password\n'})
+for why, rule in bad_rules.items():
+    out, by = results(top, [pattern(rule, "bad"), good])
+    check("abuse: %s is not run (not_run), the other check still runs" % why, "bad" not in by
+          and "not_run" in out.get("notes", []) and by.get("hook", {}).get("outcome") == "failed", out)
+for why, extra in (("a check of engine 2", {"engine": 2}), ("a check carrying argv", {"argv": ["--x"]}),
+                   ("a check naming a script", {"name": "nextjs-image-fill-sizes"})):
+    out, by = results(top, [pattern(HOOK, "bad", **extra), good])
+    check("abuse: %s is not run" % why, "bad" not in by and "not_run" in out.get("notes", []), out)
+out = run_checks(top, [pattern(HOOK, "h%d" % i) for i in range(101)], budget=300)
+check("abuse: past 100 pattern checks a push runs no more and says not_run", len(out.get("results", [])) == 100
+      and "not_run" in out.get("notes", []), {k: v for k, v in out.items() if k != "results"})
+check("abuse: no output ever carries the matched text", "sk_live" not in json.dumps(out) and "useX" not in json.dumps(out))
+
+# -- 4 what the engine reads: inside the folder, code files, within its limits ---------------------------------------
+outside = os.path.join(TMP, "outside")
+write(os.path.join(outside, "Secret.tsx"), "export default () => <i />\n")
+base = dict(WEB, **{"web/tsconfig.json": '{"compilerOptions": {"baseUrl": "/", "paths": {"@o/*": ["%s/*"]}}}' % outside})
+top = repo(base, {
+    "web/x1.tsx": '"use client"\nimport S from "@o/Secret"\nexport default () => <S />\n',
+    "web/x2.tsx": '"use client"\nimport S from "../../outside/Secret"\nexport default () => <S />\n',
+})
+os.symlink(os.path.join(outside, "Secret.tsx"), os.path.join(top, "web", "Linked.tsx"))
+write(os.path.join(top, "web", "x3.tsx"), '"use client"\nimport S from "./Linked"\nexport default () => <S />\n')
+FOLLOW = js({"node": {"directive": {"equals": "use client"}}}, where=[
+    {"modules": {"follow": "rendered", "depth": 2, "lacks": {"heritage": {}}}}])
+p = engine(os.path.join(top, "web"), FOLLOW, ["x1.tsx", "x2.tsx", "x3.tsx"])
+check("reads: an alias, a relative path or a symlink to a file outside the folder is never followed (not clean)",
+      p.returncode == 0 and json.loads(p.stdout or "null") == [], (p.returncode, p.stdout, p.stderr))
+os.symlink(os.path.join(outside, "Secret.tsx"), os.path.join(top, "web", "Pushed.tsx"))
+p = engine(os.path.join(top, "web"), js({"node": {"jsx": {}}}), ["Pushed.tsx", "../../outside/Secret.tsx"])
+check("reads: a pushed path or symlink leading outside the folder is never read", p.returncode == 0
+      and json.loads(p.stdout or "null") == [], (p.returncode, p.stdout, p.stderr))
+
+big = "export const a = useX()\n" + "// x\n" * (5 * 1024 * 1024 // 5 + 10)
+top = repo(WEB, {"web/big.tsx": big, "web/.hidden/h.tsx": "useX()\n", "web/.env.tsx": "useX()\n"})
+out, by = results(top, [pattern(HOOK, "hook")])
+check("reads: a file over 5 MB is not read (error), a dot folder and a dotfile are never reported",
+      by.get("hook", {}).get("outcome") == "error" and not by["hook"]["findings"], out)
+top = repo(WEB, {"web/many.tsx": "useX()\n" * 2000})
+p = engine(os.path.join(top, "web"), HOOK, ["many.tsx"], env={"ERGANA_PATTERN_LIMITS": "100"})
+check("limits: past the node budget the run is an error (exit 2, capped), never a pass", p.returncode == 2
+      and "capped" in p.stderr, (p.returncode, p.stderr))
+SETCOOKIE = py({"node": {"call": {"callee": {"equals": "set_cookie"}}}})
+write(os.path.join(outside, "leak.py"), "r.set_cookie('a')\n")
+top = repo(PYBASE, {"api/.hidden/h.py": "r.set_cookie('a')\n", "api/big.py": "r.set_cookie('a')\n" + "#\n" * (3 * 1024 * 1024)})
+os.symlink(os.path.join(outside, "leak.py"), os.path.join(top, "api", "linked.py"))
+git(top, "add", "-A")
+git(top, "commit", "-q", "-m", "link")
+out, by = results(top, [pattern(SETCOOKIE, "py", folders=("api",))])
+check("python reads: a dot folder, a symlink out of the folder and a file over 5 MB are never read (error, no finding)",
+      by.get("py", {}).get("outcome") == "error" and not by["py"]["findings"], out)
+top = repo(WEB, {"web/u.tsx": "export const A = () => <div>\n"})
+out, by = results(top, [pattern(HOOK, "hook")])
+check("reads: a pushed file the parser cannot read and no finding is an error", by.get("hook", {}).get("outcome")
+      == "error", out)
+
+print()
+if failed:
+    print("FAILED: " + ", ".join(failed))
+    sys.exit(1)
+print("all ok")
+shutil.rmtree(TMP, ignore_errors=True)

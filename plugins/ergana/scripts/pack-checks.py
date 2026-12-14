@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0406.D1).
+"""The checks of the rule packs on, run at the agent's push (DR-0402.D1, DR-0403.D1, DR-0405.D1, DR-0456.D1).
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
     pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the
                                      folders of its projects a pack applies to, a JSON list on stdout)
+    pack-checks.py pattern -- <file>...   (a Python pattern check, run by this script itself: {"check_id", "rule"}
+                                           on stdin, ESLint's JSON shape on stdout, exit 0, 1 or 2 as a coded check)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
@@ -26,7 +28,17 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
+
+Pattern checks (kind pattern, engine 1): a rule of a closed grammar, served as data with its pack, that this plugin's
+fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
+pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
+grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
+module name or a path: such a check runs nothing (not_run). The rule goes to the engine on stdin, never in the command
+line, which stays a template with `--` before the files. A rule compares names of the code only (identifiers, callees,
+JSX names, import sources, directives, file names), never a literal's value or a comment, and a finding carries the
+check's id, the file and the line, nothing of what matched. At most MAX_PATTERN_CHECKS pattern checks run in a push.
 """
+import ast
 import glob
 import json
 import os
@@ -104,6 +116,370 @@ MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|coul
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# ---- pattern checks: rules served as data (engine 1), a closed grammar (pattern-engine.mjs's header) ----
+#: The pattern engine this plugin runs, and the server's first plugin version for it (app/rule_packs/checks.py).
+ENGINE = 1
+#: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
+MAX_PATTERN_CHECKS = 100
+MAX_RULE_CHARS = 32768
+MAX_RULE_DEPTH = 12
+MAX_TEXT = 200
+MAX_LIST = 200
+LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
+TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
+#: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
+KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
+         "python": ("none", "true", "false", "string")}
+PAIR_DIRS = ("parent_children", "parent", "children")
+ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
+
+
+def _text(v):
+    return isinstance(v, str) and 0 < len(v) <= MAX_TEXT
+
+
+def _flag(v):
+    return isinstance(v, bool)
+
+
+def _list(v, item, low=1):
+    return isinstance(v, list) and low <= len(v) <= MAX_LIST and all(item(x) for x in v)
+
+
+def _shape(v, required, optional=()):
+    """A dict with every required key and only known keys."""
+    return isinstance(v, dict) and set(required) <= set(v) and not set(v) - set(required) - set(optional)
+
+
+def _str_ok(m, d):
+    """A string matcher: a fixed operation on a name, never a regular expression."""
+    if d > MAX_RULE_DEPTH or not isinstance(m, dict) or len(m) == 0:
+        return False
+    keys = set(m) - {"ignore_case"}
+    if len(keys) != 1 or ("ignore_case" in m and not _flag(m["ignore_case"])):
+        return False
+    op = keys.pop()
+    v = m[op]
+    if op in TEXT_OPS:
+        return _text(v)
+    if op == "in":
+        return _list(v, _text)
+    if op == "capitalized":
+        return v is True and len(m) == 1
+    if op in ("any", "all"):
+        return len(m) == 1 and _list(v, lambda x: _str_ok(x, d + 1))
+    if op == "not":
+        return len(m) == 1 and _str_ok(v, d + 1)
+    return False
+
+
+def _one(v):
+    return isinstance(v, dict) and len(v) == 1
+
+
+def _jsx_only(q):
+    """A node matcher that matches JSX elements only (`jsx`, or `any` of those): what report.pairs compares."""
+    (op, a), = q.items()
+    return op == "jsx" or (op == "any" and all(_jsx_only(x) for x in a))
+
+
+def _node_ok(q, lang, d):
+    """A node matcher of the rule's language."""
+    if d > MAX_RULE_DEPTH or not _one(q):
+        return False
+    (op, a), = q.items()
+    s = lambda x: _str_ok(x, d + 1)  # noqa: E731
+    if op == "any":
+        return _list(a, lambda x: _node_ok(x, lang, d + 1))
+    if lang == "python":
+        if op == "call":
+            kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
+                and k.get("value", "none") in KINDS["python"]  # noqa: E731
+            return _shape(a, ("callee",), ("keywords",)) and s(a["callee"]) and ("keywords" not in a or _list(a["keywords"], kw))
+        if op in ("import", "identifier"):
+            key = "from" if op == "import" else "name"
+            return _shape(a, (key,)) and s(a[key])
+        return False
+    kinds = KINDS["js"]
+    if op == "call":
+        return _shape(a, ("callee",)) and s(a["callee"])
+    if op == "jsx":
+        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread")):
+            return False
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not")) and s(x["name"]) \
+            and _flag(x.get("present", True)) and x.get("value", "none") in kinds and x.get("value_not", "none") in kinds  # noqa: E731
+        ti = a.get("tag_import")
+        return all(s(a[k]) for k in ("tag", "tag_last") if k in a) and _flag(a.get("spread", True)) \
+            and (ti is None or (_shape(ti, ("from", "name")) and s(ti["from"]) and s(ti["name"]))) \
+            and ("attrs" not in a or _list(a["attrs"], attr))
+    if op in ("fragment", "export_from", "heritage"):
+        return a == {}
+    if op == "attr":
+        return _shape(a, (), ("name", "tag", "value")) and all(s(a[k]) for k in ("name", "tag") if k in a) \
+            and a.get("value", "none") in kinds
+    if op == "child":
+        return _shape(a, ("value",)) and a["value"] in kinds
+    if op == "identifier":
+        return _shape(a, ("name",), ("free",)) and s(a["name"]) and _flag(a.get("free", False))
+    if op == "import":
+        return _shape(a, ("from",), ("bindings",)) and s(a["from"]) and _flag(a.get("bindings", False))
+    if op == "directive":
+        return s(a)
+    return False
+
+
+def _depth(v, low, high):
+    return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
+
+
+def _file_ok(p, lang, d):
+    """A file predicate of the rule's language."""
+    if d > MAX_RULE_DEPTH or not _one(p):
+        return False
+    (op, a), = p.items()
+    if op in ("name", "segment"):
+        return _str_ok(a, d + 1)
+    if op in ("has", "lacks"):
+        return _node_ok(a, lang, d + 1)
+    if op == "not":
+        return _file_ok(a, lang, d + 1)
+    if op in ("all", "any"):
+        return _list(a, lambda x: _file_ok(x, lang, d + 1))
+    if lang != "js":
+        return False
+    if op == "modules":
+        return _shape(a, ("follow", "depth", "lacks"), ("trusted", "stop")) and a["follow"] in ("rendered", "imported") \
+            and _depth(a["depth"], 1, 4) and _node_ok(a["lacks"], lang, d + 1) \
+            and ("trusted" not in a or _str_ok(a["trusted"], d + 1)) and ("stop" not in a or _file_ok(a["stop"], lang, d + 1))
+    if op == "importers":
+        return _shape(a, ("depth", "reaches"), ("through",)) and _depth(a["depth"], 0, 4) \
+            and _file_ok(a["reaches"], lang, d + 1) and ("through" not in a or _file_ok(a["through"], lang, d + 1))
+    return False
+
+
+def pattern_ok(rule):
+    """A rule of engine 1's closed grammar, within its limits; anything else is never run."""
+    try:
+        if len(json.dumps(rule)) > MAX_RULE_CHARS:
+            return False
+    except (TypeError, ValueError):
+        return False
+    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or rule["engine"] != ENGINE \
+            or isinstance(rule["engine"], bool) or rule["language"] not in tuple(LANGUAGES):
+        return False
+    lang = rule["language"]
+    files = rule["files"]
+    if not _shape(files, ("extensions",), ("name",)) or not _list(files["extensions"], lambda e: e in LANGUAGES[lang]) \
+            or ("name" in files and not _str_ok(files["name"], 1)):
+        return False
+    if "where" in rule and not _list(rule["where"], lambda p: _file_ok(p, lang, 1), low=0):
+        return False
+    report = rule["report"]
+    if not _shape(report, ("node",), ("outermost", "once", "pairs")) or not _node_ok(report["node"], lang, 1) \
+            or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
+        return False
+    pairs = report.get("pairs")
+    if pairs is not None:
+        return lang == "js" and _jsx_only(report["node"]) and _shape(pairs, ("dirs", "name", "segment", "unless_ancestor")) \
+            and _list(pairs["dirs"], lambda x: x in PAIR_DIRS) and len(set(pairs["dirs"])) == len(pairs["dirs"]) \
+            and _str_ok(pairs["name"], 1) and _str_ok(pairs["segment"], 1) \
+            and _shape(pairs["unless_ancestor"], ("name",)) and _str_ok(pairs["unless_ancestor"]["name"], 1)
+    return True
+
+
+# ---- the Python side of the pattern engine: .py rules on the stdlib ast, in its own process ----
+PATTERN_FILE_BYTES = 5 * 1024 * 1024
+PATTERN_NODES = 20000000
+PATTERN_READ_FILES = 20000  # pattern-engine.mjs's MAX_READ_FILES and MAX_READ_BYTES
+PATTERN_READ_BYTES = 200 * 1024 * 1024
+
+
+class Limit(Exception):
+    pass
+
+
+def _matcher(m):
+    """A compiled string matcher (pattern-engine.mjs's str())."""
+    fold = (lambda s: s.lower()) if m.get("ignore_case") else (lambda s: s)
+    op = next(k for k in m if k != "ignore_case")
+    v = m[op]
+    if op in ("any", "all"):
+        parts = [_matcher(x) for x in v]
+        return (lambda s: any(p(s) for p in parts)) if op == "any" else (lambda s: all(p(s) for p in parts))
+    if op == "not":
+        inner = _matcher(v)
+        return lambda s: not inner(s)
+    if op == "capitalized":
+        return lambda s: s[:1].isascii() and s[:1].isupper()
+    if op == "in":
+        wanted = {fold(x) for x in v}
+        return lambda s: fold(s) in wanted
+    w = fold(v)
+    if op == "equals":
+        return lambda s: fold(s) == w
+    if op == "prefix":
+        return lambda s: fold(s).startswith(w)
+    if op == "suffix":
+        return lambda s: fold(s).endswith(w)
+    if op == "contains":
+        return lambda s: w in fold(s)
+    lower = lambda c: "a" <= c <= "z"  # noqa: E731
+    if op == "word_prefix":
+        return lambda s: fold(s).startswith(w) and not lower(s[len(w):len(w) + 1])
+    return lambda s: any(not lower(s[i + len(w):i + len(w) + 1]) for i in range(len(s)) if fold(s).startswith(w, i))
+
+
+def _kind(node):
+    if node is None:
+        return "none"
+    if isinstance(node, ast.Constant):
+        if node.value is True:
+            return "true"
+        if node.value is False:
+            return "false"
+        if node.value is None:
+            return "none"
+        if isinstance(node.value, str):
+            return "string"
+    return "expression"
+
+
+def _py_query(q):
+    """A compiled node matcher: node -> bool."""
+    (op, a), = q.items()
+    if op == "any":
+        parts = [_py_query(x) for x in a]
+        return lambda n: any(p(n) for p in parts)
+    if op == "call":
+        callee = _matcher(a["callee"])
+        keywords = [(_matcher(k["name"]), k.get("present", True), k.get("value")) for k in a.get("keywords", [])]
+
+        def call(n):
+            if not isinstance(n, ast.Call):
+                return False
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if not callee(name):
+                return False
+            for named, present, value in keywords:
+                hit = any(k.arg is not None and named(k.arg) and (value is None or _kind(k.value) == value) for k in n.keywords)
+                if hit != present:
+                    return False
+            return True
+        return call
+    if op == "import":
+        source = _matcher(a["from"])
+        return lambda n: (isinstance(n, ast.ImportFrom) and source(("." * n.level) + (n.module or ""))) or \
+            (isinstance(n, ast.Import) and any(source(x.name) for x in n.names))
+    name = _matcher(a["name"])
+    return lambda n: isinstance(n, ast.Name) and name(n.id)
+
+
+def _segments(rel):
+    """The folders of a folder-relative path; none at the folder's root (as pattern-engine.mjs)."""
+    return [] if rel == "." else rel.split(os.sep)
+
+
+class _Run:
+    def __init__(self, folder):
+        self.folder = folder
+        self.nodes = 0
+        self.read_files = 0
+        self.read_bytes = 0
+        self.trees = {}
+
+    def tree(self, real):
+        if real not in self.trees:
+            self.trees[real] = None
+            rel = os.path.relpath(real, self.folder)
+            if inside(real, self.folder) and real.endswith(LANGUAGES["python"]) and not any(
+                    p.startswith(".") for p in rel.split(os.sep)) and os.path.isfile(real) \
+                    and os.path.getsize(real) <= PATTERN_FILE_BYTES:
+                self.read_files += 1
+                self.read_bytes += os.path.getsize(real)
+                if self.read_files > PATTERN_READ_FILES or self.read_bytes > PATTERN_READ_BYTES:
+                    raise Limit("read limit")
+                try:
+                    with open(real, "rb") as f:
+                        self.trees[real] = ast.parse(f.read(), real)
+                except (SyntaxError, ValueError):
+                    pass
+        return self.trees[real]
+
+    def walk(self, node, visit):
+        self.nodes += 1
+        if self.nodes > PATTERN_NODES:
+            raise Limit("node budget")
+        if visit(node) is False:
+            return
+        for child in ast.iter_child_nodes(node):
+            self.walk(child, visit)
+
+    def matches(self, tree, match, outermost=False):
+        found = []
+
+        def visit(n):
+            if match(n):
+                found.append(n)
+                return not outermost
+            return True
+        self.walk(tree, visit)
+        return found
+
+    def predicate(self, p):
+        (op, a), = p.items()
+        if op == "name":
+            m = _matcher(a)
+            return lambda real: m(os.path.basename(real))
+        if op == "segment":
+            m = _matcher(a)
+            return lambda real: any(m(s) for s in _segments(os.path.relpath(os.path.dirname(real), self.folder)))
+        if op in ("has", "lacks"):
+            q = _py_query(a)
+            want = op == "has"
+            return lambda real: self.tree(real) is not None and bool(self.matches(self.tree(real), q)) == want
+        if op == "not":
+            inner = self.predicate(a)
+            return lambda real: not inner(real)
+        parts = [self.predicate(x) for x in a]
+        return (lambda real: all(x(real) for x in parts)) if op == "all" else (lambda real: any(x(real) for x in parts))
+
+
+def run_pattern_py(envelope, files):
+    """(exit code, ESLint-shaped JSON, error line) of a Python rule on the given files, relative to the current folder."""
+    rule, check_id = envelope["rule"], envelope["check_id"]
+    folder = os.path.realpath(os.getcwd())
+    run = _Run(folder)
+    name = _matcher(rule["files"]["name"]) if "name" in rule["files"] else (lambda s: True)
+    where = [run.predicate(p) for p in rule.get("where", [])]
+    match = _py_query(rule["report"]["node"])
+    results, unparsed = [], 0
+    try:
+        for f in files:
+            real = os.path.realpath(os.path.join(folder, f))
+            rel = os.path.relpath(real, folder)
+            if not inside(real, folder) or any(p.startswith(".") for p in rel.split(os.sep)) \
+                    or not real.endswith(tuple(rule["files"]["extensions"])) or not name(os.path.basename(real)):
+                continue
+            tree = run.tree(real)
+            if tree is None:
+                unparsed += 1
+                continue
+            if not all(p(real) for p in where):
+                continue
+            nodes = run.matches(tree, match, rule["report"].get("outermost", False))
+            if rule["report"].get("once"):
+                nodes = nodes[:1]
+            if nodes:
+                results.append({"filePath": real, "messages": [{"ruleId": check_id, "severity": 2, "line": n.lineno}
+                                                               for n in nodes]})
+    except (Limit, RecursionError) as error:
+        return 2, "", "capped: %s" % error
+    if not results and unparsed:
+        return 2, "", "error: %d file(s) the parser cannot read" % unparsed
+    return (1 if results else 0), json.dumps(results), ""
+
+
 def valid(check):
     """The check as this script knows it, or None: only the known fields, a known tool or coded name, its one result
     kind, plain names, a list of folders."""
@@ -119,7 +495,12 @@ def valid(check):
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
             return None
     elif kind == "coded":
-        if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in CODED or check.get("result") != "exit_code":
+        if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in tuple(CODED) or check.get("result") != "exit_code":
+            return None
+        rules = []
+    elif kind == "pattern":
+        if set(check) - COMMON_KEYS - {"engine", "rule"} or check.get("engine") != ENGINE \
+                or isinstance(check.get("engine"), bool) or check.get("result") != "exit_code" or not pattern_ok(check.get("rule")):
             return None
         rules = []
     else:
@@ -130,7 +511,7 @@ def valid(check):
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
     return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
-            "name": check.get("name"), "rules": rules}
+            "name": check.get("name"), "rules": rules, "rule": check.get("rule")}
 
 
 def inside(path, top):
@@ -260,18 +641,31 @@ def command(check, manager, files, tool=None):
         return [tool] + RUFF_FLAGS + ["--"] + files
     if check["kind"] == "coded":
         return ["node", os.path.join(HERE, "pack-checks", check["name"] + ".mjs"), "--"] + files
+    if check["kind"] == "pattern":
+        if check["rule"]["language"] == "python":
+            return [sys.executable, "-I", os.path.abspath(__file__), "pattern", "--"] + files
+        return ["node", ENGINE_JS, "--"] + files
     lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
     return lead + ESLINT_FLAGS + ["--"] + files
 
 
-def run(argv, cwd, timeout):
+def run(argv, cwd, timeout, given=None):
     """(exit code, stdout, stderr, timed out) of argv in cwd, with no shell, in its own process group, cut at 1 MB.
-    The exit code is None when the program does not exist."""
+    `given` (bytes) is written to its stdin, else stdin is empty. The exit code is None when the program does not
+    exist."""
     try:
-        p = subprocess.Popen(argv, cwd=cwd, env=child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, start_new_session=True)
+        p = subprocess.Popen(argv, cwd=cwd, env=child_env(), stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError:
         return None, "", "", False
+    if given is not None:
+        def feed():
+            try:
+                p.stdin.write(given)
+                p.stdin.close()
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=feed, daemon=True).start()
     boxes = ([], [])
 
     def pump(stream, box, cap):
@@ -400,12 +794,15 @@ def judge(check, code, out, err, top, folder):
     """(outcome, findings, finding_count) of a finished run: the count is after the rule filter, before the cap."""
     if code is None or code == 127:
         return "tool_missing", [], 0
-    if check["kind"] == "coded":
+    if check["kind"] in ("coded", "pattern"):
         if code == 0:
             return "passed", [], 0
         if code == 1:
             read = findings_of("eslint_json", out, top, folder, [])
             found = read[0] if read else []
+            if check["kind"] == "pattern":  # the check's id, the file and the line: nothing of what matched
+                found = [dict({k: v for k, v in f.items() if k in ("file", "line")}, rule_id=check["check_id"], message="")
+                         for f in found]
             # a crash exits 1 too: never a refusal
             return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if found else ("error", [], 0)
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0
@@ -441,13 +838,21 @@ def run_all(payload):
     if len(files) > MAX_FILES:
         files = files[:MAX_FILES]
         notes.append("capped")
+    patterns = 0
     for raw in checks:
         check = valid(raw)
+        if check is not None and check["kind"] == "pattern":
+            patterns += 1
+            if patterns > MAX_PATTERN_CHECKS:
+                check = None
         if check is None:
             notes.append("not_run")
             continue
-        ruff = check["tool"] == "ruff"
-        extensions = CODED[check["name"]] if check["kind"] == "coded" else EXTENSIONS[check["tool"]]
+        pattern = check["kind"] == "pattern"
+        # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
+        ruff = check["tool"] == "ruff" or (pattern and check["rule"]["language"] == "python")
+        extensions = CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
+            if pattern else EXTENSIONS[check["tool"]]
         pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
         pack_folders = [("." if n == "" else n) for n in pack_folders]
         for name in check["folders"]:
@@ -475,7 +880,8 @@ def run_all(payload):
                 result["outcome"] = "tool_missing"
                 results.append(result)
                 continue
-            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left)
+            given = json.dumps({"check_id": check["check_id"], "rule": check["rule"]}).encode() if pattern else None
+            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left, given)
             if timed_out:
                 result["outcome"] = "timed_out"
                 exhausted = True
@@ -492,6 +898,20 @@ def run_all(payload):
 
 
 def main():
+    if sys.argv[1:2] == ["pattern"]:
+        try:
+            envelope = json.loads(sys.stdin.read())
+            if not (isinstance(envelope, dict) and pattern_ok(envelope.get("rule")) and envelope["rule"]["language"] == "python"
+                    and isinstance(envelope.get("check_id"), str) and NAME.fullmatch(envelope["check_id"])):
+                sys.stderr.write("error: not a Python pattern rule\n")
+                return 2
+            dash = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+            code, out, err = run_pattern_py(envelope, sys.argv[dash + 1:])
+        except Exception as error:  # the engine's own failure is an error, never a pass
+            code, out, err = 2, "", "error: %s" % error.__class__.__name__
+        sys.stdout.write(out)
+        sys.stderr.write(err + ("\n" if err else ""))
+        return code
     if sys.argv[1:2] == ["folders"]:
         try:
             folders = project_folders(sys.argv[2], json.loads(sys.stdin.read()))

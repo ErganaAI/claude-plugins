@@ -176,7 +176,7 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `cd`). On a branch that holds no change it is refused once with the path rules; the agent records its change and
   runs the command again. Any other command runs nothing and sends nothing. Only `shell` (`commit`, `push` or `pr`),
   the checkout's branch, origin without credentials and the sha256 of its root go; never the command line.
-- From 0.25.0 the checks of the rule packs on in your repository run when the agent pushes (DR-0402.D1 to DR-0406.D1).
+- From 0.25.0 the checks of the rule packs on in your repository run when the agent pushes (DR-0402.D1 to DR-0405.D1, DR-0456.D1).
   Ergana's answer to a push names each check (a tool and a result kind, or one of its own coded checks) and the folders it
   applies to; `scripts/pack-checks.py` builds every command line itself from templates it ships, runs nothing the server
   adds, uses no shell, and runs each check in its pack's folder, on the files the push changes (since the upstream
@@ -216,6 +216,7 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.25.9 the Next.js pack has two more coded checks, run with `node` and the folder's own `typescript`: `nextjs-layout-shared-ui` (an App Router page that renders the same header, navigation or sidebar as a sibling page while no layout they share renders it; it reads the sibling pages and layouts of the checked folder) and `nextjs-client-without-interactivity` (a `"use client"` file that renders markup with no hook, handler, ref, function prop or browser API, and whose local components need none either; error files, providers, re-exports and components of other packages pass; from 0.25.10 a styled-jsx `<style jsx>` file passes too, as styled-jsx works only in Client Components).
 - From 0.25.11 the Tailwind CSS v4 pack has 32 coded checks, `tailwind-<name>` in `pack-checks/`, all from one module (`pack-checks/lib/tailwind4.mjs`) run with `node`. Stylesheet checks read `.css` files and the `<style>` blocks of `.vue`, `.svelte` and `.astro` files with a parser of their own and need nothing else; markup checks read JSX with the folder's own `typescript` (none is tool missing) and `.html`, `.vue`, `.svelte` and `.astro` templates with a tag scanner. Each reads only the files it is given.
 - From 0.25.12 `tailwind-no-preprocessor` also reads plain `.css` files (they pass), so a project whose stylesheets are plain CSS proves the check.
+- From 0.26.0 a rule pack's check can be served as data with its pack (kind `pattern`, engine 1), so a new check reaches you at your next push with no plugin update. The plugin runs it with its own fixed engine: `scripts/pack-checks/pattern-engine.mjs` with the parser it embeds (`@babel/parser` 7.29.19 in `scripts/pack-checks/vendor/`, nothing installed or downloaded) on JavaScript and TypeScript, the standard library's `ast` on Python. The rule is a closed grammar the plugin checks in full before anything runs: it matches names in the code (calls, JSX tags and attributes, identifiers, imports, directives, file names), follows imports (relative and `tsconfig`/`jsconfig` `paths`) and importers up to four files deep, and compares sibling files; it never holds a regular expression, a module name, a path or a command, and never reads a string's value or a comment. The rule goes to the engine on stdin; the command line stays the plugin's own. A finding carries the check's id, the file and the line, never the code that matched. The engine reads only code files inside the checked folder (no dotfile or dot folder, no symlink out, at most 5 MB a file and 200 MB in all); past a limit, or on a changed file it cannot parse, the check is an error, never a pass or a refusal. At most 100 such checks run in a push.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
@@ -359,6 +360,7 @@ sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
 python3 tests/pack-checks.test.py
+python3 tests/pattern-checks.test.py
 sh tests/release.test.sh
 ```
 
