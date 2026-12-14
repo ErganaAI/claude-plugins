@@ -212,7 +212,7 @@ function readJs(file, text) {
   const elements = [];
   const strings = [];
   const root = { children: [] };
-  const visit = (n, parent) => {
+  const visit = (n, parent, cond = false) => {
     if (T.isJsxElement(n) || T.isJsxSelfClosingElement(n)) {
       const opening = T.isJsxElement(n) ? n.openingElement : n;
       const attrs = new Map();
@@ -232,7 +232,8 @@ function readJs(file, text) {
         if ((name === "className" || name === "class") && init) jsStrings(init, source, classStrings);
       }
       const el = { tag: opening.tagName.getText(source), attrs, strings: classStrings, classes: tokens(classStrings),
-                   line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1, parent, children: [] };
+                   line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1, parent, children: [],
+                   conditional: cond };
       if (parent) parent.children.push(el);
       else root.children.push(el);
       elements.push(el);
@@ -250,7 +251,10 @@ function readJs(file, text) {
       const callee = n.expression.getText(source);
       if (CLASS_FUNCTIONS.has(callee)) for (const arg of n.arguments) jsStrings(arg, source, strings);
     }
-    T.forEachChild(n, (c) => visit(c, parent));
+    // an element under a ?: or a && is one alternative: not a sure sibling of the others
+    const branch = T.isConditionalExpression(n) || (T.isBinaryExpression(n) &&
+      [T.SyntaxKind.AmpersandAmpersandToken, T.SyntaxKind.BarBarToken, T.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind));
+    T.forEachChild(n, (c) => visit(c, parent, cond || branch));
   };
   visit(source, null);
   return { elements, strings };
@@ -356,8 +360,9 @@ export function splitToken(token) {
       start = i + 1;
     }
   }
-  const utility = token.slice(start).replace(/^!/, "").replace(/!$/, "");
-  return { variants: parts, utility };
+  const last = token.slice(start);
+  const utility = last.replace(/^!/, "").replace(/!$/, "");
+  return { variants: parts, utility, important: utility !== last };
 }
 
 const plain = (el) => el.classes.map(splitToken).filter((t) => t.variants.length === 0).map((t) => t.utility);
@@ -383,8 +388,45 @@ export function utilityKey(utility) {
   if (/^text-(left|center|right|justify|start|end)$/.test(u)) return "text:align";
   if (/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\d+)$/.test(u)) return "font:weight";
   if (/^font-(sans|serif|mono)$/.test(u)) return "font:family";
-  const dash = u.lastIndexOf("-");
-  return dash > 0 ? u.slice(0, dash) : u;
+  const sized = u.match(/^(p[xytrblse]?|m[xytrblse]?|w|h|size|min-w|max-w|min-h|max-h|gap(?:-[xy])?|opacity|z|leading|tracking|rounded(?:-[trblse]{1,2})?)-[^-]+$/);
+  if (sized) return sized[1];
+  if (/^rounded$/.test(u)) return "rounded";
+  return null;
+}
+
+/** outline-<colour>, a theme token such as outline-ring/50 included: not a width, a style, an offset or none. */
+const outlineColor = (u) => /^outline-/.test(u) &&
+  !/^outline-(\d+|\[[\d.]+(px|rem|em)\]|\(length:[^)]*\)|none|hidden|solid|dashed|dotted|double|offset-.*)$/.test(u);
+
+let globalOutline = null;
+/** Whether a stylesheet of the folder gives every element an outline colour (shadcn's `* { @apply outline-ring/50 }`). */
+function globalOutlineColor() {
+  if (globalOutline !== null) return globalOutline;
+  globalOutline = false;
+  const skip = new Set(["node_modules", ".git", ".next", "dist", "out", "build", "coverage"]);
+  const queue = [folder];
+  let seen = 0;
+  while (queue.length && seen < 5000 && !globalOutline) {
+    const dir = queue.shift();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      seen++;
+      if (e.isDirectory() && !skip.has(e.name)) queue.push(path.join(dir, e.name));
+      else if (e.isFile() && /\.css$/i.test(e.name)) {
+        const text = fs.readFileSync(path.join(dir, e.name), "utf8");
+        if (/(^|[\s,}])\*\s*(,[^{]*)?\{[^}]*(@apply[^;}]*\boutline-(?!none|hidden|\d|offset)|outline-color\s*:)/m.test(text)) {
+          globalOutline = true;
+          break;
+        }
+      }
+    }
+  }
+  return globalOutline;
 }
 
 // -- the checks ----------------------------------------------------------------------------------------------------
@@ -397,6 +439,7 @@ const themeBlocks = (sheet) => {
 };
 const declsOf = (n) => (n.children || []).filter((c) => c.type === "decl");
 const hasRealDecl = (n) => declsOf(n).some((d) => !d.prop.startsWith("--"));
+const PLAIN_VAR = /^var\(\s*--[\w-]+\s*(,[^()]*)?\)$/;
 const THEME_DOT = /(?<![\w-])theme\(\s*["']?(?!--)[A-Za-z][\w-]*(?:\.|\[)/;
 
 function sheetCheck(fn) {
@@ -446,8 +489,8 @@ const CHECKS = {
   "tailwind-keyframes-outside-theme": sheetCheck((s) => {
     if (!s.tailwind) return [];
     const out = [];
+    const used = new Set(themeBlocks(s).flatMap(declsOf).filter((d) => d.prop.startsWith("--animate-")).flatMap((d) => d.value.split(/[\s,]+/)));
     for (const t of themeBlocks(s)) {
-      const used = new Set(declsOf(t).filter((d) => d.prop.startsWith("--animate-")).flatMap((d) => d.value.split(/[\s,]+/)));
       for (const k of t.children) {
         if (k.type === "at" && k.name === "keyframes" && !used.has(k.params.trim())) {
           out.push(at(k.line, `@keyframes ${k.params.trim()} inside @theme with no --animate token using it: ` +
@@ -461,12 +504,12 @@ const CHECKS = {
   "tailwind-theme-inline-references": sheetCheck((s) => (s.tailwind ? themeBlocks(s) : [])
     .filter((t) => !/\binline\b/.test(t.params))
     .flatMap((t) => declsOf(t).filter((d) => d.prop.startsWith("--") && !d.prop.startsWith("--color-") &&
-      /\bvar\(\s*--/.test(d.value)))
+      PLAIN_VAR.test(d.value)))
     .map((d) => at(d.line, `${d.prop} references another variable in a plain @theme: use @theme inline`))),
 
   "tailwind-color-inline-references": sheetCheck((s) => (s.tailwind ? themeBlocks(s) : [])
     .filter((t) => !/\binline\b/.test(t.params))
-    .flatMap((t) => declsOf(t).filter((d) => d.prop.startsWith("--color-") && /\bvar\(\s*--/.test(d.value)))
+    .flatMap((t) => declsOf(t).filter((d) => d.prop.startsWith("--color-") && PLAIN_VAR.test(d.value)))
     .map((d) => at(d.line, `${d.prop} references another variable in a plain @theme: use @theme inline`))),
 
   "tailwind-breakpoint-units": sheetCheck((s) => {
@@ -562,7 +605,7 @@ const CHECKS = {
   "tailwind-theme-function-var": sheetCheck((s) => {
     const out = [];
     walk(s.root, (n) => {
-      if (n.type === "decl" && /(?<![\w-])theme\(/.test(n.value)) {
+      if (n.type === "decl" && [...n.value.matchAll(/(?<![\w.-])theme\(([^)]*)\)/g)].some((m) => !/\/|\sinline\b/.test(m[1]))) {
         out.push(at(n.line, "theme() where var() can be used: write var(--...) instead"));
       }
     });
@@ -582,7 +625,8 @@ const CHECKS = {
   "tailwind-no-tailwind-directives": sheetCheck((s) => {
     const out = [];
     walk(s.root, (n) => {
-      if (n.type === "at" && n.name === "tailwind" && /^(base|components|utilities)\b/.test(n.params)) {
+      if (n.type === "at" && n.name === "tailwind" && (/^(base|components)\b/.test(n.params) ||
+          (/^utilities\b/.test(n.params) && /@tailwind\s+(base|components)\b/.test(s.text)))) {
         out.push(at(n.line, `@tailwind ${n.params}: v4 loads Tailwind with @import "tailwindcss"`));
       }
     });
@@ -600,7 +644,7 @@ const CHECKS = {
     let first = null;
     walk(s.root, (n) => {
       if (n.type !== "at") return;
-      if (n.name === "reference") reference = true;
+      if (n.name === "reference" || (n.name === "import" && /\breference\s*$/.test(n.params))) reference = true;
       if ((n.name === "apply" || n.name === "variant") && !first) first = n;
     });
     return first && !reference
@@ -613,7 +657,7 @@ const CHECKS = {
     let first = null;
     walk(s.root, (n) => {
       if (n.type !== "at") return;
-      if (n.name === "reference") reference = true;
+      if (n.name === "reference" || (n.name === "import" && /\breference\s*$/.test(n.params))) reference = true;
       if (n.name === "apply" && !first && n.params.split(/\s+/).some((t) => /[-:]/.test(t))) first = n;
     });
     return first && !reference
@@ -623,7 +667,7 @@ const CHECKS = {
   "tailwind-no-preprocessor": (ctx) => {
     const blocks = PRE_EXT.test(ctx.file) ? [{ text: ctx.text, line: 1 }]
       : SFC_EXT.test(ctx.file) ? styleBlocks(ctx.text).filter((b) => /^(scss|sass|less|stylus|styl)$/.test(b.lang)) : [];
-    const feature = /@(apply|tailwind|theme|variant|custom-variant|utility|reference|config|plugin|source)\b|\btheme\(|--value\(|@import\s+["']tailwindcss/;
+    const feature = /@(apply|tailwind|theme|variant|custom-variant|utility|reference)\b|(?<![\w.$-])theme\(\s*["']?(?:--|colors|spacing|screens|fontSize|borderRadius)|--value\(|@import\s+["']tailwindcss/;
     const out = [];
     for (const b of blocks) {
       const text = b.text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
@@ -661,7 +705,7 @@ const CHECKS = {
     return out;
   }),
 
-  "tailwind-escaped-underscore-string-raw": stringCheck((s) => (s.escapes && /\\_/.test(s.raw)
+  "tailwind-escaped-underscore-string-raw": stringCheck((s) => (s.escapes && /(^|[^\\])(\\\\)*\\_/.test(s.raw)
     ? [at(s.line, "\\_ in a JavaScript string loses its backslash: write the class with String.raw")] : [])),
 
   "tailwind-ambiguous-variable-type": stringCheck((s) => s.text.split(/\s+/).filter(Boolean)
@@ -685,7 +729,7 @@ const CHECKS = {
     .map((u) => at(s.line, `${u}: v4 no longer turns commas into spaces; separate the parts with underscores`))),
 
   "tailwind-peer-before-target": elementCheck((el) => {
-    if (!el.parent) return [];
+    if (!el.parent || el.conditional) return [];
     const wanted = new Set();
     for (const t of el.classes) {
       for (const v of splitToken(t).variants) {
@@ -694,7 +738,7 @@ const CHECKS = {
       }
     }
     const out = [];
-    const siblings = el.parent.children;
+    const siblings = el.parent.children.filter((c) => c === el || !c.conditional);
     const index = siblings.indexOf(el);
     for (const marker of wanted) {
       const has = (s) => s.classes.includes(marker);
@@ -709,8 +753,9 @@ const CHECKS = {
     const parentStar = el.parent ? el.parent.classes.map(splitToken)
       .filter((t) => t.variants.length === 1 && t.variants[0] === "*").map((t) => t.utility) : [];
     if (!parentStar.length) return [];
-    const keys = new Map(parentStar.map((u) => [utilityKey(u), u]));
-    return plain(el).filter((u) => keys.has(utilityKey(u)) && keys.get(utilityKey(u)) !== u)
+    const keys = new Map(parentStar.map((u) => [utilityKey(u), u]).filter(([k]) => k));
+    const own = el.classes.map(splitToken).filter((t) => t.variants.length === 0 && !t.important).map((t) => t.utility);
+    return own.filter((u) => utilityKey(u) && keys.has(utilityKey(u)) && keys.get(utilityKey(u)) !== u)
       .map((u) => at(el.line, `${u} does not override the parent's *:${keys.get(utilityKey(u))}: same specificity, ` +
         "the child rule comes later"));
   }),
@@ -728,6 +773,7 @@ const CHECKS = {
   }),
 
   "tailwind-hidden-attribute-display": elementCheck((el) => {
+    if (!/^[a-z][a-z0-9-]*$/.test(el.tag)) return [];
     const hidden = el.attrs.get("hidden");
     if (hidden === undefined || hidden === false || typeof hidden === "object" || hidden === "until-found") return [];
     const display = el.classes.map(splitToken).find((t) => t.variants.length === 0 && DISPLAY.has(t.utility));
@@ -737,8 +783,9 @@ const CHECKS = {
   "tailwind-outline-color-base": elementCheck((el) => {
     const toks = el.classes.map(splitToken);
     if (!toks.some((t) => t.variants.length === 0 && /^transition(-colors)?$/.test(t.utility))) return [];
-    if (toks.some((t) => t.variants.length === 0 && colorUtility(t.utility, "outline"))) return [];
-    const state = toks.find((t) => t.variants.length > 0 && colorUtility(t.utility, "outline"));
+    if (toks.some((t) => t.variants.length === 0 && outlineColor(t.utility))) return [];
+    const state = toks.find((t) => t.variants.length > 0 && outlineColor(t.utility));
+    if (state && globalOutlineColor()) return [];
     return state ? [at(el.line, `${state.variants.join(":")}:${state.utility} with no base outline colour: it fades from the default`)] : [];
   }),
 
@@ -753,10 +800,10 @@ const CHECKS = {
 
   "tailwind-transition-list-transform": elementCheck((el) => {
     const toks = el.classes.map(splitToken);
-    const list = toks.find((t) => /^transition-\[[^\]]*\btransform\b[^\]]*\]$/.test(t.utility));
+    const list = toks.find((t) => /^transition-\[(?:[^\]]*,)?\s*transform\s*(?:,[^\]]*)?\]$/.test(t.utility));
     if (!list) return [];
     const named = new Set(list.utility.slice(12, -1).split(",").map((p) => p.trim()));
-    const missing = [...new Set(toks.map((t) => (t.utility.match(/^-?(rotate|scale|translate)-/) || [])[1]).filter(Boolean))]
+    const missing = [...new Set(toks.filter((t) => t.variants.length > 0).map((t) => (t.utility.match(/^-?(rotate|scale|translate)-/) || [])[1]).filter(Boolean))]
       .filter((p) => !named.has(p));
     return missing.length ? [at(el.line, `${list.utility}: ${missing.join(", ")} no longer set transform; ` +
       "name those properties")] : [];

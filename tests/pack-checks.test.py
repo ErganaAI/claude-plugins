@@ -1222,8 +1222,8 @@ TAILWIND = {
                            "export const A = () => <a className=\"outline outline-transparent transition-colors hover:outline-blue-500\" />;\n"),
     "transform-none-reset": ("a.tsx", "export const A = () => <img className=\"scale-110 hover:transform-none\" />;\n",
                              "export const A = () => <img className=\"scale-110 hover:scale-none\" />;\n"),
-    "transition-list-transform": ("a.tsx", "export const A = () => <b className=\"scale-100 transition-[opacity,transform]\" />;\n",
-                                  "export const A = () => <b className=\"scale-100 transition-[opacity,transform,scale]\" />;\n"),
+    "transition-list-transform": ("a.tsx", "export const A = () => <b className=\"scale-100 hover:scale-105 transition-[opacity,transform]\" />;\n",
+                                  "export const A = () => <b className=\"scale-100 hover:scale-105 transition-[opacity,transform,scale]\" />;\n"),
 }
 check("the Tailwind table covers every tailwind- check", sorted("tailwind-" + n for n in TAILWIND)
       == sorted(n for n in pc.CODED if n.startswith("tailwind-")))
@@ -1241,6 +1241,33 @@ if have_ts:
             check("tailwind-%s: %s exits %d" % (n, "faulty" if code else "correct", code),
                   p.returncode == code and ids == ({"tailwind-" + n} if code else set()), (p.returncode, p.stdout, p.stderr))
             os.remove(os.path.join(tw, name))
+    #: code the review found flagged wrongly once (name: (file, text)): each passes
+    passes = [
+        ("theme-function-var", "a.css", ".s { color: theme(--color-red-500 / 50%); }"),
+        ("no-tailwind-directives", "a.css", TW + "@tailwind utilities source(none);"),
+        ("no-preprocessor", "a.scss", "@use '@angular/material' as mat;\n$t: mat.define-light-theme((color: x));"),
+        ("theme-inline-references", "a.css", TW + "@theme { --spacing-gutter: calc(var(--spacing) * 4); }"),
+        ("color-inline-references", "a.css", TW + "@theme { --color-b: color-mix(in oklab, var(--color-blue-500) 80%, white); }"),
+        ("keyframes-outside-theme", "a.css", TW + "@theme { @keyframes s2 { to { opacity: 0; } } }\n@theme inline { --animate-s2: s2 1s; }"),
+        ("child-variant-override", "a.tsx", "export const A = () => <div className=\"*:flex-1 *:p-4\"><b className=\"flex-col !p-2\" /></div>;\n"),
+        ("transition-list-transform", "a.tsx", "export const A = () => <b className=\"-translate-x-1/2 transition-[opacity,transform]\" />;\n"),
+        ("escaped-underscore-string-raw", "a.tsx", "export const A = () => <i className={cn(\"content-['a\\\\_b']\")} />;\n"),
+        ("hidden-attribute-display", "a.tsx", "export const A = () => <Column hidden className=\"flex\" />;\n"),
+        ("peer-before-target", "a.tsx", "export const A = ({ o }) => <div>{o ? <i className=\"peer-checked:x\" /> : <b className=\"peer\" />}</div>;\n"),
+        ("isolated-styles-reference", "a.module.css", "@import \"../app.css\" reference;\n.c { @apply p-4; }"),
+    ]
+    for n, name, text in passes:
+        write(os.path.join(tw, name), text)
+        p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-" + n + ".mjs"), tw, name)
+        check("tailwind-%s passes %s" % (n, text[:60]), p.returncode == 0, (p.returncode, p.stdout, p.stderr))
+        os.remove(os.path.join(tw, name))
+    write(os.path.join(tw, "base.css"), TW + "@layer base { * { @apply border-border outline-ring/50; } }")
+    write(os.path.join(tw, "a.tsx"), "export const A = () => <a className=\"transition-colors focus-visible:outline-red-500\" />;\n")
+    p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-outline-color-base.mjs"), tw, "a.tsx")
+    check("tailwind-outline-color-base: a stylesheet giving every element an outline colour passes", p.returncode == 0,
+          (p.returncode, p.stdout))
+    os.remove(os.path.join(tw, "base.css"))
+    os.remove(os.path.join(tw, "a.tsx"))
     write(os.path.join(tw, "x.css"), ".a { color: red; }")
     p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-theme-top-level.mjs"), tw, "../outside.css")
     check("tailwind check: a file outside the folder is its own error, exit 2", p.returncode == 2, (p.returncode, p.stderr))
