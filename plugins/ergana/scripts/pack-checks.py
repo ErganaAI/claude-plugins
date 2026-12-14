@@ -18,6 +18,14 @@ that folder's (a root's check never takes a nested project's files; a Ruff check
 deepest of the check's own folders that holds it) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
+
+Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs and .vue files) through the folder's package manager; Ruff
+(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
+(squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
+folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
+(a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
+parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
+check `failed`.
 """
 import glob
 import json

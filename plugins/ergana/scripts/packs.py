@@ -1,7 +1,10 @@
 """Where a rule pack applies in a checkout, from its `applies_to` as Ergana's plugin_settings gives it (DR-0404.D1):
 a folder holds the file it names (a plain file name), within its depth, under no ignored folder, and that file (JSON,
 or TOML when the Python running has tomllib) is an object with one of its `json_has_any` keys; a TOML file this Python
-cannot read counts as holding them. pack-install.py's probe and pack-checks.py's `folders` both use it.
+cannot read counts as holding them (before Python 3.11 a pyproject.toml that exists matches the pack's keys, and
+pack-install.py's session-start probe reports no state for it). The Python packs find their projects by that
+pyproject.toml; pack-checks.py then runs ESLint (with .vue files), Ruff (.venv/bin/ruff, --force-exclude) and Squawk
+(node_modules/.bin/squawk), the last two only when the project has them. pack-install.py's probe and pack-checks.py's `folders` both use it.
 
 The scripts run under `python3 -I`, which keeps their own folder off sys.path: each loads this file by its path
 (`load_packs`), never by name. Python 3.9, standard library only.
