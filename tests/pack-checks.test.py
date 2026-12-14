@@ -1268,6 +1268,14 @@ if have_ts:
         p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-" + n + ".mjs"), tw, name)
         check("tailwind-%s passes %s" % (n, text[:60]), p.returncode == 0, (p.returncode, p.stdout, p.stderr))
         os.remove(os.path.join(tw, name))
+    p = subprocess.run([sys.executable, "-c", "import importlib.util as u; s = u.spec_from_file_location('p', %r); "
+                        "m = u.module_from_spec(s); s.loader.exec_module(m); print('.css' in m.CODED['tailwind-no-preprocessor'])"
+                        % CHECKS], capture_output=True, text=True)
+    check("tailwind-no-preprocessor also reads plain .css files, which pass", p.stdout.strip() == "True", p.stdout)
+    write(os.path.join(tw, "plain.css"), ".t { display: flex; }")
+    p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-no-preprocessor.mjs"), tw, "plain.css")
+    check("tailwind-no-preprocessor: a plain .css file passes", p.returncode == 0, (p.returncode, p.stdout))
+    os.remove(os.path.join(tw, "plain.css"))
     write(os.path.join(tw, "base.css"), TW + "@layer base { * { @apply border-border outline-ring/50; } }")
     write(os.path.join(tw, "a.tsx"), "export const A = () => <a className=\"transition-colors focus-visible:outline-red-500\" />;\n")
     p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-outline-color-base.mjs"), tw, "a.tsx")
