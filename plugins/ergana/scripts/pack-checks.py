@@ -41,6 +41,7 @@ check's id, the file and the line, nothing of what matched. At most MAX_PATTERN_
 import ast
 import glob
 import json
+import math
 import os
 import posixpath
 import re
@@ -117,19 +118,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # ---- pattern checks: rules served as data (engine 1), a closed grammar (pattern-engine.mjs's header) ----
-#: The pattern engine this plugin runs, and the server's first plugin version for it (app/rule_packs/checks.py).
-ENGINE = 1
+#: The pattern engines this plugin runs, and the server's first plugin version for them (app/rule_packs/checks.py).
+#: Engine 2 is engine 1 plus value matchers (literals, call arguments, object properties) on JavaScript only (V3).
+ENGINES = (1, 2)
 #: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
 MAX_RULE_CHARS = 32768
 MAX_RULE_DEPTH = 12
 MAX_TEXT = 200
 MAX_LIST = 200
+MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
+MAX_SAFE = 2 ** 53 - 1
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
          "python": ("none", "true", "false", "string")}
+VALUE_KINDS = ("string", "number", "boolean", "null", "template", "concatenation", "object", "array", "function",
+               "identifier", "member", "call")
 PAIR_DIRS = ("parent_children", "parent", "children")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
 
@@ -173,6 +179,65 @@ def _str_ok(m, d):
     return False
 
 
+#: Engine 2's value grammar (pattern-values.mjs's header), accepted only in a rule of engine 2 on JavaScript. VALUES is
+#: None when the rule being checked does not allow it, else the count of literals and names so far (V1).
+VALUES = None
+
+
+def _vlist(v):
+    return isinstance(v, list) and 1 <= len(v) <= MAX_ENTRIES
+
+
+def _vcount(n):
+    """Count n literals or names against the whole rule's limit."""
+    VALUES[0] += n
+    return VALUES[0] <= MAX_ENTRIES
+
+
+def _int(v, low, high):
+    return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
+
+
+def _literal(v):
+    if isinstance(v, str):
+        return len(v) <= MAX_TEXT
+    if isinstance(v, bool) or v is None:
+        return True
+    return isinstance(v, (int, float)) and math.isfinite(v) and abs(v) <= MAX_SAFE
+
+
+def _names(v):
+    return _vlist(v) and all(_text(x) for x in v) and _vcount(len(v))
+
+
+def _value(v, d):
+    """A value matcher V: a literal, a kind, an object's properties, not, any."""
+    if VALUES is None or d > MAX_RULE_DEPTH or not _one(v):
+        return False
+    (op, a), = v.items()
+    if op == "literal":
+        return _vlist(a) and all(_literal(x) for x in a) and _vcount(len(a))
+    if op == "kind":
+        return a in VALUE_KINDS
+    if op == "object":
+        prop = lambda x: _shape(x, ("name",), ("present", "is")) and _names(x["name"]) and _flag(x.get("present", True)) \
+            and (x.get("present", True) or "is" not in x) and ("is" not in x or _value(x["is"], d + 1))  # noqa: E731
+        return _shape(a, ("props",)) and _vlist(a["props"]) and all(prop(x) for x in a["props"])
+    if op == "not":
+        return _value(a, d + 1)
+    return op == "any" and _vlist(a) and all(_value(x, d + 1) for x in a)
+
+
+def _args(a):
+    """The conditions on a call's arguments G: an index 0-19, present, is."""
+    def one(g):
+        if not _shape(g, (), ("index", "present", "is")) or ("index" in g and not _int(g["index"], 0, MAX_ENTRIES - 1)) \
+                or not _flag(g.get("present", True)) or ("is" in g and not _value(g["is"], 1)):
+            return False
+        return ("index" in g or "is" in g) and (g.get("present", True) or ("index" in g and "is" not in g))
+    return VALUES is not None and _vlist(a) and all(one(g) for g in a)
+
+
 def _one(v):
     return isinstance(v, dict) and len(v) == 1
 
@@ -202,12 +267,15 @@ def _node_ok(q, lang, d):
         return False
     kinds = KINDS["js"]
     if op == "call":
-        return _shape(a, ("callee",)) and s(a["callee"])
+        return _shape(a, ("callee",), ("args",)) and s(a["callee"]) and ("args" not in a or _args(a["args"]))
+    if op == "property":
+        return VALUES is not None and _shape(a, ("name",), ("is",)) and _names(a["name"]) and ("is" not in a or _value(a["is"], 1))
     if op == "jsx":
         if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread")):
             return False
-        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not")) and s(x["name"]) \
-            and _flag(x.get("present", True)) and x.get("value", "none") in kinds and x.get("value_not", "none") in kinds  # noqa: E731
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is")) and s(x["name"]) \
+            and _flag(x.get("present", True)) and x.get("value", "none") in kinds and x.get("value_not", "none") in kinds \
+            and ("is" not in x or _value(x["is"], 1))  # noqa: E731
         ti = a.get("tag_import")
         return all(s(a[k]) for k in ("tag", "tag_last") if k in a) and _flag(a.get("spread", True)) \
             and (ti is None or (_shape(ti, ("from", "name")) and s(ti["from"]) and s(ti["name"]))) \
@@ -215,8 +283,8 @@ def _node_ok(q, lang, d):
     if op in ("fragment", "export_from", "heritage"):
         return a == {}
     if op == "attr":
-        return _shape(a, (), ("name", "tag", "value")) and all(s(a[k]) for k in ("name", "tag") if k in a) \
-            and a.get("value", "none") in kinds
+        return _shape(a, (), ("name", "tag", "value", "is")) and all(s(a[k]) for k in ("name", "tag") if k in a) \
+            and a.get("value", "none") in kinds and ("is" not in a or _value(a["is"], 1))
     if op == "child":
         return _shape(a, ("value",)) and a["value"] in kinds
     if op == "identifier":
@@ -258,16 +326,19 @@ def _file_ok(p, lang, d):
 
 
 def pattern_ok(rule):
-    """A rule of engine 1's closed grammar, within its limits; anything else is never run."""
+    """A rule of engine 1's or 2's closed grammar, within its limits; anything else is never run."""
+    global VALUES
+    VALUES = None
     try:
         if len(json.dumps(rule)) > MAX_RULE_CHARS:
             return False
     except (TypeError, ValueError):
         return False
-    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or rule["engine"] != ENGINE \
-            or isinstance(rule["engine"], bool) or rule["language"] not in tuple(LANGUAGES):
+    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or not _int(rule["engine"], 1, 2) \
+            or rule["engine"] not in ENGINES or rule["language"] not in tuple(LANGUAGES):
         return False
     lang = rule["language"]
+    VALUES = [0] if rule["engine"] == 2 and lang == "js" else None
     files = rule["files"]
     if not _shape(files, ("extensions",), ("name",)) or not _list(files["extensions"], lambda e: e in LANGUAGES[lang]) \
             or ("name" in files and not _str_ok(files["name"], 1)):
@@ -499,8 +570,8 @@ def valid(check):
             return None
         rules = []
     elif kind == "pattern":
-        if set(check) - COMMON_KEYS - {"engine", "rule"} or check.get("engine") != ENGINE \
-                or isinstance(check.get("engine"), bool) or check.get("result") != "exit_code" or not pattern_ok(check.get("rule")):
+        if set(check) - COMMON_KEYS - {"engine", "rule"} or not _int(check.get("engine"), 1, 2) or check.get("result") != "exit_code" \
+                or not pattern_ok(check.get("rule")) or check["engine"] != check["rule"]["engine"]:
             return None
         rules = []
     else:

@@ -506,13 +506,116 @@ for why, report, want in boundary:
     p = engine(folder, js(report), ["a.tsx"])
     check("boundary engine: %s exits %s" % (why, "2 with no finding" if want == 2 else "0 or 1"),
           (p.returncode == 2 and not p.stdout.strip()) if want == 2 else p.returncode in (0, 1), (p.returncode, p.stdout, p.stderr))
+def js2(report, **extra):
+    return dict(js(report), engine=2, **extra)
+
+
 for why, report, want in boundary:
-    if want != 2:
-        continue
     top = repo(WEB, {"web/a.tsx": "f(1)\nuseX()\n"})
-    out, by = results(top, [pattern(report, "edge"), pattern(HOOK, "hook")])
-    check("boundary pack-checks.py: %s is not run" % why, "edge" not in by and "not_run" in out.get("notes", [])
+    out, by = results(top, [pattern(js2(report), "edge", engine=2), pattern(HOOK, "hook")])
+    if want == 2:
+        check("boundary pack-checks.py: %s is not run" % why, "edge" not in by and "not_run" in out.get("notes", [])
+              and by.get("hook", {}).get("outcome") == "failed", out)
+    else:
+        check("boundary pack-checks.py: %s runs" % why, "edge" in by and "not_run" not in out.get("notes", []), out)
+
+# -- engine 2: the plugin's grammar check (V3, V9, V11), by pack-checks.py -----------------------------------------------
+CALL = call("set", arg(0, lit("trust proxy")), arg(1, lit(True)))
+GOOD2 = {
+    "call args": js2(CALL),
+    "kind and not": js2(call("f", arg(0, {"not": {"kind": "string"}}), arg(1, {"any": [lit(None, 1.5, -3), {"kind": "number"}]}))),
+    "present false": js2(call("f", arg(2, present=False))),
+    "object props": js2(call("session", arg(0, obj(prop("secure", lit(False)), prop("a", present=False))))),
+    "jsx attr is": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "src"}, "is": lit("/a.svg")}]}}}),
+    "attr is": js2({"node": {"attr": {"name": {"equals": "disabled"}, "is": lit(True)}}}),
+    "property": js2({"node": {"property": {"name": ["ssr"], "is": lit(False)}}}),
+    "an empty literal string": js2(call("f", arg(0, lit("")))),
+    "the safe integer limits": js2(call("f", arg(0, lit(9007199254740991, -9007199254740991)))),
+    "engine 2 with no new field": js2({"node": {"call": {"callee": {"equals": "f"}}}}),
+    "engine 2 on python with no new field": dict(py({"node": {"call": {"callee": {"equals": "f"}}}}), engine=2),
+}
+VALUE = lambda v: js2(call("f", arg(0, v)))  # noqa: E731
+BAD2 = {
+    "a string matcher inside literal": VALUE(lit({"prefix": "x"})),
+    "a list inside literal": VALUE(lit([1])),
+    "an object inside literal": VALUE(lit({"a": 1})),
+    "an empty literal": VALUE(lit()),
+    "NaN": VALUE(lit(float("nan"))),
+    "Infinity": VALUE(lit(float("inf"))),
+    "-Infinity": VALUE(lit(float("-inf"))),
+    "9007199254740993": VALUE(lit(9007199254740993)),
+    "-9007199254740993": VALUE(lit(-9007199254740993)),
+    "9007199254740992.0": VALUE(lit(9007199254740992.0)),
+    "1e300": VALUE(lit(1e300)),
+    "a literal string of 201 code points": VALUE(lit("x" * 201)),
+    "an unknown kind": VALUE({"kind": "regexp"}),
+    "a kind that is a list": VALUE({"kind": ["string"]}),
+    "a value with two fields": VALUE({"kind": "string", "literal": ["a"]}),
+    "an unknown matcher": VALUE({"prefix": "a"}),
+    "an empty any": VALUE({"any": []}),
+    "a not that is a list": VALUE({"not": [lit(1)]}),
+    "an empty props": VALUE(obj()),
+    "an unknown field in a prop": VALUE(obj({"name": ["a"], "regex": "x"})),
+    "a prop with no name": VALUE(obj({"present": True})),
+    "a prop name that is a string matcher": VALUE(obj({"name": {"equals": "a"}})),
+    "a prop name that is a bare string": VALUE(obj({"name": "a"})),
+    "an empty prop name": VALUE(obj({"name": [""]})),
+    "an absent prop with a value": VALUE(obj(prop("a", lit(1), present=False))),
+    "a prop present that is not a boolean": VALUE(obj({"name": ["a"], "present": 1})),
+    "a string matcher as a property name": js2({"node": {"property": {"name": {"equals": "ssr"}}}}),
+    "a property with an unknown field": js2({"node": {"property": {"name": ["a"], "regex": "x"}}}),
+    "a property with no name": js2({"node": {"property": {"is": lit(1)}}}),
+    "an argument index of 20": js2(call("f", arg(20, lit(1)))),
+    "an argument index of -1": js2(call("f", arg(-1, lit(1)))),
+    "an argument index of true": js2(call("f", {"index": True, "is": lit(1)})),
+    "an argument index of 1.0": js2(call("f", {"index": 1.0, "is": lit(1)})),
+    "an argument index of a string": js2(call("f", {"index": "0", "is": lit(1)})),
+    "an unknown field in an argument": js2(call("f", {"index": 0, "regex": "x"})),
+    "an argument condition with nothing": js2(call("f", {})),
+    "an absent argument with no index": js2(call("f", {"present": False})),
+    "an absent argument with a value": js2(call("f", arg(0, lit(1), present=False))),
+    "no argument conditions": js2({"node": {"call": {"callee": {"equals": "f"}, "args": []}}}),
+    "21 argument conditions": js2(call("f", *[arg(i % 20, lit(i)) for i in range(21)])),
+    "args that is a table": js2({"node": {"call": {"callee": {"equals": "f"}, "args": {"index": 0}}}}),
+    "21 literals across the rule": js2(many(21, 3)),
+    "values nested deeper than the limit": VALUE(json.loads('{"not": ' * 13 + '{"kind": "string"}' + "}" * 13)),
+    "an unknown field in a jsx attr": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "regex": "x"}]}}}),
+    "a jsx attr is that is a string": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": "x"}]}}}),
+    "an attr is that is a list": js2({"node": {"attr": {"name": {"equals": "a"}, "is": [lit(1)]}}}),
+    "engine 3": dict(js2(CALL), engine=3),
+    "engine true": dict(js2(CALL), engine=True),
+    "engine as a string": dict(js2(CALL), engine="2"),
+    "engine 2.0": dict(js2(CALL), engine=2.0),
+    "a new field in an engine 1 rule (call args)": js(CALL),
+    "a new field in an engine 1 rule (jsx attr is)": js({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": lit(1)}]}}}),
+    "a new field in an engine 1 rule (attr is)": js({"node": {"attr": {"name": {"equals": "a"}, "is": lit(1)}}}),
+    "a new field in an engine 1 rule (property)": js({"node": {"property": {"name": ["a"]}}}),
+    "a new field in a python rule (args)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "args": [arg(0, lit(1))]}}}), engine=2),
+    "a new field in a python rule (property)": dict(py({"node": {"property": {"name": ["a"]}}}), engine=2),
+    "a new field in a python rule (is on a keyword)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
+        {"name": {"equals": "a"}, "is": lit(1)}]}}}), engine=2),
+}
+top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/a.tsx": "set('trust proxy', true)\n", "web/p.py": "f()\n"})
+for why, rule in GOOD2.items():
+    out, by = results(top, [pattern(rule, "ok", engine=2)])
+    check("engine 2: %s runs" % why, "ok" in by and "not_run" not in out.get("notes", []), out)
+out, by = results(top, [pattern(GOOD2["call args"], "ok", engine=2)])
+check("engine 2: the call-args rule runs and reports its finding", by.get("ok", {}).get("outcome") == "failed", out)
+for why, rule in BAD2.items():
+    check_engine = 2 if rule.get("engine") in (2, 3, True, "2", 2.0) else 1
+    out, by = results(top, [pattern(rule, "bad", engine=check_engine), pattern(HOOK, "hook")])
+    check("abuse: %s is not run (not_run)" % why, "bad" not in by and "not_run" in out.get("notes", [])
           and by.get("hook", {}).get("outcome") == "failed", out)
+for why, rule, engine_of_check in (("a check of engine 1 holding a rule of engine 2", js2(CALL), 1),
+                                   ("a check of engine 2 holding a rule of engine 1", js(HOOK["report"]), 2),
+                                   ("a check of engine 2 holding a rule of engine 1 with a new field", js(CALL), 2),
+                                   ("a check of engine 3", js2(CALL), 3), ("a check of engine true", js2(CALL), True),
+                                   ("a check of engine 2.0", js2(CALL), 2.0)):
+    out, by = results(top, [pattern(rule, "bad", engine=engine_of_check), pattern(HOOK, "hook")])
+    check("abuse: %s is not run" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("hook", {}).get("outcome") == "failed", out)
+out, by = results(top, [pattern(HOOK, "h1", engine=1), pattern(js2(HOOK["report"]), "h2", engine=2)])
+check("engine 1 and engine 2 checks run side by side", "h1" in by and "h2" in by and "not_run" not in out.get("notes", []), out)
 
 print()
 if failed:
