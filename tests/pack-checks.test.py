@@ -427,6 +427,121 @@ if have_ts:
                                                          text=True).stdout == before)
 else:
     print("skip image check fixtures: no typescript package (set ERGANA_TEST_TYPESCRIPT)")
+# -- 7b the coded layout and client-boundary checks -------------------------------------------------------------
+LAYOUT = os.path.join(SCRIPTS, "pack-checks", "nextjs-layout-shared-ui.mjs")
+CLIENT = os.path.join(SCRIPTS, "pack-checks", "nextjs-client-without-interactivity.mjs")
+
+
+def coded(script, folder, *files):
+    return subprocess.run(["node", script, "--"] + list(files), cwd=folder, capture_output=True, text=True,
+                          env={"PATH": REAL_PATH, "HOME": HOME})
+
+
+if have_ts:
+    nx = os.path.join(TMP, "nx")
+    write(os.path.join(nx, "package.json"), "{}")
+    os.makedirs(os.path.join(nx, "node_modules"))
+    os.symlink(TS, os.path.join(nx, "node_modules", "typescript"))
+    side = 'import Sidebar from "../Sidebar"\n'
+    for n, t in {
+        "app/settings/Sidebar.tsx": "export default function Sidebar() { return <aside>menu</aside> }\n",
+        "app/settings/account/page.tsx": side + 'import PageHeader from "../PageHeader"\nexport default function P() '
+                                         '{ return <div><Sidebar /><PageHeader title="Account" /></div> }\n',
+        "app/settings/flag/page.tsx": side + "export default function P() { return <div><Sidebar /><h1>Profile</h1></div> }\n",
+        "app/settings/title/page.tsx": 'import PageHeader from "../PageHeader"\nexport default function P() '
+                                       '{ return <PageHeader title="Billing" /> }\n',
+        "app/settings/Sidebar.test.tsx": "",
+        "app/shop/layout.tsx": 'import Sidebar from "../settings/Sidebar"\nexport default function L({ children }) '
+                               '{ return <div><Sidebar />{children}</div> }\n',
+        "app/shop/a/page.tsx": 'import Sidebar from "../../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
+        "app/shop/b/page.tsx": 'import Sidebar from "../../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
+        "app/solo/page.tsx": 'import Sidebar from "../settings/Sidebar"\nexport default function P() { return <Sidebar /> }\n',
+        "pages/x.tsx": side + "export default function P() { return <Sidebar /> }\n",
+        "app/settings/flag/Nav.tsx": side + "export default function N() { return <Sidebar /> }\n",
+    }.items():
+        write(os.path.join(nx, n), t)
+    p = coded(LAYOUT, nx, "app/settings/flag/page.tsx")
+    out = json.loads(p.stdout or "[]")
+    msgs_ = [m for f in out for m in f["messages"]]
+    check("layout check: a Sidebar its sibling page renders, no layout: flagged once, exit 1", p.returncode == 1
+          and len(msgs_) == 1 and msgs_[0]["ruleId"] == "nextjs-layout-shared-ui" and "account/page.tsx" in msgs_[0]["message"],
+          (p.returncode, p.stdout, p.stderr))
+    for n, why in (("app/settings/title/page.tsx", "a header whose props differ"), ("app/shop/a/page.tsx", "the layout renders it"),
+                   ("app/solo/page.tsx", "no sibling page renders it"), ("pages/x.tsx", "not under app/"),
+                   ("app/settings/flag/Nav.tsx", "not a page file")):
+        p = coded(LAYOUT, nx, n)
+        check("layout check: not reported (%s)" % why, p.returncode == 0 and "nextjs-layout-shared-ui" not in p.stdout,
+              (p.returncode, p.stdout, p.stderr))
+    p = coded(LAYOUT, nx, "../outside.tsx")
+    check("layout check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
+
+    uc = '"use client"\n'
+    for n, t in {
+        "c/static.tsx": uc + 'import Link from "next/link"\nexport default function S() { return <p><Link href="/">a</Link></p> }\n',
+        "c/hook.tsx": uc + 'import { useState } from "react"\nexport default function S() { const [n] = useState(0); return <p>{n}</p> }\n',
+        "c/member.tsx": uc + 'import React from "react"\nexport default function S() { React.useEffect(() => {}); return <p /> }\n',
+        "c/handler.tsx": uc + 'export default function S() { return <button onClick={() => 1}>x</button> }\n',
+        "c/browser.tsx": uc + 'export default function S() { return <p>{window.innerWidth}</p> }\n',
+        "c/shadow.tsx": uc + 'export default function S({ location }) { return <p>{location}</p> }\n',
+        "c/fnprop.tsx": uc + 'import Table from "./Table"\nexport default function S() { return <Table format={(x) => x} /> }\n',
+        "c/Table.tsx": 'export default function Table({ format }) { return <p>{format(1)}</p> }\n',
+        "c/lib.tsx": uc + 'import { Carousel } from "acme-carousel"\nexport default function S() { return <Carousel /> }\n',
+        "c/reexport.tsx": uc + 'export { Carousel } from "acme-carousel"\n',
+        "c/nojsx.ts": uc + "export const items = [1, 2]\n",
+        "c/error.tsx": uc + "export default function E() { return <p>Something went wrong</p> }\n",
+        "c/theme-provider.tsx": uc + "export default function T({ children }) { return <div>{children}</div> }\n",
+        "c/context.tsx": uc + 'import { createContext } from "react"\nconst C = createContext(0)\nexport default function T({ children }) '
+                              "{ return <C.Provider value={1}>{children}</C.Provider> }\n",
+        "c/parent.tsx": uc + 'import Counter from "@/c/Counter"\nexport default function S() { return <div><Counter /></div> }\n',
+        "c/Counter.tsx": 'import { useState } from "react"\nexport default function Counter() { useState(0); return <p /> }\n',
+        "c/plain-parent.tsx": uc + 'import Box from "./Box"\nexport default function S() { return <Box /> }\n',
+        "c/Box.tsx": "export default function Box() { return <div>box</div> }\n",
+        "c/unresolved.tsx": uc + 'import Gone from "./Gone"\nexport default function S() { return <Gone /> }\n',
+        "c/server.tsx": "export default function S() { return <p>static</p> }\n",
+        "c/orphan.tsx": uc + "export default function S() { return <p>static</p> }\n",
+        "c/clientonly.tsx": uc + "export default function S() { return <p>static</p> }\n",
+        "c/uses-clientonly.tsx": uc + 'import { useState } from "react"\nimport C from "./clientonly"\n'
+                                      "export default function U() { useState(0); return <C /> }\n",
+        "c/barrel.ts": 'export { default as Plain } from "./plain-parent"\n',
+        "app/home/page.tsx": 'import S from "../../c/static"\nimport { Plain } from "@/c/barrel"\nimport U from "../../c/uses-clientonly"\n'
+                             "export default function P() { return <div><S /><Plain /><U /></div> }\n",
+        "tsconfig.json": '{ // comment\n "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./*"] } } }\n',
+    }.items():
+        write(os.path.join(nx, n), t)
+    for n in ("c/static.tsx", "c/plain-parent.tsx"):
+        p = coded(CLIENT, nx, n)
+        out = json.loads(p.stdout or "[]")
+        check("client check: static use client file a server page renders, flagged at line 1 (%s)" % n, p.returncode == 1
+              and len(out) == 1 and out[0]["messages"][0]["ruleId"] == "nextjs-client-without-interactivity"
+              and out[0]["messages"][0]["line"] == 1 and "app/home/page.tsx" in out[0]["messages"][0]["message"],
+              (p.returncode, p.stdout, p.stderr))
+    for n, why in (("c/orphan.tsx", "no importer"), ("c/clientonly.tsx", "only a client module imports it")):
+        p = coded(CLIENT, nx, n)
+        check("client check: not reported (%s)" % why, p.returncode == 0, (p.returncode, p.stdout, p.stderr))
+    for n in ("hook", "member", "handler", "browser", "fnprop", "lib", "reexport", "nojsx", "error", "theme-provider",
+              "context", "parent", "unresolved", "server"):
+        f = "c/%s.%s" % (n, "ts" if n == "nojsx" else "tsx")
+        p = coded(CLIENT, nx, f)
+        check("client check: not reported (%s)" % n, p.returncode == 0 and "nextjs-client-without-interactivity" not in p.stdout,
+              (p.returncode, p.stdout, p.stderr))
+    write(os.path.join(nx, "app/shadow/page.tsx"), 'import S from "../../c/shadow"\nexport default function P() { return <S /> }\n')
+    p = coded(CLIENT, nx, "c/shadow.tsx")
+    check("client check: a prop named like a browser API is no browser API", p.returncode == 1, (p.returncode, p.stdout))
+    p = coded(CLIENT, nx, "c/static.tsx", "c/hook.tsx")
+    check("client check: only the flagged file reports", p.returncode == 1 and p.stdout.count("nextjs-client-without-interactivity") == 1, p.stdout)
+    p = coded(CLIENT, nx, "../outside.tsx")
+    check("client check: a path outside the folder exits 2", p.returncode == 2, (p.returncode, p.stderr))
+    before = subprocess.run(["find", nx, "-type", "f", "-newer", CLIENT], capture_output=True, text=True).stdout
+    coded(CLIENT, nx, "c/static.tsx", "c/parent.tsx")
+    coded(LAYOUT, nx, "app/settings/flag/page.tsx")
+    check("layout and client checks write no file", subprocess.run(["find", nx, "-type", "f", "-newer", CLIENT],
+                                                                     capture_output=True, text=True).stdout == before)
+nots2 = os.path.join(TMP, "nots2")
+write(os.path.join(nots2, "x.tsx"), "export const a = 1\n")
+for script in (LAYOUT, CLIENT):
+    p = coded(script, nots2, "x.tsx")
+    check("%s: no typescript in the folder exits 2 with tool_missing" % os.path.basename(script),
+          p.returncode == 2 and "tool_missing" in p.stderr, (p.returncode, p.stderr))
 bare = os.path.join(TMP, "nots")
 write(os.path.join(bare, "x.tsx"), FILES["flag.tsx"])
 p = image("x.tsx", folder=bare)
