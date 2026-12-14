@@ -5,7 +5,7 @@
 //
 // Parses with the folder's own `typescript` package (resolved from the folder: none is tool_missing). A given file is
 // reported when it starts with the "use client" directive, renders JSX, and nothing in it needs the browser: no hook
-// call (use, useState, useX, React.useX), no on[A-Z] handler, ref or function passed as a prop or child, no browser
+// call (use, useState, useX, React.useX), no styled-jsx <style jsx> (client only), no on[A-Z] handler, ref or function passed as a prop or child, no browser
 // API (window, document, localStorage, navigator, observers, timers...), no class component, no createContext,
 // createPortal, startTransition, flushSync or next/dynamic, and every component it renders is either from a
 // server-safe module (a component named as a value counts as rendered: react, next/link, next/image, next/script, icon packages) or a local module (relative, or a
@@ -158,6 +158,7 @@ function needsClient(real, depth, seen) {
       const name = node.name.getText(source);
       if (/^on[A-Z]/.test(name)) return void (reason = "handler " + name);
       if (name === "ref") return void (reason = "ref");
+      if (name === "jsx" && node.parent.parent.tagName.getText(source) === "style") return void (reason = "styled-jsx");
       const value = node.initializer && ts.isJsxExpression(node.initializer) ? node.initializer.expression : null;
       if (isFunction(value)) return void (reason = "function prop " + name);
       if (value && ts.isIdentifier(value) && (functions.has(value.text) || imported.has(value.text))) {

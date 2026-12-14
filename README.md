@@ -213,8 +213,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   the one the repository's `.ergana` names. If Claude Code still drops the plugin's server, run `/reload-plugins`, or
   turn the connector off for Claude Code.
 - From 0.25.8 the push's checks cover three tools. ESLint also lints `.vue` files. Ruff (`check --output-format json --no-fix --force-exclude`) runs on the changed `.py` and `.pyi` files, only from the project's own `.venv/bin/ruff`, and Squawk (`--reporter json`) on the changed `.sql` files (glob-escaped), only from `node_modules/.bin/squawk`, each looked for in the pack's folder or a parent up to the checkout. Ergana never downloads or installs Ruff or Squawk: a Ruff found elsewhere (Poetry's default cache, pipx, a global install) is reported tool missing, and so is a Squawk that is not in `node_modules`, with nothing run. A file the tool cannot parse (ESLint, Ruff or Squawk) is an error, not a pass. A Python project is found by its `pyproject.toml`; before Python 3.11 (no `tomllib`) a `pyproject.toml` that exists counts as holding the pack's keys, and the session-start probe reports no state for it.
-- From 0.25.9 the Next.js pack has two more coded checks, run with `node` and the folder's own `typescript`: `nextjs-layout-shared-ui` (an App Router page that renders the same header, navigation or sidebar as a sibling page while no layout they share renders it; it reads the sibling pages and layouts of the checked folder) and `nextjs-client-without-interactivity` (a `"use client"` file that renders markup with no hook, handler, ref, function prop or browser API, and whose local components need none either; error files, providers, re-exports and components of other packages pass).
-- From 0.25.10 the Tailwind CSS v4 pack has 32 coded checks, `tailwind-<name>` in `pack-checks/`, all from one module (`pack-checks/lib/tailwind4.mjs`) run with `node`. Stylesheet checks read `.css` files and the `<style>` blocks of `.vue`, `.svelte` and `.astro` files with a parser of their own and need nothing else; markup checks read JSX with the folder's own `typescript` (none is tool missing) and `.html`, `.vue`, `.svelte` and `.astro` templates with a tag scanner. Each reads only the files it is given.
+- From 0.25.9 the Next.js pack has two more coded checks, run with `node` and the folder's own `typescript`: `nextjs-layout-shared-ui` (an App Router page that renders the same header, navigation or sidebar as a sibling page while no layout they share renders it; it reads the sibling pages and layouts of the checked folder) and `nextjs-client-without-interactivity` (a `"use client"` file that renders markup with no hook, handler, ref, function prop or browser API, and whose local components need none either; error files, providers, re-exports and components of other packages pass; from 0.25.10 a styled-jsx `<style jsx>` file passes too, as styled-jsx works only in Client Components).
+- From 0.25.11 the Tailwind CSS v4 pack has 32 coded checks, `tailwind-<name>` in `pack-checks/`, all from one module (`pack-checks/lib/tailwind4.mjs`) run with `node`. Stylesheet checks read `.css` files and the `<style>` blocks of `.vue`, `.svelte` and `.astro` files with a parser of their own and need nothing else; markup checks read JSX with the folder's own `typescript` (none is tool missing) and `.html`, `.vue`, `.svelte` and `.astro` templates with a tag scanner. Each reads only the files it is given.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
@@ -358,7 +358,16 @@ sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
 python3 tests/pack-checks.test.py
+sh tests/release.test.sh
 ```
+
+## A version per rule pack
+
+A rule pack's coded checks (`plugins/ergana/scripts/pack-checks/`) ship in one version per pack, made at the
+pack's landing: on the pack's branch, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
+`plugin.json`, opens and merges the pull request once its required checks pass, tags the merge commit
+`v<x.y.z>` and prints the block for the server's `bench/plugin.toml`. While the pack is written, the server's bench
+runs the checks straight from this checkout (`PACK_BENCH_PLUGIN=<this checkout>`), with no version.
 
 ## Testing the hooks by hand
 
