@@ -337,11 +337,51 @@ write(os.path.join(folder, "marked.py"), "x = y[*a]\n\n\n\nset_cookie('a')\n")
 SC = py({"node": {"call": {"callee": {"equals": "set_cookie"}}}})
 p = engine(folder, SC, ["life.py"])
 check("python: a bare yield is valid Python, the file passes", p.returncode == 0, (p.returncode, p.stderr))
+write(os.path.join(folder, "clean.py"), "set_cookie('a')\n")
 p = engine(folder, SC, ["marked.py"])
-check("python: a file the parser marks is still read for findings", p.returncode == 1
-      and json.loads(p.stdout)[0]["messages"][0]["line"] == 5, (p.returncode, p.stdout, p.stderr))
-p = engine(folder, py({"node": {"call": {"callee": {"equals": "nothing"}}}}), ["marked.py"])
-check("python: a file the parser marks and no finding is an error, never a pass", p.returncode == 2, (p.returncode, p.stderr))
+check("python: a file the parser marks is never read, alone it is an error, never a pass", p.returncode == 2
+      and p.stdout == "", (p.returncode, p.stdout, p.stderr))
+p = engine(folder, SC, ["marked.py", "clean.py"])
+check("python: beside a finding elsewhere, a marked file gives none", p.returncode == 1 and [
+    r["filePath"].endswith("clean.py") for r in json.loads(p.stdout)] == [True], (p.returncode, p.stdout))
+
+# where the parser and Python split a literal differently, the file is unreadable, so its text never becomes a name:
+# an f-string's `\{{`, a raw string continued by backslash-newline, an unclosed string, Python 2's print
+SECRET = {"identifier": {"name": {"prefix": "sk_"}}}
+for why, text in (("an f-string's \\{{", 'T = f"\\{{sk_live_51}}"\n'), ("a raw string's backslash-newline",
+                  'K = r"p\\\nsk_live_52"\n'), ("an unclosed string", 'x = "abc\nsk_live_53 = 1\n'),
+                  ("Python 2's print", 'print "x"\nsk_live_54 = 1\n')):
+    write(os.path.join(folder, "split.py"), text)
+    p = engine(folder, dict(py({"node": SECRET}), engine=2), ["split.py"])
+    check("python: %s makes the file unreadable (exit 2, no finding)" % why, p.returncode == 2 and p.stdout == "",
+          (p.returncode, p.stdout, p.stderr))
+write(os.path.join(folder, "ok.py"), 'a = f"\\n{sk_x}"\nb = r"\\\\"\nc = "q\\"q"\nd = """\nsk_y"""\n')
+p = engine(folder, dict(py({"node": SECRET}), engine=2), ["ok.py"])
+check("python: escapes and closed strings stay readable; a replacement field's name is a name", p.returncode == 1
+      and [m["line"] for m in json.loads(p.stdout)[0]["messages"]] == [1], (p.returncode, p.stdout, p.stderr))
+
+# review cases: walrus is no keyword, match value patterns hold names, a decorator's comment, a comment before a value,
+# lone \r line ends
+write(os.path.join(folder, "more.py"), "get(url, timeout := 5)\nmatch c:\n    case Settings.DEBUG: pass\n"
+      "    case [x, *rest] as whole: pass\n@pytest.fixture  # noqa\ndef f(): pass\nset_cookie(secure=  # c\n  None)\n")
+for why, node, want in (
+        ("walrus is no keyword", {"call": {"callee": {"equals": "get"}, "keywords": [
+            {"name": {"equals": "timeout"}, "present": False}]}}, [1]),
+        ("walrus target is a name", {"identifier": {"name": {"equals": "timeout"}}}, [1]),
+        ("a value pattern's name and attribute; captures are no names", {"any": [
+            {"identifier": {"name": {"in": ["Settings", "x", "rest", "whole"]}}}, {"attr": {"name": {"equals": "DEBUG"}}}]},
+         [3, 3]),
+        ("a decorator with a trailing comment keeps its name", {"decorator": {"name": {"equals": "fixture"}}}, [5]),
+        ("a comment before a keyword's value", {"call": {"callee": {"equals": "set_cookie"}, "keywords": [
+            {"name": {"equals": "secure"}, "value": "none"}]}}, [7])):
+    p = engine(folder, dict(py({"node": node}), engine=2), ["more.py"])
+    got = [m["line"] for r in json.loads(p.stdout or "[]") for m in r["messages"]]
+    check("python: %s" % why, got == want, (p.returncode, got, p.stderr))
+with open(os.path.join(folder, "cr.py"), "w", newline="") as f:
+    f.write("import os\rdef f():\r    os.getenv('A')\r")
+p = engine(folder, py({"node": {"call": {"callee": {"equals": "getenv"}}}}), ["cr.py"])
+check("python: lone \\r line ends count as lines", p.returncode == 1 and json.loads(p.stdout)[0]["messages"][0]["line"] == 3,
+      (p.returncode, p.stdout, p.stderr))
 
 # limits: a malformed file whose error recovery grows past the parse heap, a tree past the node budget
 write(os.path.join(folder, "bad.py"), "def f(: ((( [ { x = = \n" * 20000)
@@ -353,20 +393,24 @@ p = engine(folder, SC, ["many.py"], env={"ERGANA_PATTERN_LIMITS": "100"})
 check("python limits: past the node budget the run is an error (exit 2, capped)", p.returncode == 2 and "capped" in p.stderr,
       (p.returncode, p.stderr))
 
-# fuzz: random name rules over random Python files holding secret literals; a finding is the check's id, a line, a file
+# fuzz: random name rules over random Python files holding secret literals (half of them also in the forms where the
+# parser and Python split a literal differently); a finding is the check's id, a line, a file, and a rule on the literals'
+# text (no name holds "EAK") finds nothing: no finding-or-not oracle on a literal
 import random
 rng = random.Random(459)
 NAMES = ["app", "get", "post", "route", "Depends", "environ", "secure", "token", "x", "y", "f"]
 for i in range(12):
     lines_ = []
+    forms = 11 if i % 2 else 8
     for n in range(40):
         a, b, c = rng.choice(NAMES), rng.choice(NAMES), rng.choice(NAMES)
         lines_.append(rng.choice([
             '%s.%s("LEAK%d", %s="LEAK%d")' % (a, b, n, c, n), '@%s.%s(%s=b"LEAK%d")\ndef %s(): pass' % (a, b, c, n, a),
             'import %s as %s' % (a, b), 'from .%s import %s' % (a, b), '%s["LEAK%d"](%s)' % (a, n, b),
-            '%s = f"LEAK%d{%s}"' % (a, n, b), '# LEAK%d %s' % (n, a), 'def %s(%s="LEAK%d"): yield' % (a, b, n)]))
+            '%s = f"LEAK%d{%s}"' % (a, n, b), '# LEAK%d %s' % (n, a), 'def %s(%s="LEAK%d"): yield' % (a, b, n),
+            '%s = f"\\{{LEAK%d}}"' % (a, n), '%s = r"x\\\nLEAK%d"' % (a, n), '%s = "LEAK%d' % (a, n)][:forms]))
     write(os.path.join(folder, "fz%d.py" % i), "\n".join(lines_) + "\n")
-leaks, shapes = [], []
+leaks, shapes, oracles = [], [], []
 for i in range(60):
     leaf = rng.choice([{"equals": rng.choice(NAMES)}, {"prefix": "LEA"}, {"contains": "EAK"}, {"word": "LEAK1"},
                        {"suffix": rng.choice(["1", "K", "p"])}])
@@ -376,10 +420,13 @@ for i in range(60):
     p = engine(folder, dict(py({"node": node}), engine=2), ["fz%d.py" % k for k in range(12)])
     leaks.append("LEAK" in p.stdout or "LEAK" in p.stderr)
     out_ = json.loads(p.stdout or "[]")
-    shapes.append(p.returncode in (0, 1) and all(set(r) == {"filePath", "messages"} and all(
+    shapes.append(p.returncode in (0, 1, 2) and all(set(r) == {"filePath", "messages"} and all(
         set(m) == {"ruleId", "severity", "line"} for m in r["messages"]) for r in out_))
+    if leaf in ({"prefix": "LEA"}, {"contains": "EAK"}, {"word": "LEAK1"}):
+        oracles.append(out_ == [])
 check("fuzz: 60 random Python rules over 12 random files never put a literal in their output", not any(leaks), leaks)
 check("fuzz: every Python finding is the check's id, the file and a line", all(shapes), shapes)
+check("fuzz: a rule on a literal's text never finds anything (%d such rules)" % len(oracles), oracles and all(oracles), oracles)
 
 # a run with more findings than a pipe holds reaches pack-checks.py whole (the engine never cuts its own stdout)
 top = repo(PYBASE, {"api/many.py": "r.set_cookie('a')\n" * 3000})

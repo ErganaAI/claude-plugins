@@ -752,13 +752,14 @@ function run(rule, files) {
   let unparsed = 0;
   for (const file of files) {
     const real = realOrNull(path.resolve(folder, file));
-    if (!real || dotted(real) || !extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+    if (!real || dotted(real) || !extensions.some((e) => real.endsWith(e)) || !name(path.basename(real)) ||
+      PY.test(real) !== (language === "python")) continue;
     const f = info(real);
-    if (!f) {
+    // A Python file the parser marks is not read at all: its marks are where a literal could be read as code.
+    if (!f || f.broken) {
       unparsed += 1;
       continue;
     }
-    if (f.broken) unparsed += 1;
     const held = where.every((p) => p(real));
     // A Python rule reads no other file: its tree is dropped once the file is judged.
     if (language === "python") parsed.delete(real);

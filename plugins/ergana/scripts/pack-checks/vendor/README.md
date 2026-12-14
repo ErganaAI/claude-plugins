@@ -38,8 +38,13 @@ parses current Python (match, `type`, PEP 695 type parameters, f-strings, decora
 `tree-sitter-python` (WebAssembly, about 5 MB unpacked for the runtime alone), ANTLR-based parsers such as
 `dt-python-parser` (several MB with the ANTLR runtime), `filbert` (unmaintained since 2015, Python 3 subset), and the
 standard library's `ast` used until engine 1 (its grammar is the developer's Python version: 3.9 refuses `match`).
-Its known gaps: a bare `yield` (let through by `python.mjs`), `*` in a subscript and an empty class pattern
-(`case X():`) are marked as errors; a file with such a mark and no finding is an error, never a pass.
+Its known gaps, marked as errors on valid Python: a bare `yield` (let through by `python.mjs`), `*` in a subscript
+(PEP 646), a starred target in a comprehension, the same quotes nested in an f-string (PEP 701), a parenthesized `with`
+target, an empty class pattern (`case X():`), a float with a trailing dot (`2.`), a form feed between statements, a
+PEP 614 decorator (`@a[0].b`) and t-strings (3.14): 1 of dispatch's 717 files, 33 of polar's 2783 (templates aside), 12
+of 655 standard library files. `python.mjs` also refuses a file where the parser and Python split a literal differently
+(an f-string's `\{`, a raw string continued by backslash-newline, an unclosed string, Python 2's `print "x"`). Such a
+file is not read at all; a run with no finding and such a file is an error, never a pass.
 
 To bump it: for each package `npm view @lezer/<name>@<version> dist.integrity dist.tarball`, download the tarball, check
 its sha512 against that integrity (`openssl dgst -sha512 -binary <name>.tgz | base64`), copy `package/dist/index.cjs`,

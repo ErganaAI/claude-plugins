@@ -2,16 +2,18 @@
 // ships (vendor/node_modules/@lezer/python, loaded by its path, never by a package name a parent folder could answer)
 // and gives the engine a tree of plain nodes ({type, start, end, loc, kids}) marked with what Python's own ast would
 // call them: py "Name" (a variable read or written: not a def or class name, a parameter, a keyword's name, an imported
-// name, an `except ... as` name or a match capture), "Attribute" (x.name, and the dotted parts of a decorator), "Call"
+// name, an `except ... as` name or a match capture), "Attribute" (x.name, `case A.B`, the dotted parts of a decorator), "Call"
 // (callee: the bare name or the last attribute name, "" for any other callee; keywords: their name and the kind of
 // their value), "Decorator" (name: its dotted name's last part; args when it is called) and "Import" (sources: `a.b` of
 // `import a.b`, `..m` of `from ..m import x`). Every string a matcher sees is the text of a name token, never a
 // literal's text: a keyword's value is only none, true, false, string or expression.
 //
-// The parser recovers from a syntax error locally: the tree is read as far as it goes, and a file with an error mark is
-// `broken`, which the engine counts as a file it cannot read (a run with no finding and such a file is an error, never a
-// pass). The parser also marks some valid Python: a bare `yield` (every lifespan handler) is let through; `*` in a
-// subscript (3.11) and an empty class pattern (`case X():`) stay marks.
+// A file is `broken`, and the engine reads nothing of it (a run with no finding and such a file is an error, never a
+// pass), when the parser marks an error, when a string token is not closed (a raw string continued by a backslash and a
+// newline: the parser ends it there, Python does not), when an f-string holds `\{` or `\}` (the parser reads an escape
+// and then a replacement field, Python a backslash and literal text) or when it is Python 2 (`print "x"`). Each of these
+// is a place where the parser could read a literal's text as code, a name a rule could match. The parser also marks some
+// valid Python: a bare `yield` (every lifespan handler) is let through; the others stay marks, listed in vendor/README.md.
 import { createRequire } from "node:module";
 
 // The heap a single file's parse may add: the parser's error recovery on a malformed file grows its memory far faster
@@ -25,9 +27,10 @@ function load() {
   parser = createRequire(import.meta.url)("./vendor/node_modules/@lezer/python/dist/index.cjs").parser;
 }
 
+// Line starts after \n, \r\n or a lone \r, as Python counts lines.
 function lineStarts(text) {
   const starts = [0];
-  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+  for (const m of text.matchAll(/\r\n?|\n/g)) starts.push(m.index + m[0].length);
   return starts;
 }
 
@@ -66,16 +69,29 @@ function kind(node, text) {
   return "expression";
 }
 
-// The keyword arguments of an ArgList: `name = value` pairs; `*a` and `**k` are none.
+// A node's children without comments; `=` and not `:=` (the parser gives both the AssignOp type).
+const code = (kids) => kids.filter((k) => k.type !== "Comment");
+const equals = (k) => Boolean(k) && k.type === "AssignOp" && k.end - k.start === 1;
+
+// The keyword arguments of an ArgList: `name = value` pairs; `*a`, `**k` and `a := 1` are none.
 function keywords(args, text) {
   const found = [];
-  const kids = args.kids;
+  const kids = code(args.kids);
   for (let i = 0; i + 1 < kids.length; i++) {
-    if (kids[i].type === "VariableName" && kids[i + 1].type === "AssignOp") {
-      found.push({ name: kids[i].text, kind: kind(kids[i + 2], text) });
-    }
+    if (kids[i].type === "VariableName" && equals(kids[i + 1])) found.push({ name: kids[i].text, kind: kind(kids[i + 2], text) });
   }
   return found;
+}
+
+// Whether a string token ends with the quote it opened with, not escaped: the parser ends an unclosed string at the
+// end of its line. Only the quotes and the backslashes before the last one are read.
+function closed(s, text) {
+  const t = text.slice(s.start, s.end);
+  const open = /^[A-Za-z]*("""|'''|"|')/.exec(t);
+  if (!open || t.length < open[0].length + open[1].length || !t.endsWith(open[1])) return false;
+  let slashes = 0;
+  for (let i = t.length - open[1].length - 1; i >= open[0].length && t[i] === "\\"; i--) slashes += 1;
+  return slashes % 2 === 0;
 }
 
 function calleeName(node) {
@@ -92,19 +108,26 @@ let broken = false;
 // Marks a node's direct name tokens and the node itself with what Python's ast calls them.
 function mark(node, text) {
   const kids = node.kids;
+  if (node.type === "PrintStatement") broken = true;
   for (let i = 0; i < kids.length; i++) {
     const kid = kids[i];
     if (kid.type === "⚠" && !bareYield(node, kids, i)) broken = true;
+    if ((kid.type === "String" || kid.type === "FormatString") && !closed(kid, text)) broken = true;
+    if (node.type === "FormatString" && kid.type === "Escape" && /^\\[{}]$/.test(text.slice(kid.start, kid.end))) broken = true;
+  }
+  const sig = code(kids);
+  for (let i = 0; i < sig.length; i++) {
+    const kid = sig[i];
     if (kid.type !== "VariableName") continue;
-    const before = i > 0 ? kids[i - 1].type : "";
-    const after = i + 1 < kids.length ? kids[i + 1].type : "";
+    const before = i > 0 ? sig[i - 1] : null;
+    const after = i + 1 < sig.length ? sig[i + 1] : null;
     let name = true;
-    if (NOT_NAME.has(node.type)) name = false;
-    else if (node.type === "ParamList") name = before === "AssignOp";
-    else if (node.type === "ArgList") name = after !== "AssignOp";
-    else if (node.type === "TryStatement") name = before !== "as";
-    else if (node.type.endsWith("Pattern")) name = node.type === "ClassPattern";
-    else if (node.type === "Decorator" && before === ".") {
+    if (NOT_NAME.has(node.type) || node.type === "CapturePattern") name = false;
+    else if (node.type === "ParamList") name = equals(before);
+    else if (node.type === "ArgList") name = !equals(after);
+    else if (node.type === "TryStatement" || node.type === "AsPattern") name = !before || before.type !== "as";
+    else if (node.type === "KeywordPattern") name = Boolean(before);
+    else if (node.type === "Decorator" && before && before.type === ".") {
       kid.py = "Attribute";
       kid.name = kid.text;
       continue;
@@ -115,7 +138,8 @@ function mark(node, text) {
     }
   }
   switch (node.type) {
-    case "MemberExpression": {
+    case "MemberExpression":
+    case "AttributePattern": {
       const last = kids[kids.length - 1];
       if (kids.length >= 3 && kids[kids.length - 2].type === "." && last.type === "PropertyName") {
         node.py = "Attribute";
@@ -134,12 +158,12 @@ function mark(node, text) {
       break;
     }
     case "Decorator": {
-      const at = kids.findIndex((k) => k.type === "ArgList");
-      const dotted = kids.slice(1, at === -1 ? kids.length : at);
+      const at = sig.findIndex((k) => k.type === "ArgList");
+      const dotted = sig.slice(1, at === -1 ? sig.length : at);
       const plain = dotted.length % 2 === 1 && dotted.every((k, i) => k.type === (i % 2 ? "." : "VariableName"));
       node.py = "Decorator";
       node.name = plain ? dotted[dotted.length - 1].text : "";
-      if (at !== -1) node.args = kids[at].keywords;
+      if (at !== -1) node.args = sig[at].keywords;
       break;
     }
     case "ImportStatement": {
