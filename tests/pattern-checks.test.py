@@ -547,6 +547,8 @@ BAD2 = {
     "-9007199254740993": VALUE(lit(-9007199254740993)),
     "9007199254740992.0": VALUE(lit(9007199254740992.0)),
     "1e300": VALUE(lit(1e300)),
+    "a 400-digit integer": VALUE(lit(10 ** 400)),
+    "a negative 400-digit integer": VALUE(lit(-10 ** 400)),
     "a literal string of 201 code points": VALUE(lit("x" * 201)),
     "an unknown kind": VALUE({"kind": "regexp"}),
     "a kind that is a list": VALUE({"kind": ["string"]}),

@@ -204,7 +204,9 @@ def _literal(v):
         return len(v) <= MAX_TEXT
     if isinstance(v, bool) or v is None:
         return True
-    return isinstance(v, (int, float)) and math.isfinite(v) and abs(v) <= MAX_SAFE
+    if isinstance(v, int):  # an int is compared as is: math.isfinite on a huge one raises OverflowError
+        return abs(v) <= MAX_SAFE
+    return isinstance(v, float) and math.isfinite(v) and abs(v) <= MAX_SAFE
 
 
 def _names(v):
