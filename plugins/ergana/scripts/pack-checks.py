@@ -50,7 +50,8 @@ MAX_FOLDERS = 50
 SKIP_DIRS = {"node_modules", ".next", "dist", "out", "coverage", ".vercel"}
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 ESLINT_FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
-CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx")}
+CODED = {"nextjs-image-fill-sizes": (".tsx", ".jsx"), "nextjs-layout-shared-ui": (".tsx", ".jsx", ".js"),
+         "nextjs-client-without-interactivity": (".tsx", ".jsx", ".js", ".ts")}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_EXTENSIONS = (".py", ".pyi")
