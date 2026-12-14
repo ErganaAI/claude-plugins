@@ -1,0 +1,757 @@
+// The pattern engine of the rule packs (DR-0399.D1, DR-0406.D1): it runs a check the server serves as data, a rule
+// of a closed grammar, on the JavaScript and TypeScript files a push changes.
+//
+//   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
+//
+// stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
+// is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
+// parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
+// callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
+// template or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
+// read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
+// dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
+// MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
+// it is given (the push's); other files are read only to decide about those.
+//
+// The grammar (pack-checks.py's valid() refuses anything else):
+//   rule    {engine: 1, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//   R       {node: Q, outermost?: bool, once?: bool, pairs?: {dirs: ["parent_children"|"parent"|"children"...],
+//            name: S, segment: S, unless_ancestor: {name: S}}}
+//   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
+//           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
+//           | {importers: {depth: 0-4, reaches: P, through?: P}}
+//   Q       {call: {callee: S}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
+//            spread?: bool}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K}} | {child: {value: K}}
+//           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
+//           | {directive: S} | {heritage: {}} | {any: [Q]}
+//   A       {name: S, present?: bool, value?: K, value_not?: K}
+//   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
+//   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
+//           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
+// `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
+// Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
+// 0 with none, 2 on an error (a limit hit, a pushed file the parser cannot read and no finding).
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+
+const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
+
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_READ_FILES = 20000;
+const MAX_READ_BYTES = 200 * 1024 * 1024;
+// The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).
+const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
+const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
+const NO_JSX = /\.(ts|mjs|cjs)$/;
+const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
+const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
+const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
+// Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
+const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
+  "innerComments", "range", "comments", "tokens", "errors"]);
+
+class Limit extends Error {}
+const fail = (line) => {
+  process.stderr.write(line + "\n");
+  process.exit(2);
+};
+
+const folder = fs.realpathSync(process.cwd());
+const within = (p) => p === folder || p.startsWith(folder + path.sep);
+const dotted = (p) => path.relative(folder, p).split(path.sep).some((part) => part.startsWith("."));
+
+let readFiles = 0;
+let readBytes = 0;
+let visited = 0;
+
+// The text of a code file of the folder, or null: outside the folder, a dot segment, another extension, too large.
+function readCode(file, pattern = CODE) {
+  let real;
+  try {
+    real = fs.realpathSync(file);
+  } catch {
+    return null;
+  }
+  if (!within(real) || dotted(real) || !pattern.test(real)) return null;
+  const stat = fs.statSync(real);
+  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+  readFiles += 1;
+  readBytes += stat.size;
+  if (readFiles > MAX_READ_FILES || readBytes > MAX_READ_BYTES) throw new Limit("read limit");
+  return decode(fs.readFileSync(real));
+}
+
+// A file's text as TypeScript reads it: UTF-8, or UTF-16 when it starts with that byte order mark.
+function decode(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const swapped = Buffer.from(bytes.subarray(2));
+    swapped.swap16();
+    return swapped.toString("utf16le");
+  }
+  return bytes.toString("utf8").replace(/^\uFEFF/, "");
+}
+
+const parsed = new Map();
+// The file's syntax tree and what the matchers need of it, or null when it cannot be read or parsed.
+function info(file) {
+  if (parsed.has(file)) return parsed.get(file);
+  let found = null;
+  const text = readCode(file);
+  if (text !== null) {
+    try {
+      const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
+      const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
+        allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins });
+      found = facts(ast, text, file);
+    } catch (error) {
+      if (error instanceof Limit) throw error;
+      found = null;
+    }
+  }
+  parsed.set(file, found);
+  return found;
+}
+
+// Every child node of a Babel node, in source order.
+function* children(node) {
+  for (const key of Object.keys(node)) {
+    if (NOT_CHILDREN.has(key)) continue;
+    const value = node[key];
+    if (Array.isArray(value)) {
+      for (const item of value) if (item && typeof item.type === "string") yield [item, key];
+    } else if (value && typeof value.type === "string") {
+      yield [value, key];
+    }
+  }
+}
+
+// Visits each node with its parent and key; `visit` returning false skips the node's children.
+function walk(node, visit, parent = null, key = null) {
+  if (++visited > MAX_NODES) throw new Limit("node budget");
+  if (visit(node, parent, key) === false) return;
+  for (const [child, k] of children(node)) walk(child, visit, node, k);
+}
+
+const parenthesized = (node) => Boolean(node && node.extra && node.extra.parenthesized);
+const isFunction = (node) => Boolean(node) && !parenthesized(node) &&
+  (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression");
+
+function bound(pattern, into) {
+  if (!pattern) return;
+  if (pattern.type === "Identifier") into.add(pattern.name);
+  else if (pattern.type === "ObjectPattern") for (const p of pattern.properties) bound(p.type === "RestElement" ? p.argument : p.value, into);
+  else if (pattern.type === "ArrayPattern") for (const e of pattern.elements) bound(e, into);
+  else if (pattern.type === "AssignmentPattern") bound(pattern.left, into);
+  else if (pattern.type === "RestElement") bound(pattern.argument, into);
+  else if (pattern.type === "TSParameterProperty") bound(pattern.parameter, into);
+}
+
+const IMPORT_NAMES = new Set(["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"]);
+const capitalized = (name) => /^[A-Z]/.test(name);
+
+// What the matchers read of a file: its imports (local name -> source, imported name, type only), the names it
+// declares, its function names, the modules it renders in order (an imported name used as a JSX tag's root, or a
+// capitalized imported name used anywhere).
+function facts(ast, text, file) {
+  const imports = new Map();
+  for (const s of ast.program.body) {
+    if (s.type !== "ImportDeclaration") continue;
+    for (const spec of s.specifiers) {
+      const imported = spec.type === "ImportDefaultSpecifier" ? "default" : spec.type === "ImportNamespaceSpecifier"
+        ? "*" : spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+      imports.set(spec.local.name, { from: s.source.value, imported, typeOnly: s.importKind === "type", bindings: true });
+    }
+  }
+  const declared = new Set(imports.keys());
+  const functions = new Set();
+  const rendered = [];
+  const render = (spec) => {
+    if (!rendered.includes(spec)) rendered.push(spec);
+  };
+  walk(ast.program, (node, parent) => {
+    switch (node.type) {
+      case "VariableDeclarator":
+        bound(node.id, declared);
+        if (node.id.type === "Identifier" && isFunction(node.init)) functions.add(node.id.name);
+        break;
+      case "FunctionDeclaration":
+      case "TSDeclareFunction":
+      case "ClassDeclaration":
+        if (node.id) {
+          declared.add(node.id.name);
+          functions.add(node.id.name);
+        }
+        break;
+      case "CatchClause":
+        bound(node.param, declared);
+        break;
+      case "Identifier":
+        if (capitalized(node.name) && imports.has(node.name) && !(parent && IMPORT_NAMES.has(parent.type))) {
+          render(imports.get(node.name).from);
+        }
+        break;
+      case "JSXIdentifier":
+        if (capitalized(node.name) && imports.has(node.name)) render(imports.get(node.name).from);
+        break;
+      case "JSXOpeningElement": {
+        const root = tagRoot(node.name);
+        if (root && imports.has(root)) render(imports.get(root).from);
+        break;
+      }
+      default:
+    }
+    for (const list of [node.params, node.parameters]) if (Array.isArray(list)) for (const p of list) bound(p, declared);
+    return true;
+  });
+  return { ast, text, file, imports, declared, functions, rendered };
+}
+
+function tagText(name) {
+  if (name.type === "JSXIdentifier") return name.name;
+  if (name.type === "JSXMemberExpression") return tagText(name.object) + "." + name.property.name;
+  if (name.type === "JSXNamespacedName") return name.namespace.name + ":" + name.name.name;
+  return "";
+}
+const tagRoot = (name) => (name.type === "JSXIdentifier" ? name.name : name.type === "JSXMemberExpression"
+  ? tagRoot(name.object) : null);
+const attrName = (a) => (a.name.type === "JSXNamespacedName" ? a.name.namespace.name + ":" + a.name.name.name : a.name.name);
+
+// ---- string matchers (no regular expression from the rule) ----
+const lowercase = (c) => c >= "a" && c <= "z";
+function str(m) {
+  const fold = m.ignore_case ? (s) => s.toLowerCase() : (s) => s;
+  if ("any" in m) {
+    const parts = m.any.map(str);
+    return (s) => parts.some((p) => p(s));
+  }
+  if ("all" in m) {
+    const parts = m.all.map(str);
+    return (s) => parts.every((p) => p(s));
+  }
+  if ("not" in m) {
+    const inner = str(m.not);
+    return (s) => !inner(s);
+  }
+  if ("capitalized" in m) return (s) => capitalized(s);
+  if ("in" in m) {
+    const set = new Set(m.in.map(fold));
+    return (s) => set.has(fold(s));
+  }
+  if ("equals" in m) return (s) => fold(s) === fold(m.equals);
+  if ("prefix" in m) return (s) => fold(s).startsWith(fold(m.prefix));
+  if ("suffix" in m) return (s) => fold(s).endsWith(fold(m.suffix));
+  if ("contains" in m) return (s) => fold(s).includes(fold(m.contains));
+  if ("word_prefix" in m) {
+    const w = fold(m.word_prefix);
+    return (s) => fold(s).startsWith(w) && !lowercase(s.charAt(w.length));
+  }
+  if ("word" in m) {
+    const w = fold(m.word);
+    return (s) => {
+      const t = fold(s);
+      for (let at = t.indexOf(w); at !== -1; at = t.indexOf(w, at + 1)) if (!lowercase(s.charAt(at + w.length))) return true;
+      return false;
+    };
+  }
+  throw new Error("unknown string matcher");
+}
+
+// ---- value kinds of a JSX attribute ----
+function kind(value, f) {
+  if (!value) return "none";
+  if (value.type === "StringLiteral") return "string";
+  if (value.type !== "JSXExpressionContainer") return "expression";
+  const e = value.expression;
+  if (e.type === "BooleanLiteral" && !parenthesized(e)) return e.value ? "true" : "false";
+  if (isFunction(e)) return "function";
+  if (e.type === "Identifier" && !parenthesized(e) && (f.functions.has(e.name) || f.imports.has(e.name))) {
+    return "local_function_or_import";
+  }
+  return "expression";
+}
+
+// ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
+function query(q) {
+  const [op, arg] = Object.entries(q)[0];
+  switch (op) {
+    case "any": {
+      const parts = arg.map(query);
+      return (n, p, k, f) => parts.some((part) => part(n, p, k, f));
+    }
+    case "call": {
+      const callee = str(arg.callee);
+      return (n) => {
+        if (n.type !== "CallExpression" && n.type !== "OptionalCallExpression") return false;
+        const c = n.callee;
+        const name = c.type === "Identifier" ? c.name
+          : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
+            c.property.type === "Identifier" ? c.property.name : "";
+        return callee(name);
+      };
+    }
+    case "jsx": {
+      const tag = arg.tag && str(arg.tag);
+      const last = arg.tag_last && str(arg.tag_last);
+      const from = arg.tag_import && str(arg.tag_import.from);
+      const imported = arg.tag_import && str(arg.tag_import.name);
+      const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
+        not: a.value_not }));
+      return (n, p, k, f) => {
+        if (n.type !== "JSXElement") return false;
+        const o = n.openingElement;
+        const text = tagText(o.name);
+        if (tag && !tag(text)) return false;
+        if (last && !last(text.split(".").pop())) return false;
+        if (from) {
+          const i = o.name.type === "JSXIdentifier" && f.imports.get(o.name.name);
+          if (!i || i.typeOnly || !from(i.from) || !imported(i.imported)) return false;
+        }
+        if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
+        for (const a of attrs) {
+          const hit = o.attributes.some((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
+            (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
+          if (hit !== a.present) return false;
+        }
+        return true;
+      };
+    }
+    case "fragment":
+      return (n) => n.type === "JSXFragment";
+    case "attr": {
+      const name = arg.name && str(arg.name);
+      const tag = arg.tag && str(arg.tag);
+      return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
+        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value);
+    }
+    case "child":
+      return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
+        kind(n, f) === arg.value;
+    case "identifier": {
+      const name = str(arg.name);
+      return (n, p, k, f) => {
+        if (n.type !== "Identifier" || !name(n.name)) return false;
+        if (!arg.free) return true;
+        if (f.declared.has(n.name)) return false;
+        const named = p && (((p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "property" && !p.computed) ||
+          (p.type === "ObjectProperty" && k === "key" && !p.computed) || (p.type === "TSQualifiedName" && k === "right"));
+        return !named;
+      };
+    }
+    case "import": {
+      const from = str(arg.from);
+      return (n) => n.type === "ImportDeclaration" && from(n.source.value) && (!arg.bindings || n.specifiers.length > 0);
+    }
+    case "export_from":
+      return (n) => (n.type === "ExportNamedDeclaration" && Boolean(n.source)) || n.type === "ExportAllDeclaration";
+    case "directive": {
+      const value = str(arg);
+      return (n, p) => n.type === "Directive" && p && p.type === "Program" && value(n.value.value);
+    }
+    case "heritage":
+      return (n) => ((n.type === "ClassDeclaration" || n.type === "ClassExpression") && (Boolean(n.superClass) ||
+        (n.implements || []).length > 0)) || (n.type === "TSInterfaceDeclaration" && (n.extends || []).length > 0);
+    default:
+      throw new Error("unknown node matcher " + op);
+  }
+}
+
+function has(f, match) {
+  let found = false;
+  walk(f.ast.program, (n, p, k) => {
+    if (found) return false;
+    if (match(n, p, k, f)) found = true;
+    return !found;
+  });
+  return found;
+}
+
+// ---- module resolution: relative specifiers and the nearest tsconfig/jsconfig `paths` ----
+function literal(node) {
+  switch (node.type) {
+    case "ObjectExpression": {
+      const out = {};
+      for (const p of node.properties) {
+        if (p.type !== "ObjectProperty" || p.computed) continue;
+        const key = p.key.type === "Identifier" ? p.key.name : p.key.value;
+        if (typeof key === "string" && key !== "__proto__") out[key] = literal(p.value);
+      }
+      return out;
+    }
+    case "ArrayExpression":
+      return node.elements.map((e) => (e ? literal(e) : null));
+    case "StringLiteral":
+    case "NumericLiteral":
+    case "BooleanLiteral":
+      return node.value;
+    default:
+      return null;
+  }
+}
+
+const configs = new Map();
+function aliasesFor(dir) {
+  if (configs.has(dir)) return configs.get(dir);
+  let found = null;
+  for (const name of ["tsconfig.json", "jsconfig.json"]) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) continue;
+    let options = {};
+    const text = readCode(file, /(ts|js)config\.json$/);
+    try {
+      const value = text === null ? {} : literal(babel.parseExpression("(" + text.replace(/^\uFEFF/, "") + "\n)"));
+      options = (value && typeof value.compilerOptions === "object" && value.compilerOptions) || {};
+    } catch (error) {
+      if (error instanceof Limit) throw error;
+    }
+    const paths = options.paths && typeof options.paths === "object" && !Array.isArray(options.paths) ? options.paths : {};
+    found = { base: path.resolve(dir, typeof options.baseUrl === "string" ? options.baseUrl : "."), paths };
+    break;
+  }
+  if (!found) found = dir === folder || !within(path.dirname(dir)) ? { base: dir, paths: {} } : aliasesFor(path.dirname(dir));
+  configs.set(dir, found);
+  return found;
+}
+
+function existing(base) {
+  for (const candidate of [base, ...RESOLVE_EXTENSIONS.map((e) => base + e),
+    ...RESOLVE_EXTENSIONS.map((e) => path.join(base, "index" + e))]) {
+    if (!within(path.resolve(candidate))) continue;
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // not there
+    }
+  }
+  return null;
+}
+
+function resolve(spec, dir) {
+  if (spec.startsWith(".")) return { local: true, file: existing(path.resolve(dir, spec)) };
+  const { base, paths } = aliasesFor(dir);
+  for (const [pattern, targets] of Object.entries(paths)) {
+    const star = pattern.indexOf("*");
+    const head = star === -1 ? pattern : pattern.slice(0, star);
+    if (star === -1 ? spec !== pattern : !spec.startsWith(head)) continue;
+    const rest = star === -1 ? "" : spec.slice(head.length);
+    for (const target of Array.isArray(targets) ? targets : []) {
+      if (typeof target !== "string") continue;
+      const file = existing(path.resolve(base, target.replace("*", rest)));
+      if (file) return { local: true, file };
+    }
+    return { local: true, file: null };
+  }
+  return { local: false };
+}
+
+const realOrNull = (file) => {
+  try {
+    const real = fs.realpathSync(file);
+    return within(real) ? real : null;
+  } catch {
+    return null;
+  }
+};
+
+// ---- file predicates: a compiled predicate is (file) -> bool ----
+function predicate(pred) {
+  const [op, arg] = Object.entries(pred)[0];
+  switch (op) {
+    case "name": {
+      const m = str(arg);
+      return (file) => m(path.basename(file));
+    }
+    case "segment": {
+      const m = str(arg);
+      return (file) => path.relative(folder, path.dirname(file)).split(path.sep).some(m);
+    }
+    case "has":
+    case "lacks": {
+      const match = query(arg);
+      return (file) => {
+        const f = info(file);
+        return Boolean(f) && has(f, match) === (op === "has");
+      };
+    }
+    case "not": {
+      const inner = predicate(arg);
+      return (file) => !inner(file);
+    }
+    case "all": {
+      const parts = arg.map(predicate);
+      return (file) => parts.every((p) => p(file));
+    }
+    case "any": {
+      const parts = arg.map(predicate);
+      return (file) => parts.some((p) => p(file));
+    }
+    case "modules":
+      return modules(arg);
+    case "importers":
+      return importers(arg);
+    default:
+      throw new Error("unknown file predicate " + op);
+  }
+}
+
+// True when every module the file renders (or imports), followed `depth` modules deep, lacks `lacks`: a module
+// `trusted` names is not followed, one `stop` holds for ends its branch, a package or a module it cannot resolve
+// inside the folder, an unparsable code file or a chain past the depth makes it false. A file without a code
+// extension (an image, a stylesheet, JSON) is a leaf and holds.
+function modules(arg) {
+  const lacks = query(arg.lacks);
+  const trusted = arg.trusted ? str(arg.trusted) : () => false;
+  const stop = arg.stop ? predicate(arg.stop) : () => false;
+  return (root) => {
+    const seen = new Set();
+    const clean = (file, depth) => {
+      if (seen.has(file)) return true;
+      seen.add(file);
+      if (!CODE.test(file)) return true;
+      const f = info(file);
+      if (!f) return false;
+      if (depth > 0 && has(f, lacks)) return false;
+      const specs = arg.follow === "imported" ? [...new Set([...f.imports.values()].map((i) => i.from))] : f.rendered;
+      for (const spec of specs) {
+        if (trusted(spec)) continue;
+        const where = resolve(spec, path.dirname(file));
+        if (!where.local || !where.file) return false;
+        const child = realOrNull(where.file);
+        if (!child) return false;
+        if (CODE.test(child) && stop(child)) continue;
+        if (depth >= arg.depth) return false;
+        if (!clean(child, depth + 1)) return false;
+      }
+      return true;
+    };
+    return clean(root, 0);
+  };
+}
+
+// Who imports whom among the folder's source files: real path -> importing paths, read once.
+let index = null;
+function importersIndex() {
+  if (index) return index;
+  index = new Map();
+  const scan = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!SKIP.has(e.name)) scan(full);
+      } else if (e.isFile() && SCAN.test(e.name) && !e.name.endsWith(".d.ts")) {
+        const text = readCode(full, SCAN);
+        if (text === null) continue;
+        for (const m of text.matchAll(SPECIFIER)) {
+          const where = resolve(m[1], dir);
+          if (!where.local || !where.file) continue;
+          const target = realOrNull(where.file);
+          if (!target) continue;
+          if (!index.has(target)) index.set(target, new Set());
+          index.get(target).add(full);
+        }
+      }
+    }
+  };
+  scan(folder);
+  return index;
+}
+
+// True when a file `reaches` holds for imports this one, directly or through files `through` holds for, `depth`
+// files deep (0: directly).
+function importers(arg) {
+  const reaches = predicate(arg.reaches);
+  const through = arg.through ? predicate(arg.through) : () => true;
+  return (root) => {
+    const all = importersIndex();
+    const seen = new Set([root]);
+    let level = [root];
+    for (let depth = 0; depth <= arg.depth && level.length; depth++) {
+      const next = [];
+      for (const file of level) {
+        for (const from of all.get(file) || []) {
+          if (seen.has(from)) continue;
+          seen.add(from);
+          if (!through(from)) continue;
+          if (reaches(from)) return true;
+          next.push(from);
+        }
+      }
+      level = next;
+    }
+    return false;
+  };
+}
+
+// ---- reporting ----
+const line = (node) => node.loc.start.line;
+
+function matches(f, match, outermost) {
+  const found = [];
+  walk(f.ast.program, (n, p, k) => {
+    if (!match(n, p, k, f)) return true;
+    found.push(n);
+    return !outermost;
+  });
+  return found;
+}
+
+const firstMatching = (dir, name) => {
+  try {
+    const hit = fs.readdirSync(dir).find(name);
+    return hit ? path.join(dir, hit) : null;
+  } catch {
+    return null;
+  }
+};
+const subdirs = (dir) => {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !SKIP.has(d.name) && !d.name.startsWith(".")).map((d) => path.join(dir, d.name));
+  } catch {
+    return [];
+  }
+};
+
+// An element's identity across files: where its tag comes from (a relative import resolved, without its extension;
+// a package; a local component) and its text with runs of white space made one.
+function identity(f, node) {
+  const text = tagText(node.openingElement.name);
+  const root = text.split(".")[0];
+  const native = /^[a-z]/.test(root) && !f.imports.has(root);
+  let origin = "";
+  if (!native) {
+    const i = f.imports.get(root);
+    if (i) {
+      const where = i.from.startsWith(".") ? path.resolve(path.dirname(f.file), i.from).replace(/\.(tsx|jsx|ts|js)$/, "") : i.from;
+      origin = where + "#" + i.imported;
+    } else {
+      origin = path.dirname(f.file) + "#local";
+    }
+  }
+  return { key: origin + "|" + f.text.slice(node.start, node.end).replace(/\s+/g, " "), tag: text };
+}
+
+function elements(file, match) {
+  const real = realOrNull(file);
+  const f = real && info(real);
+  if (!f) return new Map();
+  const found = new Map();
+  for (const node of matches(f, match, true)) {
+    const id = identity(f, node);
+    if (!found.has(id.key)) found.set(id.key, { node, tag: id.tag });
+  }
+  return found;
+}
+
+// The pairs report: an element of the file written the same in a sibling file (`dirs` around the file's folder,
+// the first entry `name` holds in each), unless a file `unless_ancestor` names, from the folder both share up to
+// the `segment` folder, renders an element with the same tag.
+function pairs(real, spec, match) {
+  const name = str(spec.name);
+  const segment = str(spec.segment);
+  const ancestor = str(spec.unless_ancestor.name);
+  const dir = path.dirname(real);
+  const parts = path.relative(folder, dir).split(path.sep);
+  let at = -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (segment(parts[i])) {
+      at = i;
+      break;
+    }
+  }
+  if (at === -1) return [];
+  const top = path.join(folder, ...parts.slice(0, at + 1));
+  const others = [];
+  for (const rel of spec.dirs) {
+    if (rel !== "children" && dir === top) continue;
+    if (rel === "parent_children") {
+      const parent = path.dirname(dir);
+      for (const d of subdirs(parent)) {
+        const hit = d !== dir && firstMatching(d, name);
+        if (hit) others.push([hit, parent]);
+      }
+    } else if (rel === "parent") {
+      const parent = path.dirname(dir);
+      const hit = firstMatching(parent, name);
+      if (hit) others.push([hit, parent]);
+    } else if (rel === "children") {
+      for (const d of subdirs(dir)) {
+        const hit = firstMatching(d, name);
+        if (hit) others.push([hit, dir]);
+      }
+    }
+  }
+  if (!others.length) return [];
+  const mine = elements(real, match);
+  if (!mine.size) return [];
+  const found = [];
+  const reported = new Set();
+  for (const [other, common] of others) {
+    const theirs = elements(other, match);
+    const above = new Set();
+    for (let d = common; ; d = path.dirname(d)) {
+      const hit = firstMatching(d, ancestor);
+      if (hit) for (const e of elements(hit, match).values()) above.add(e.tag);
+      if (d === top || d === path.dirname(d)) break;
+    }
+    for (const [key, e] of mine) {
+      if (reported.has(key) || !theirs.has(key) || above.has(e.tag)) continue;
+      reported.add(key);
+      found.push(e.node);
+    }
+  }
+  return found;
+}
+
+function run(rule, files) {
+  const extensions = rule.files.extensions;
+  const name = rule.files.name ? str(rule.files.name) : () => true;
+  const where = (rule.where || []).map(predicate);
+  const match = query(rule.report.node);
+  const results = [];
+  let unparsed = 0;
+  for (const file of files) {
+    const real = realOrNull(path.resolve(folder, file));
+    if (!real || dotted(real) || !extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+    const f = info(real);
+    if (!f) {
+      unparsed += 1;
+      continue;
+    }
+    if (!where.every((p) => p(real))) continue;
+    let nodes = rule.report.pairs ? pairs(real, rule.report.pairs, match) : matches(f, match, Boolean(rule.report.outermost));
+    if (rule.report.once) nodes = nodes.slice(0, 1);
+    if (nodes.length) results.push({ filePath: real, messages: nodes.map((n) => ({ ruleId: null, severity: 2, line: line(n) })) });
+  }
+  return { results, unparsed };
+}
+
+let input;
+try {
+  input = JSON.parse(fs.readFileSync(0, "utf8"));
+} catch {
+  fail("error: no rule on stdin");
+}
+const dash = process.argv.indexOf("--");
+const files = dash === -1 ? [] : process.argv.slice(dash + 1);
+if (!files.length) fail("no file given");
+const id = typeof input.check_id === "string" ? input.check_id : "pattern";
+let outcome;
+try {
+  outcome = run(input.rule, files);
+} catch (error) {
+  fail((error instanceof Limit ? "capped: " : "error: ") + (error && error.message ? error.message : String(error)));
+}
+for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
+if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
+process.stdout.write(JSON.stringify(outcome.results) + "\n");
+process.exit(outcome.results.length ? 1 : 0);
