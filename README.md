@@ -357,7 +357,16 @@ sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
 python3 tests/pack-checks.test.py
+sh tests/release.test.sh
 ```
+
+## A version per rule pack
+
+A rule pack's coded checks (`plugins/ergana/scripts/pack-checks/`) ship in one version per pack, made at the
+pack's landing: on the pack's branch, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
+`plugin.json`, opens and merges the pull request once its required checks pass, tags the merge commit
+`v<x.y.z>` and prints the block for the server's `bench/plugin.toml`. While the pack is written, the server's bench
+runs the checks straight from this checkout (`PACK_BENCH_PLUGIN=<this checkout>`), with no version.
 
 ## Testing the hooks by hand
 
