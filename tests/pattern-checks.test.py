@@ -514,19 +514,19 @@ for why, report, want in boundary:
     check("boundary engine: %s exits %s" % (why, "2 with no finding" if want == 2 else "0 or 1"),
           (p.returncode == 2 and not p.stdout.strip()) if want == 2 else p.returncode in (0, 1), (p.returncode, p.stdout, p.stderr))
 def js2(report, **extra):
-    return dict(js(report), engine=2, **extra)
+    return dict(js(report), engine=3, **extra)
 
 
 for why, report, want in boundary:
     top = repo(WEB, {"web/a.tsx": "f(1)\nuseX()\n"})
-    out, by = results(top, [pattern(js2(report), "edge", engine=2), pattern(HOOK, "hook")])
+    out, by = results(top, [pattern(js2(report), "edge", engine=3), pattern(HOOK, "hook")])
     if want == 2:
         check("boundary pack-checks.py: %s is not run" % why, "edge" not in by and "not_run" in out.get("notes", [])
               and by.get("hook", {}).get("outcome") == "failed", out)
     else:
         check("boundary pack-checks.py: %s runs" % why, "edge" in by and "not_run" not in out.get("notes", []), out)
 
-# -- engine 2: the plugin's grammar check (V3, V9, V11), by pack-checks.py -----------------------------------------------
+# -- engine 3: the plugin's grammar check (V3, V9, V11), by pack-checks.py -----------------------------------------------
 CALL = call("set", arg(0, lit("trust proxy")), arg(1, lit(True)))
 GOOD2 = {
     "call args": js2(CALL),
@@ -538,8 +538,7 @@ GOOD2 = {
     "property": js2({"node": {"property": {"name": ["ssr"], "is": lit(False)}}}),
     "an empty literal string": js2(call("f", arg(0, lit("")))),
     "the safe integer limits": js2(call("f", arg(0, lit(9007199254740991, -9007199254740991)))),
-    "engine 2 with no new field": js2({"node": {"call": {"callee": {"equals": "f"}}}}),
-    "engine 2 on python with no new field": dict(py({"node": {"call": {"callee": {"equals": "f"}}}}), engine=2),
+    "engine 3 with no new field": js2({"node": {"call": {"callee": {"equals": "f"}}}}),
 }
 VALUE = lambda v: js2(call("f", arg(0, v)))  # noqa: E731
 BAD2 = {
@@ -591,43 +590,46 @@ BAD2 = {
     "an unknown field in a jsx attr": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "regex": "x"}]}}}),
     "a jsx attr is that is a string": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": "x"}]}}}),
     "an attr is that is a list": js2({"node": {"attr": {"name": {"equals": "a"}, "is": [lit(1)]}}}),
-    "engine 3": dict(js2(CALL), engine=3),
+    "engine 4": dict(js2(CALL), engine=4),
+    "engine 3 on python with no new field": dict(py({"node": {"call": {"callee": {"equals": "f"}}}}), engine=3),
+    "a value field in an engine 2 rule (call args)": dict(js(CALL), engine=2),
+    "a value field in an engine 2 rule (property)": dict(js({"node": {"property": {"name": ["a"]}}}), engine=2),
     "engine true": dict(js2(CALL), engine=True),
-    "engine as a string": dict(js2(CALL), engine="2"),
-    "engine 2.0": dict(js2(CALL), engine=2.0),
+    "engine as a string": dict(js2(CALL), engine="3"),
+    "engine 3.0": dict(js2(CALL), engine=3.0),
     "a new field in an engine 1 rule (call args)": js(CALL),
     "a new field in an engine 1 rule (jsx attr is)": js({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": lit(1)}]}}}),
     "a new field in an engine 1 rule (attr is)": js({"node": {"attr": {"name": {"equals": "a"}, "is": lit(1)}}}),
     "a new field in an engine 1 rule (property)": js({"node": {"property": {"name": ["a"]}}}),
-    "a new field in a python rule (args)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "args": [arg(0, lit(1))]}}}), engine=2),
-    "a new field in a python rule (property)": dict(py({"node": {"property": {"name": ["a"]}}}), engine=2),
+    "a new field in a python rule (args)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "args": [arg(0, lit(1))]}}}), engine=3),
+    "a new field in a python rule (property)": dict(py({"node": {"property": {"name": ["a"]}}}), engine=3),
     "a new field in a python rule (is on a keyword)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
-        {"name": {"equals": "a"}, "is": lit(1)}]}}}), engine=2),
+        {"name": {"equals": "a"}, "is": lit(1)}]}}}), engine=3),
 }
 top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/a.tsx": "set('trust proxy', true)\n", "web/p.py": "f()\n"})
 for why, rule in GOOD2.items():
-    out, by = results(top, [pattern(rule, "ok", engine=2)])
-    check("engine 2: %s runs" % why, "ok" in by and "not_run" not in out.get("notes", []), out)
-out, by = results(top, [pattern(GOOD2["call args"], "ok", engine=2)])
-check("engine 2: the call-args rule runs and reports its finding", by.get("ok", {}).get("outcome") == "failed", out)
+    out, by = results(top, [pattern(rule, "ok", engine=3)])
+    check("engine 3: %s runs" % why, "ok" in by and "not_run" not in out.get("notes", []), out)
+out, by = results(top, [pattern(GOOD2["call args"], "ok", engine=3)])
+check("engine 3: the call-args rule runs and reports its finding", by.get("ok", {}).get("outcome") == "failed", out)
 for why, rule in BAD2.items():
-    check_engine = 2 if rule.get("engine") in (2, 3, True, "2", 2.0) else 1
+    check_engine = rule["engine"] if type(rule.get("engine")) is int and rule["engine"] in (1, 2) else 3
     out, by = results(top, [pattern(rule, "bad", engine=check_engine), pattern(HOOK, "hook")])
     check("abuse: %s is not run (not_run)" % why, "bad" not in by and "not_run" in out.get("notes", [])
           and by.get("hook", {}).get("outcome") == "failed", out)
-for why, rule, engine_of_check in (("a check of engine 1 holding a rule of engine 2", js2(CALL), 1),
-                                   ("a check of engine 2 holding a rule of engine 1", js(HOOK["report"]), 2),
-                                   ("a check of engine 2 holding a rule of engine 1 with a new field", js(CALL), 2),
-                                   ("a check of engine 3", js2(CALL), 3), ("a check of engine true", js2(CALL), True),
-                                   ("a check of engine 2.0", js2(CALL), 2.0)):
+for why, rule, engine_of_check in (("a check of engine 1 holding a rule of engine 3", js2(CALL), 1),
+                                   ("a check of engine 3 holding a rule of engine 1", js(HOOK["report"]), 3),
+                                   ("a check of engine 3 holding a rule of engine 1 with a new field", js(CALL), 3),
+                                   ("a check of engine 4", js2(CALL), 4), ("a check of engine true", js2(CALL), True),
+                                   ("a check of engine 3.0", js2(CALL), 3.0)):
     out, by = results(top, [pattern(rule, "bad", engine=engine_of_check), pattern(HOOK, "hook")])
     check("abuse: %s is not run" % why, "bad" not in by and "not_run" in out.get("notes", [])
           and by.get("hook", {}).get("outcome") == "failed", out)
-out, by = results(top, [pattern(HOOK, "h1", engine=1), pattern(js2(HOOK["report"]), "h2", engine=2)])
-check("engine 1 and engine 2 checks run side by side", "h1" in by and "h2" in by and "not_run" not in out.get("notes", []), out)
+out, by = results(top, [pattern(HOOK, "h1", engine=1), pattern(js2(HOOK["report"]), "h2", engine=3)])
+check("engine 1 and engine 3 checks run side by side", "h1" in by and "h2" in by and "not_run" not in out.get("notes", []), out)
 
 # -- 9 fuzz: no output holds a literal of the scanned files ----------------------------------------------------------
-# Random files hold random marked literals (strings, numbers, secret-like tokens); random engine 2 rules list some of
+# Random files hold random marked literals (strings, numbers, secret-like tokens); random engine 3 rules list some of
 # them (and some absent ones). Every run's stdout and stderr, through the engine and through pack-checks.py, hold none
 # of the literals, and each finding is the check's id, file and line only. ERGANA_FUZZ_SEED repeats a run.
 import random
@@ -679,7 +681,7 @@ for run in range(6):
     every |= {x for v in listed for x in pieces_of(v)}
     top = repo(WEB, files)
     tag = "fuzz run %d (seed %d)" % (run, SEED)
-    p = raw_checks(top, [pattern(rule, "fz", engine=2)])
+    p = raw_checks(top, [pattern(rule, "fz", engine=3)])
     seen = [x for x in every if x in p.stdout or x in p.stderr]
     check("%s: pack-checks.py output holds no literal of the files or the rule" % tag, not seen, seen[:3])
     out = json.loads(p.stdout)
