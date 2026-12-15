@@ -192,7 +192,7 @@ check("grammar: a check whose engine is its rule's is valid",
       pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": 2, "rule": rule(GOOD), "result": "exit_code", "folders": ["web"]}) is not None)
 bad_rules = {
     "classes in an engine 1 rule": rule(GOOD, engine=1),
-    "engine 3": rule(GOOD, engine=3),
+    "engine 5": rule(GOOD, engine=5),
     "engine true": rule(GOOD, engine=True),
     "engine 2.0": rule(GOOD, engine=2.0),
     "engine 2 on Python": {"engine": 2, "language": "python", "files": {"extensions": [".py"]}, "report": {"node": {"call": {"callee": {"equals": "f"}}}}},
