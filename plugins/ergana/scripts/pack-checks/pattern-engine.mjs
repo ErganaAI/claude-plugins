@@ -438,9 +438,20 @@ function exported(ast, imported) {
 const keyName = (p) => (p.type === "ObjectProperty" && !p.computed
   ? (p.key.type === "Identifier" ? p.key.name : p.key.type === "StringLiteral" ? p.key.value : null) : null);
 
+// The member expressions called in `body` (`x.map()`): a method called on a value uses it whole, never one field.
+function callees(body) {
+  const out = new Set();
+  walk(body, (n) => {
+    if (n.type === "CallExpression" || n.type === "OptionalCallExpression") out.add(n.callee);
+    return true;
+  });
+  return out;
+}
+
 // The fields read of `name` in `body` (`name.x` only), or null when it is used any other way (whole, computed, spread).
 function fieldsOf(body, name) {
   const fields = new Set();
+  const calls = callees(body);
   let whole = false;
   walk(body, (n, p, k) => {
     if (whole || TYPE_KEYS.has(k)) return false;
@@ -448,7 +459,7 @@ function fieldsOf(body, name) {
     if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "property" && !p.computed) return true;
     if (p && p.type === "ObjectProperty" && k === "key" && !p.computed && !p.shorthand) return true;
     if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
-      p.property.type === "Identifier") {
+      p.property.type === "Identifier" && !calls.has(p)) {
       fields.add(p.property.name);
       return true;
     }
@@ -480,13 +491,14 @@ function propUse(fn, prop) {
   if (!props) return null;
   if (!props.has(prop)) return "unread";
   const fields = new Set();
+  const calls = callees(fn.body);
   let whole = false;
   walk(fn.body, (n, p, k) => {
     if (whole || TYPE_KEYS.has(k)) return false;
     if ((n.type === "MemberExpression" || n.type === "OptionalMemberExpression") && !n.computed &&
       n.object.type === "Identifier" && n.object.name === pattern.name && n.property.name === prop) {
       if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
-        p.property.type === "Identifier") fields.add(p.property.name);
+        p.property.type === "Identifier" && !calls.has(p)) fields.add(p.property.name);
       else whole = true;
       return false;
     }

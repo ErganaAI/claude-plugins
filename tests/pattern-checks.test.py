@@ -290,16 +290,17 @@ CP = dict(WEB, **{
     "web/Whole.tsx": '"use client"\nexport function Whole(props) {\n  return <Card {...props} />\n}\n',
     "web/Rest.tsx": '"use client"\nexport default function Rest({ user, ...rest }) {\n  return <b {...rest}>{user.name}</b>\n}\n',
     "web/Many.tsx": '"use client"\nexport const Many = (props) => <b>{props.user.a}{props.user.b}{props.user.c}</b>\n',
+    "web/List.tsx": '"use client"\nexport default function List({ items }) {\n  return <ul>{items.length}{items.map((i) => <li key={i.id} />)}</ul>\n}\n',
     "web/Server.tsx": 'export default function Server({ user, size }) {\n  return <b data-s={size}>{user.name}</b>\n}\n',
 })
 top = repo(CP, {
     "web/bad.tsx": 'import Badge from "./Badge"\nexport default async function P() {\n'
                    '  const user = await getUser()\n  return <Badge user={user} size={2} extra="x" />\n}\n',
     "web/good.tsx": 'import Badge from "./Badge"\nimport { Whole } from "./Whole"\nimport Rest from "./Rest"\n'
-                    'import { Many } from "./Many"\nimport Server from "./Server"\n'
+                    'import { Many } from "./Many"\nimport Server from "./Server"\nimport List from "./List"\n'
                     'export default async function P() {\n  const user = await getUser()\n  const local = { name: "a" }\n'
                     '  return <>\n<Badge key="k" user={local} size={2} />\n<Whole user={user} extra="x" />\n'
-                    '<Rest user={user} extra="x" />\n<Many user={user} />\n<Server user={user} extra="x" />\n</>\n}\n',
+                    '<Rest user={user} extra="x" />\n<Many user={user} />\n<Server user={user} extra="x" />\n<List items={user} />\n</>\n}\n',
 })
 web = os.path.join(top, "web")
 p = engine(web, props_rule("unread"), ["bad.tsx", "good.tsx"])
@@ -308,7 +309,7 @@ check("client_prop unread: a prop the Client Component never reads is found; key
       json.loads(p.stdout) for m in f["messages"]] == [("bad.tsx", 4)], (p.returncode, p.stdout, p.stderr))
 p = engine(web, props_rule("few_fields"), ["bad.tsx", "good.tsx"])
 check("client_prop few_fields: an awaited record of which the Client Component reads one field is found; a local"
-      " object, three fields read, rest props pass", p.returncode == 1 and [(os.path.basename(f["filePath"]), m["line"])
+      " object, three fields read, rest props, a method called on it (items.map) pass", p.returncode == 1 and [(os.path.basename(f["filePath"]), m["line"])
       for f in json.loads(p.stdout) for m in f["messages"]] == [("bad.tsx", 4)], (p.returncode, p.stdout, p.stderr))
 out, by = results(top, [pattern(props_rule("unread"), "cp", engine=4)])
 check("client_prop: pack-checks.py runs an engine 4 rule", by.get("cp", {}).get("outcome") == "failed"
