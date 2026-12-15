@@ -663,5 +663,55 @@ check("name-invalid-utf8-part-kept", named("\u00e9X", parts=[("a.prefix", b"\xe9
 check("name-quote-backslash", named('say "hi" \\ now', state=('say "hi" \\ now', 'say "hi" \\ now', "")) == 'say "hi" \\ now')
 check("name-escaped-once", named('P say "hi" \\', parts=[("a.prefix", b"P ")], state=('say "hi" \\', "q", "r")) == 'say "hi" \\')
 
+# Q: StopFailure rate_limit: quota_resets_at=@transcript sends only the future reset time of the transcript's last rate_limit line
+FUT = int(time.time()) + 7200
+LINE = {"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
+        "apiErrorParams": {"rate_limit_info": {"status": "rejected", "resetsAt": 1796788800, "rateLimitType": "seven_day"},
+                           "plan_limit_line": "You've hit your weekly limit \u00b7 resets 5am (Europe/Paris)"},
+        "quotaLimits": {"status": "rejected", "resetsAt": 1796788800, "rateLimitType": "seven_day"},
+        "message": {"content": [{"type": "text", "text": "SECRET-TEXT"}]}}
+
+
+def quota(lines, raw=None):
+    tp = os.path.join(TMP, "transcript.jsonl")
+    if raw is not False:
+        with open(tp, "wb") as f:
+            f.write(raw if raw is not None else ("\n".join(json.dumps(x) for x in lines) + "\n").encode())
+    n = len(srv.calls)
+    run(srv.origin, r, ["state=stopped", "quota_resets_at=@transcript"], tool="session_state",
+        hook={"session_id": "s1", "cwd": r, "transcript_path": tp})
+    return srv.calls[-1]["body"]["params"]["arguments"] if len(srv.calls) > n else None
+
+
+def line(**kw):
+    o = json.loads(json.dumps(LINE))
+    for k, v in kw.items():
+        o[k] = v
+    return o
+
+
+def future(t):
+    return {"status": "rejected", "resetsAt": t}
+
+
+a = quota([{"type": "user"}, line(apiErrorParams={"rate_limit_info": future(FUT)}), {"type": "system"}])
+check("quota-sends-reset", a is not None and a.get("quota_resets_at") == FUT and a.get("state") == "stopped", a)
+check("quota-sends-only-the-number", "SECRET-TEXT" not in json.dumps(srv.calls[-1]["body"])
+      and "transcript" not in json.dumps(srv.calls[-1]["body"]) and set(a) <= {"session_id", "state", "quota_resets_at", "unattended",
+      "plugin_version", "claude_code", "app", "place", "host"} | set(a), a)
+a = quota([line(apiErrorParams={"plan_limit_line": "x"}, quotaLimits=future(FUT))])
+check("quota-falls-back-to-quotaLimits", a is not None and a.get("quota_resets_at") == FUT, a)
+a = quota([line(apiErrorParams={"rate_limit_info": future(FUT)}), line(apiErrorParams={"rate_limit_info": future(FUT + 60)})])
+check("quota-takes-the-last-line", a is not None and a.get("quota_resets_at") == FUT + 60, a)
+for name, lines in (("real-line-in-the-past", [LINE]), ("no-rate-limit-line", [{"type": "assistant", "error": "other"}]),
+                    ("string-time", [line(apiErrorParams={"rate_limit_info": {"resetsAt": str(FUT)}}, quotaLimits={})]),
+                    ("float-time", [line(apiErrorParams={"rate_limit_info": {"resetsAt": FUT + 0.5}}, quotaLimits={})])):
+    a = quota(lines)
+    check("quota-none-" + name, a is None, a)  # nothing sent: the session is not ended
+a = quota(None, raw=b"not json\n\xff\xfe\n")
+check("quota-none-garbage", a is None, a)
+a = quota(None, raw=False)
+check("quota-none-missing-file", a is None, a)
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
