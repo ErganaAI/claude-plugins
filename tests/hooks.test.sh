@@ -253,4 +253,14 @@ want read-no-path-denied "$(printf '{"session_id":"s1","agent_type":"ergana:chec
 want read-other-agents-untouched "$(read_hook general-purpose /etc/passwd)" silent
 want read-main-conversation-untouched "$(read_hook "" /etc/passwd)" silent
 want read-garbage-input-silent "$(printf 'nope' | CLAUDE_PLUGIN_DATA="$data" sh "$here/plugins/ergana/scripts/check-read.sh")" silent
+# The listener's hook lasts: Claude Code ends an asyncRewake hook after 600 s when it names no timeout, and an
+# idle session could then not be woken; its timer holds at most 2^31 ms.
+python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
+import json, sys
+found = [h for g in json.load(open(sys.argv[1]))["hooks"]["Stop"] for h in g["hooks"] if h["command"].endswith("/inbox.sh")]
+if len(found) != 1 or not found[0].get("asyncRewake") or not 7 * 86400 <= found[0].get("timeout", 0) < 2**31 / 1000:
+    sys.exit("FAIL the listener's Stop hook needs asyncRewake and a timeout of a week to 24 days")
+print("ok   the listener's hook lasts more than a week")
+PY
+[ $? -eq 0 ] || failed=1
 [ $failed -eq 0 ]
