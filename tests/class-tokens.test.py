@@ -242,7 +242,7 @@ check("facts: an arbitrary property has a value and no root", b[8]["root"] is No
 check("facts: a utility without brackets has none", b[9] is None)
 check("facts: quotes and url() give no unit and no name (V1, V4)", b[10]["units"] == [] and b[10]["names"] == [], b[10])
 check("facts: a comma inside parentheses is not top-level", not b[11]["has_comma"], b[11])
-check("facts: (--x)/50 keeps its variable", b[12]["untyped_variable"], b[12])
+check("facts: (--x)/50 is not an untyped variable: a modifier follows (as the script)", not b[12]["untyped_variable"], b[12])
 check("facts: commas inside quotes split nothing (V4)", all(x["names"] == [] and not x["has_comma"] for x in b[13:15]), b[13:15])
 check("facts: a quoted ) or ( neither closes nor opens", not b[15]["has_space"] and not b[16]["has_space"], b[15:17])
 check("facts: joined_selector after a closing ]", b[17]["joined_selector"], b[17])
@@ -416,7 +416,10 @@ TAILWIND4_RULES = {
 # variant check) and a '-(' value split by a space; upgrade-transition-list-individual-props reads only the default
 # scales and the arbitrary values of the moved properties, and names trimmed of '_' (the script misses
 # 'transition-[opacity,_transform]'); responsive-size-container-for-block-units reads units only in a utility's
-# brackets (not in a variant) and plain '@container' / '@container-size' only (named containers are missed).
+# brackets (not in a variant) and plain '@container' / '@container-size' only: named containers are missed, and a
+# named '@container-size/x' between the element and a plain '@container' is not seen as the nearest (the rule
+# reports, the script does not). upgrade-transition-list-individual-props reads every transition list of the element
+# (the script only the first: two lists on one element, 'md:transition-[...]', may report where it does not).
 AMBIGUOUS = ["text", "ring", "ring-offset", "outline", "decoration", "stroke", "border"] + ["border-" + x for x in "xytrblse"]
 MOVED = ("rotate", "scale", "translate")
 

@@ -20,7 +20,7 @@
 // is as given, `variant_value` when some arbitrary variant ('[&_p]', wholly bracketed) has them. The facts, the only
 // things a rule learns of a value: has_space, the bracket never closes in the token (white space split the class),
 // and every other fact is then false; has_comma, a comma outside nested brackets and parentheses; untyped_variable, the value is '(--name)'
-// or '[var(--name)]', no type hint; joined_selector, a letter right after '&', ')' or ']' (a descendant selector
+// or '[var(--name)]', no type hint, ending the utility (no /50 modifier); joined_selector, a letter right after '&', ')' or ']' (a descendant selector
 // missing its '_'); names, the parts between those commas, trimmed of spaces and '_', that are plain
 // identifiers; units, the CSS units of UNITS (a closed set) right after a number, outside quotes and url() (50cqh:
 // cqh). names and units are compared exactly with the lists: `some` holds when one of the list is there, `none` when
@@ -156,7 +156,8 @@ function valueFacts(text) {
   return {
     has_space: false,
     has_comma: parts.length > 1,
-    untyped_variable: text[0] === "(" ? VARIABLE.test(inner) : inner.startsWith("var(") && inner.endsWith(")") && VARIABLE.test(inner.slice(4, -1)),
+    untyped_variable: end === text.length - 1 &&
+      (text[0] === "(" ? VARIABLE.test(inner) : inner.startsWith("var(") && inner.endsWith(")") && VARIABLE.test(inner.slice(4, -1))),
     joined_selector: joined,
     names: new Set(parts.map(trimmed).filter((p) => IDENTIFIER.test(p))),
     units: unitsOf(inner),
@@ -331,8 +332,13 @@ const charge = (n, tick) => {
 function factsTest(b) {
   const flags = ["has_comma", "has_space", "untyped_variable", "joined_selector"].filter((k) => k in b);
   const lists = ["names", "units"].filter((k) => k in b).map((k) => [k, new Set(b[k].some || []), new Set(b[k].none || []), "some" in b[k]]);
+  // The value's few names are looked up in the rule's sets: the work follows the code's value, never the lists' length.
+  const hit = (found, set) => {
+    for (const n of found) if (set.has(n)) return true;
+    return false;
+  };
   return (f) => flags.every((k) => f[k] === b[k]) &&
-    lists.every(([k, some, none, hasSome]) => (!hasSome || [...some].some((n) => f[k].has(n))) && ![...none].some((n) => f[k].has(n)));
+    lists.every(([k, some, none, hasSome]) => (!hasSome || hit(f[k], some)) && !hit(f[k], none));
 }
 
 const bracketOfToken = (tok) => (tok.bracket === undefined ? (tok.bracket = bracketOf(tok.utility)) : tok.bracket);
