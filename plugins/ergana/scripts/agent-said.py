@@ -8,7 +8,7 @@ Claude Code's SubagentStart names a subagent by its id and type alone, and the A
 its id and description together, comes only once a foreground subagent has ended: until then Ergana could say nothing
 of it. So the description waits here, and ergana-hook.py sends it with the start of the next subagent of that type
 (`take`). Nothing links the two events, so of several subagents of one type started at once two descriptions can be
-swapped; each one's PostToolUse then gives its own. Never a word, never a failure: a subagent always starts.
+swapped; each one's PostToolUse gives its own, which Ergana keeps over the one sent here whichever comes first. Never a word, never a failure: a subagent always starts.
 """
 import fcntl
 import json
@@ -20,6 +20,8 @@ import time
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 #: A description nobody took by then is of a subagent that never started (refused, or an error).
 KEPT_SECONDS = 60
+#: A session's file older than this is of a session that ended: removed.
+SWEPT_SECONDS = 24 * 3600
 DEFAULT_TYPE = "general-purpose"
 
 
@@ -46,13 +48,28 @@ def change(sid, now, act):
             f.seek(0)
             f.truncate()
             json.dump(waiting, f)
+            if not waiting:  # nothing the agent said stays on disk once it was sent
+                os.unlink(path)
         return answer
     except OSError:
         return None
 
 
+def sweep(now):
+    """Remove the files of sessions that ended before their last description was taken."""
+    folder = os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA") or "", "said")
+    try:
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if now - os.path.getmtime(path) > SWEPT_SECONDS:
+                os.unlink(path)
+    except OSError:
+        pass
+
+
 def keep(hook, now):
     """Keep the description of the Agent call in `hook`, its type and whether it runs in the background."""
+    sweep(now)
     asked = hook.get("tool_input")
     if not isinstance(asked, dict) or not isinstance(asked.get("description"), str) or not asked["description"].strip():
         return

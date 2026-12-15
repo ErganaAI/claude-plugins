@@ -470,8 +470,8 @@ def finished_checkouts(arguments, sid, here, until):
 
 
 def fail(line):
-    if sys.argv[1:2] and sys.argv[1] in QUIET:
-        sys.exit(0)
+    if sys.argv[1:2] and (sys.argv[1] in QUIET or "compacted=true" in sys.argv):
+        sys.exit(0)  # a compaction's word too: an older Ergana refuses it, and the person has nothing to do about it
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
     sys.stderr.write(line[:300] + "\n")

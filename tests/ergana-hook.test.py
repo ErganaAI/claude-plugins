@@ -421,7 +421,12 @@ check("start-described-oldest-first", a.get("description") == "Map Aha! fields" 
 check("start-described-next", start_agent("a3", "general-purpose").get("description") == "Read the tests")
 check("start-described-once", "description" not in start_agent("a4", "general-purpose"))
 kept = os.path.join(said_data, "said", "s1.json")
+check("said-nothing-left-on-disk", not os.path.exists(kept))
+stale = os.path.join(said_data, "said", "ended.json")
+open(stale, "w").write("[]")
+os.utime(stale, (1, 1))
 say_agent(description="Never started", prompt="secret prompt")
+check("said-old-sessions-swept", not os.path.exists(stale))
 check("said-no-prompt", "secret prompt" not in open(kept).read())
 old = json.load(open(kept))
 old[0]["at"] -= 61
@@ -432,6 +437,10 @@ check("said-unreadable-file", "description" not in start_agent("a6", "general-pu
 # U: after a compaction Ergana is told once, so its next instructions come in full (#1789)
 run(srv.origin, r, ["state=working", "compacted=true"], tool="session_state", hook={"session_id": "s1", "source": "compact"})
 a = last(srv)["body"]["params"]["arguments"]
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid_arguments"}})
+p, _ = run(srv.origin, r, ["state=working", "compacted=true"], tool="session_state", hook={"session_id": "s1"})
+check("compacted-quiet-on-an-older-server", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
+srv.mcp = (200, ok_body("{}"), [("Content-Type", "application/json")])
 check("compacted-sent", (a.get("state"), a.get("compacted")) == ("working", True), a)
 # T: a subagent stopped with TaskStop ends (SubagentStop does not fire then, Claude Code 2.1.334): its task_id is
 # the agentId; a stopped shell (local_bash) sends nothing
