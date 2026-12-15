@@ -36,6 +36,10 @@ let parsers = null;
 const PARSER = { css: "css", postcss: "css", pcss: "css", scss: "scss", less: "less" };
 export const READ = /\.(css|scss|less|vue)$/;
 const MODULE_RULES = new Set(["import", "use", "reference"]);
+// postcss-scss 4.0.9 is quadratic on unclosed parentheses (128 KB of them parse in about 2 s, 5 MB in half an hour):
+// a larger scss stylesheet counts as unparsed. css and less parse in linear time up to the 5 MB file limit.
+// ponytail: a size cap, not a fix of the parser; lift it if a linear scss parser replaces postcss-scss.
+export const MAX_SCSS = 128 * 1024;
 
 // ASCII upper case only, so every index of the result is the same index of the text (toLowerCase() changes the length
 // of some letters).
@@ -64,7 +68,7 @@ function styleBlocks(text, tick) {
     let close = lower.indexOf("</style", end);
     while (close !== -1 && lower.charAt(close + 7) !== ">" && !blank(lower.charAt(close + 7))) close = lower.indexOf("</style", close + 7);
     if (close === -1) break;
-    for (let i = text.indexOf("\n", counted); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) line += 1;
+    for (let i = counted; i < end; i++) if (text.charCodeAt(i) === 10) line += 1;
     counted = end;
     out.push({ text: text.slice(end + 1, close), line, lang: langOf(lower.slice(open + 6, end)) });
     from = close + 7;
@@ -102,8 +106,9 @@ export function sheets(file, text, tick) {
   const blocks = ext === "vue" ? styleBlocks(text, tick) : [{ text, line: 1, lang: ext }];
   const out = [];
   for (const b of blocks) {
-    const parser = PARSER[b.lang];
+    const parser = Object.hasOwn(PARSER, b.lang) ? PARSER[b.lang] : null;
     if (!parser) continue;
+    if (parser === "scss" && b.text.length > MAX_SCSS) return null;
     tick();
     try {
       parsers ||= require("./vendor/stylesheet-parsers.cjs");
@@ -167,7 +172,7 @@ function prelude(text) {
     if (c === "(" || c === "[") {
       if (depth === 0 && module === null && word.toLowerCase() === "url" && c === "(") {
         let j = i + 1;
-        while (text[j] === " " || text[j] === "\t" || text[j] === "\n") j += 1;
+        while (blank(text[j])) j += 1;
         if (text[j] === '"' || text[j] === "'") {
           let k = j + 1;
           let s = "";

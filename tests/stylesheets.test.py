@@ -279,6 +279,10 @@ bad = {
     "an unknown fact": css(at("a", wide=True)),
     "an unknown matcher": css({"call": {"callee": {"equals": "f"}}}),
     "an empty at-rule matcher": css({"at": {}}),
+    "an at-rule matcher that is a string": css({"at": "x"}),
+    "an at-rule matcher that is a list": css({"at": []}),
+    "an at-rule matcher that is null": css({"at": None}),
+    "a lacks of a non-table at": css(at("a"), [{"lacks": {"at": 1}}]),
     "a string matcher where the name list goes": css({"at": {"name": {"equals": "a"}}}),
     "a string matcher in the name list": css({"at": {"name": [{"equals": "a"}]}}),
     "a string as the name list": css({"at": {"name": "a"}}),
@@ -540,6 +544,40 @@ for module in ("tailwindcss/other", "tailwindcss/theme.scss", "tailwindcss-x", "
     reports("a sheet importing %s is not one" % module, {"a.css": '@import "%s";\n%s' % (module, KEYFRAMES)}, rule, [])
 reports("url() imports of Tailwind count", {"a.css": '@import url("tailwindcss/theme.css");\n' + KEYFRAMES}, rule, lined(3))
 reports("a sheet with no import is not one", {"a.css": KEYFRAMES}, rule, [])
+
+# -- the four checks on .vue files: several blocks, a block's lang, CRLF ---------------------------------------------------
+ISO, PRE = DATA["tailwind-isolated-styles-reference"], DATA["tailwind-no-preprocessor"]
+reports("isolated: a .vue file's block without @reference is found, the block with it is not",
+        {"a.vue": '<template/>\r\n<style>\r\n@reference "x.css";\r\n.a { @apply b; }\r\n</style>\r\n<style scoped>\r\n.c { @apply d; }\r\n</style>\r\n'},
+        ISO, lined(7, file="a.vue"))
+reports("isolated: @import ... reference counts as a reference", {"a.vue": '<style>\n@import "x.css" reference;\n.a { @apply b; }\n</style>\n'}, ISO, [])
+reports("isolated: a .module.css file needs one, a plain .css file does not",
+        {"a.module.css": ".a { @apply b; }\n", "b.css": ".a { @apply b; }\n"}, ISO, lined(1, file="a.module.css"))
+reports("isolated: a scss block is no-preprocessor's, not isolated's", {"a.vue": '<style lang="scss">\n.a { @apply b; }\n</style>\n'}, ISO, [])
+reports("no-preprocessor: a .vue scss block importing Tailwind is found, its css block is not",
+        {"a.vue": '<style>\n@import "tailwindcss";\n</style>\n<style lang="scss">\n\n@import "tailwindcss";\n</style>\n'
+                  '<style lang="less">\n@import (reference) "tailwindcss";\n</style>\n'},
+        PRE, lined(6, 9, file="a.vue"))
+
+# -- a hostile stylesheet costs linear time and hides nothing else (security review, DR-0466.D1) --------------------------
+reports("a .vue block whose lang is an Object property name is skipped, the file's other blocks read",
+        {"a.vue": '<style lang="constructor">a{}</style>\n<style lang="__proto__">a{}</style>\n<style>\n@variant a, b { c: d }\n</style>\n'},
+        css(Q), lined(4, file="a.vue"))
+reports("url( then CRLF before the quoted module", {"a.css": '@import url(\r\n"tailwindcss");\n' + KEYFRAMES}, rule, lined(4))
+SCSS_CAP = 128 * 1024
+r = node(r"""
+import(process.argv[1]).then(({ sheets, MAX_SCSS }) => {
+const t0 = Date.now();
+const big = sheets("a.vue", '<style lang="x">a{}</style>'.repeat(200000), () => {});
+const many = sheets("a.vue", "<style>a{}</style>".repeat(80000), () => {});
+const parens = sheets("a.scss", "a{b:" + "(".repeat(5e6), () => {});
+const atCap = sheets("a.scss", "a{}" + " ".repeat(MAX_SCSS - 3), () => {});
+console.log(JSON.stringify([MAX_SCSS, big.length, many.length, parens, atCap.length, Date.now() - t0 < 5000]));
+});
+""", os.path.join(PACK, "stylesheets.mjs"))
+check("a 5 MB .vue file of style tags and a 5 MB scss of open parentheses take under 5 seconds; an scss sheet over 128 KB "
+      "is unparsed, one at 128 KB read", r.returncode == 0 and json.loads(r.stdout) == [SCSS_CAP, 0, 80000, None, 1, True],
+      r.stdout + r.stderr)
 
 # -- fuzz: random stylesheets and rules, and no word of the stylesheet on stdout or stderr -------------------------------
 import random

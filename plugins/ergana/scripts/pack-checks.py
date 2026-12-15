@@ -295,8 +295,10 @@ def _facts_ok(b):
 def _at_ok(a):
     """Engine 6's at-rule matcher {name: [names], enclosing?: {name: [names], present?}, facts?: {has_comma?, names?,
     modules?, animated?, repeats_sibling?}}: closed lists of names and booleans (DR-0466.D1), never a string matcher."""
+    if not _shape(a, ("name",), ("enclosing", "facts")):
+        return False
     enclosing, facts = a.get("enclosing"), a.get("facts")
-    return _shape(a, ("name",), ("enclosing", "facts")) and _names(a["name"]) \
+    return _names(a["name"]) \
         and (enclosing is None or (_shape(enclosing, ("name",), ("present",)) and _names(enclosing["name"])
                                    and _flag(enclosing.get("present", True)))) \
         and (facts is None or (_shape(facts, (), CSS_FLAGS + CSS_LISTS) and bool(facts) and all(_flag(facts[k]) for k in CSS_FLAGS if k in facts)
