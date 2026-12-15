@@ -7,6 +7,26 @@
 //   R  {classes: [C], present?: bool}         parent: the element's parent element; earlier / later: one of its
 //                                             siblings before / after it. A relation holds only classes (one level).
 //
+// From engine 5 (DR-0464.D1), the bracketed value of a utility or an arbitrary variant:
+//   T  also {root?: [name], value?: B, variant_value?: B}
+//   B  {has_comma?: bool, has_space?: bool, untyped_variable?: bool, joined_selector?: bool,
+//       names?: {some?: [name], none?: [name]}, units?: {some?: [name], none?: [name]}}
+//   attr  also {classes?: [C]}               a className or class attribute whose own tokens hold C
+//   ancestor {classes: [C], stop?: [C], present?: bool}   the nearest ancestor that `classes` or `stop` holds for is
+//                                             one `classes` holds for and `stop` does not, any number of levels up.
+// A utility splits at its first '-[' or '-(' into its root and its bracketed value ('grid-cols-[1fr,2fr]': root
+// 'grid-cols'; 'text-(--x)': root 'text'; '[mask-type:alpha]': a value and no root); one without has neither, so
+// `root` and `value` never hold for it. `root` is exact equality with the list. `value` holds when every fact it names
+// is as given, `variant_value` when some arbitrary variant ('[&_p]', wholly bracketed) has them. The facts, the only
+// things a rule learns of a value: has_space, the bracket never closes in the token (white space split the class),
+// and every other fact is then false; has_comma, a comma outside nested brackets and parentheses; untyped_variable, the value is '(--name)'
+// or '[var(--name)]', no type hint, ending the utility (no /50 modifier); joined_selector, a letter right after '&', ')' or ']' (a descendant selector
+// missing its '_'); names, the parts between those commas, trimmed of spaces and '_', that are plain
+// identifiers; units, the CSS units of UNITS (a closed set) right after a number, outside quotes and url() (50cqh:
+// cqh). names and units are compared exactly with the lists: `some` holds when one of the list is there, `none` when
+// none is. Quoted text never closes, splits or joins a value. Every scan is linear: no backtracking regular expression
+// runs on the code's text.
+//
 // A class value is split on white space into tokens, and each token on ':' outside [] and () into its variants and
 // its utility ('data-[state=open]:x' has the variant 'data-[state=open]'; 'grid-cols-[1fr,2fr]' is one utility); a
 // leading or trailing '!' marks it important. Every comparison is exact equality with the rule's closed lists: no
@@ -44,6 +64,104 @@ export function splitToken(token) {
   const last = token.slice(start);
   const utility = last.replace(/^!/, "").replace(/!$/, "");
   return { variants: parts, utility, important: utility !== last };
+}
+
+/** A utility's root and its bracketed value's facts, or null when it has no bracketed value. */
+export function bracketOf(utility) {
+  let at = -1;
+  if (utility[0] === "[") at = 0;
+  else for (let i = 1; i < utility.length && at === -1; i++) if ((utility[i] === "[" || utility[i] === "(") && utility[i - 1] === "-") at = i;
+  if (at === -1) return null;
+  return { root: at ? utility.slice(0, at - 1) : null, ...valueFacts(utility.slice(at)) };
+}
+
+const IDENTIFIER = /^-{0,2}[A-Za-z][\w-]*$/;
+const VARIABLE = /^--[\w-]+$/;
+/** The CSS units `units` may report and a rule may list (pack-checks.py's UNITS): a closed set, never a word of the code. */
+export const UNITS = new Set(["px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin",
+  "vmax", "dvh", "dvw", "svh", "svw", "lvh", "lvw", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in",
+  "pt", "pc", "deg", "rad", "grad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr"]);
+const letter = (c) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
+const digit = (c) => c >= "0" && c <= "9";
+const blank = (c) => c === "_" || c === " " || c === "\t" || c === "\n" || c === "\r";
+
+/** The trimmed part, linear: no backtracking regular expression on the code's text. */
+function trimmed(p) {
+  let a = 0;
+  let b = p.length;
+  while (a < b && blank(p[a])) a++;
+  while (b > a && blank(p[b - 1])) b--;
+  return p.slice(a, b);
+}
+
+/** The units of `inner`'s numbers, outside quotes and url(), in one pass. */
+function unitsOf(inner) {
+  const out = new Set();
+  let quote = null;
+  let url = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (url) {
+      if (c === "(") url++;
+      else if (c === ")") url--;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === "(" && inner.slice(Math.max(0, i - 3), i).toLowerCase() === "url") url = 1;
+    else if ((digit(c) || (c === "." && digit(inner[i + 1] || ""))) &&
+      !(i > 0 && (letter(inner[i - 1]) || digit(inner[i - 1]) || inner[i - 1] === "#" || inner[i - 1] === "."))) {
+      let j = i;
+      while (j < inner.length && (digit(inner[j]) || inner[j] === ".")) j++;
+      let k = j;
+      while (k < inner.length && (letter(inner[k]) || inner[k] === "%")) k++;
+      const unit = inner.slice(j, k);
+      if (UNITS.has(unit)) out.add(unit);
+      i = k - 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * The facts of a bracketed value: `text` starts with its '[' or '('; anything after its closer (a /50 modifier) is not
+ * read. One linear pass; quoted text ('...' or "...") never closes the value, never splits it and never joins.
+ */
+function valueFacts(text) {
+  let depth = 0;
+  let end = -1;
+  let quote = null;
+  let start = 1;
+  let joined = false;
+  const parts = [];
+  for (let i = 0; i < text.length && end === -1; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") {
+      if (--depth === 0) end = i;
+    } else if (c === "," && depth === 1) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    } else if (letter(c) && i > 1 && (text[i - 1] === "&" || text[i - 1] === ")" || text[i - 1] === "]")) joined = true;
+  }
+  if (end === -1) return { has_space: true, has_comma: false, untyped_variable: false, joined_selector: false, names: new Set(), units: new Set() };
+  const inner = text.slice(1, end);
+  parts.push(text.slice(start, end));
+  return {
+    has_space: false,
+    has_comma: parts.length > 1,
+    untyped_variable: end === text.length - 1 &&
+      (text[0] === "(" ? VARIABLE.test(inner) : inner.startsWith("var(") && inner.endsWith(")") && VARIABLE.test(inner.slice(4, -1))),
+    joined_selector: joined,
+    names: new Set(parts.map(trimmed).filter((p) => IDENTIFIER.test(p))),
+    units: unitsOf(inner),
+  };
 }
 
 const words = (text) => text.split(/\s+/).filter(Boolean);
@@ -152,14 +270,29 @@ function config(call, out, tick) {
 const attrName = (a) => (a.name.type === "JSXNamespacedName" ? a.name.namespace.name + ":" + a.name.name.name : a.name.name);
 const isClassAttr = (a) => a.type === "JSXAttribute" && (attrName(a) === "className" || attrName(a) === "class");
 
-/** The class tokens of a JSX opening element, split. */
-function elementTokens(opening, tick) {
+/** The class tokens of JSX attributes (those of className or class only), split. */
+function attrTokens(attrs, tick) {
   const out = [];
-  for (const a of opening.attributes) {
+  for (const a of attrs) {
     if (!isClassAttr(a) || !a.value) continue;
     classValue(a.value.type === "JSXExpressionContainer" ? a.value.expression : a.value, out, tick);
   }
   return out.map((t) => (tick(), splitToken(t)));
+}
+const elementTokens = (opening, tick) => attrTokens(opening.attributes, tick);
+
+/**
+ * Engine 5: the test an attr matcher's `classes` adds, on that attribute's own tokens (a finding then sits on the
+ * attribute's line), or null when it has none: (attribute node) -> bool. Each attribute is split once.
+ */
+export function compileAttr(arg, tick) {
+  if (!arg.classes) return null;
+  const test = classesTest(arg.classes, tick);
+  const seen = new WeakMap();
+  return (a) => {
+    if (!seen.has(a)) seen.set(a, { tokens: attrTokens([a], tick) });
+    return test(seen.get(a));
+  };
 }
 
 /**
@@ -195,13 +328,37 @@ const charge = (n, tick) => {
   for (let i = 0; i < n; i++) tick();
 };
 
+// The test of a B: (facts) -> bool.
+function factsTest(b) {
+  const flags = ["has_comma", "has_space", "untyped_variable", "joined_selector"].filter((k) => k in b);
+  const lists = ["names", "units"].filter((k) => k in b).map((k) => [k, new Set(b[k].some || []), new Set(b[k].none || []), "some" in b[k]]);
+  // The value's few names are looked up in the rule's sets: the work follows the code's value, never the lists' length.
+  const hit = (found, set) => {
+    for (const n of found) if (set.has(n)) return true;
+    return false;
+  };
+  return (f) => flags.every((k) => f[k] === b[k]) &&
+    lists.every(([k, some, none, hasSome]) => (!hasSome || hit(f[k], some)) && !hit(f[k], none));
+}
+
+const bracketOfToken = (tok) => (tok.bracket === undefined ? (tok.bracket = bracketOf(tok.utility)) : tok.bracket);
+const variantValues = (tok) => (tok.variantFacts ??= tok.variants.filter((x) => x[0] === "[" && x.endsWith("]")).map(valueFacts));
+
 function tokenTest(t) {
   const utility = t.utility ? new Set(t.utility) : null;
+  const root = t.root ? new Set(t.root) : null;
+  const value = t.value ? factsTest(t.value) : null;
+  const variantValue = t.variant_value ? factsTest(t.variant_value) : null;
   const v = t.variants;
   const some = v && typeof v === "object" && v.some ? new Set(v.some) : null;
   const exactly = v && typeof v === "object" && v.exactly ? v.exactly : null;
   return (tok) => {
     if (utility && !utility.has(tok.utility)) return false;
+    if (root || value) {
+      const b = bracketOfToken(tok);
+      if (!b || (root && !root.has(b.root)) || (value && !value(b))) return false;
+    }
+    if (variantValue && !variantValues(tok).some(variantValue)) return false;
     if ("important" in t && tok.important !== t.important) return false;
     if (v === "none" && tok.variants.length) return false;
     if (v === "any" && !tok.variants.length) return false;
@@ -239,6 +396,21 @@ export function compile(arg, tick) {
       const at = sure.indexOf(e);
       const others = side === "earlier" ? sure.slice(0, at) : sure.slice(at + 1);
       return others.map(test).some(Boolean) === present;
+    });
+  }
+  if (arg.ancestor) {
+    const test = classesTest(arg.ancestor.classes, tick);
+    const stop = arg.ancestor.stop ? classesTest(arg.ancestor.stop, tick) : () => false;
+    const present = arg.ancestor.present !== false;
+    parts.push((e) => {
+      // Every ancestor is tested, both ways, before the nearest decides: the budget spent never says where it sits.
+      const seen = [];
+      for (let p = e.parent; p; p = p.parent) {
+        tick();
+        seen.push([stop(p), test(p)]);
+      }
+      const nearest = seen.find(([s, t]) => s || t);
+      return (Boolean(nearest) && !nearest[0]) === present;
     });
   }
   return parts.length ? (e) => parts.every((p) => p(e)) : null;

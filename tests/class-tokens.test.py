@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The class-token block of the pattern engine (engine 2, DR-0462.D1): pack-checks/class-tokens.mjs through
+"""The class-token block of the pattern engine (engine 2, DR-0462.D1, and engine 5's bracketed-value facts, DR-0464.D1):
+pack-checks/class-tokens.mjs through
 pack-checks/pattern-engine.mjs, and its grammar in pack-checks.py, with a real `node`:
 
     python3 tests/class-tokens.test.py
@@ -77,9 +78,9 @@ def jsx(**a):
     return {"jsx": a}
 
 
-def found(name, source, node, want):
-    """`node` (a jsx matcher, engine 2) on a.tsx holding `source` reports exactly the lines `want`."""
-    r = rule(node)
+def found(name, source, node, want, engine=2):
+    """`node` (a jsx matcher, engine 2 unless given) on a.tsx holding `source` reports exactly the lines `want`."""
+    r = rule(node, engine)
     check("valid: " + name, pc.pattern_ok(r), r)
     p = run(folder({"a.tsx": source}), r)
     got = lines(p) if p.returncode in (0, 1) else ("exit %d" % p.returncode, p.stderr)
@@ -192,7 +193,7 @@ check("grammar: a check whose engine is its rule's is valid",
       pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": 2, "rule": rule(GOOD), "result": "exit_code", "folders": ["web"]}) is not None)
 bad_rules = {
     "classes in an engine 1 rule": rule(GOOD, engine=1),
-    "engine 5": rule(GOOD, engine=5),
+    "engine 6": rule(GOOD, engine=6),
     "engine true": rule(GOOD, engine=True),
     "engine 2.0": rule(GOOD, engine=2.0),
     "engine 2 on Python": {"engine": 2, "language": "python", "files": {"extensions": [".py"]}, "report": {"node": {"call": {"callee": {"equals": "f"}}}}},
@@ -216,18 +217,138 @@ for why, r in bad_rules.items():
 check("grammar refuses a check whose engine differs from its rule's",
       pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": 1, "rule": rule(GOOD), "result": "exit_code", "folders": ["web"]}) is None)
 
+# ---- engine 5: a utility's root and its bracketed value's facts (DR-0464.D1) ----
+facts = subprocess.run(["node", "--input-type=module", "-e", """
+import { bracketOf, UNITS } from %s;
+const cases = ["grid-cols-[1fr,2fr]", "text-(--x)", "text-(length:--x)", "border-[var(--c)]", "grid-cols-[1fr",
+  "transition-[opacity,_transform]", "h-[calc(100cqh-2rem)]", "bg-[#5cqb12]/50", "[mask-type:alpha]", "w-10",
+  "content-['9px_secret',url(9cqh_x.png)]", "grid-cols-[repeat(2,minmax(0,1fr))]", "bg-(--brand)/50",
+  "content-['a,secret,b']", "bg-[url('a),secret,b')]", "content-['a)b']", "content-['(']", "[&[data-x='a']p]"];
+const out = cases.map((c) => { const b = bracketOf(c); return b && { ...b, names: [...b.names], units: [...b.units] }; });
+console.log(JSON.stringify({ out, units: [...UNITS] }));
+""" % json.dumps(os.path.join(SCRIPTS, "pack-checks", "class-tokens.mjs"))], capture_output=True, text=True, check=True)
+F = json.loads(facts.stdout)
+b = F["out"]
+check("facts: root and a top-level comma", b[0]["root"] == "grid-cols" and b[0]["has_comma"] and not b[0]["has_space"], b[0])
+check("facts: (--x) is an untyped variable, (length:--x) is not", b[1]["root"] == "text" and b[1]["untyped_variable"]
+      and not b[2]["untyped_variable"], (b[1], b[2]))
+check("facts: [var(--c)] is an untyped variable", b[3]["untyped_variable"] and b[3]["root"] == "border", b[3])
+check("facts: an unclosed bracket is has_space and nothing else", b[4]["has_space"] and not b[4]["has_comma"]
+      and b[4]["names"] == [] and b[4]["units"] == [], b[4])
+check("facts: names trimmed of _ and spaces", sorted(b[5]["names"]) == ["opacity", "transform"], b[5])
+check("facts: units after numbers, in calc", sorted(b[6]["units"]) == ["cqh", "rem"], b[6])
+check("facts: a hex colour has no unit, the /50 modifier is not read", b[7]["units"] == [], b[7])
+check("facts: an arbitrary property has a value and no root", b[8]["root"] is None and b[8]["names"] == [], b[8])
+check("facts: a utility without brackets has none", b[9] is None)
+check("facts: quotes and url() give no unit and no name (V1, V4)", b[10]["units"] == [] and b[10]["names"] == [], b[10])
+check("facts: a comma inside parentheses is not top-level", not b[11]["has_comma"], b[11])
+check("facts: (--x)/50 is not an untyped variable: a modifier follows (as the script)", not b[12]["untyped_variable"], b[12])
+check("facts: commas inside quotes split nothing (V4)", all(x["names"] == [] and not x["has_comma"] for x in b[13:15]), b[13:15])
+check("facts: a quoted ) or ( neither closes nor opens", not b[15]["has_space"] and not b[16]["has_space"], b[15:17])
+check("facts: joined_selector after a closing ]", b[17]["joined_selector"], b[17])
+check("grammar: the two unit sets are the same", sorted(F["units"]) == sorted(pc.UNITS), (F["units"], pc.UNITS))
+
+FACTS_SRC = """export const G = () => (
+  <main>
+    <h2 className="text-(--size) border-(length:--w)" />
+    <div
+      className="grid grid-cols-[1fr 2fr] [&p]:mt-2" />
+    <img className="object-[50%,25%] [&_p]:mt-2" />
+    <b className="transition-[opacity,transform] hover:scale-105" />
+  </main>
+);
+"""
+found("e5 root and untyped_variable", FACTS_SRC, jsx(classes=[tok(root=["text"], value={"untyped_variable": True})]), [3], 5)
+found("e5 untyped_variable false", FACTS_SRC, jsx(classes=[tok(root=["border"], value={"untyped_variable": False})]), [3], 5)
+found("e5 has_space on the class attribute's line", FACTS_SRC, {"attr": {"classes": [tok(value={"has_space": True})]}}, [5], 5)
+found("e5 has_space on the element's line", FACTS_SRC, jsx(classes=[tok(value={"has_space": True})]), [4], 5)
+found("e5 has_comma", FACTS_SRC, jsx(classes=[tok(root=["object", "grid-cols"], value={"has_comma": True})]), [6], 5)
+found("e5 root is exact: grid is not grid-cols", FACTS_SRC, jsx(classes=[tok(root=["grid"])]), [], 5)
+found("e5 variant_value joined_selector", FACTS_SRC, jsx(classes=[tok(variant_value={"joined_selector": True})]), [4], 5)
+found("e5 names some and none", FACTS_SRC, jsx(classes=[tok(root=["transition"], value={"names": {"some": ["transform"], "none": ["scale"]}})]), [7], 5)
+found("e5 names none excludes", FACTS_SRC, jsx(classes=[tok(root=["transition"], value={"names": {"none": ["transform"]}})]), [], 5)
+
+ANC = """export const H = () => (
+  <div className="@container">
+    <section className="@container-size">
+      <p className="h-[50cqh]" />
+    </section>
+    <ul>
+      <li>
+        <p className="text-[5cqb]" />
+      </li>
+    </ul>
+    <p className="w-[5cqw]" />
+  </div>
+);
+"""
+CQ = tok(value={"units": {"some": ["cqb", "cqh"]}})
+NEAR = {"classes": [tok(utility=["@container"], variants="none")], "stop": [tok(utility=["@container-size"], variants="none")]}
+found("e5 ancestor: the nearest container decides, any depth", ANC, jsx(classes=[CQ], ancestor=NEAR), [8], 5)
+found("e5 ancestor present false", ANC, jsx(classes=[CQ], ancestor=dict(NEAR, present=False)), [4], 5)
+
+
+def nest(depth, match_at):
+    """An element `depth` levels deep whose ancestor at `match_at` levels up holds @container."""
+    opens = "".join('<div className="%s">' % ("@container" if depth - i == match_at else "x%d" % i) for i in range(depth))
+    return folder({"a.tsx": "export const I = () => (%s<p className='h-[5cqh]' />%s);\n" % (opens, "</div>" * depth)})
+
+
+probe5 = rule(jsx(classes=[CQ], ancestor=NEAR), 5)
+near, far = nest(30, 1), nest(30, 29)
+check("e5 ancestor: both depths report", lines(run(near, probe5)) == [1] and lines(run(far, probe5)) == [1])
+same5 = [(lim, run(near, probe5, limit=lim).returncode, run(far, probe5, limit=lim).returncode) for lim in range(100, 3000, 50)]
+check("e5 limits: the matching ancestor's depth never changes the exit code (V2)", all(a == c for _, a, c in same5)
+      and {a for _, a, _ in same5} == {1, 2}, same5)
+capped = run(far, probe5, limit=60)
+check("e5 limits: a budget hit in the ancestor walk exits 2 with no finding", capped.returncode == 2 and capped.stdout == "", capped)
+
+import time  # noqa: E402
+huge = folder({"a.tsx": 'export const J = () => <p className="w-[%s] x-[a%sb] y-[%s" />;\n' % ("1" * 400000, "_" * 400000, "9." * 200000)})
+t0 = time.time()
+slow = run(huge, rule({"attr": {"classes": [tok(value={"units": {"some": ["px"]}, "names": {"some": ["zz"]}})]}}, 5))
+check("e5 facts: a 400 KB bracketed value is read in linear time (V3)", slow.returncode == 0 and time.time() - t0 < 5,
+      (slow.returncode, time.time() - t0, slow.stderr[:200]))
+
+E5 = jsx(classes=[tok(root=["text"], value={"has_space": True})])
+check("grammar: an engine 5 facts rule is valid", pc.pattern_ok(rule(E5, 5)) and pc.pattern_ok(rule(jsx(classes=[CQ], ancestor=NEAR), 5))
+      and pc.pattern_ok(rule({"attr": {"name": {"equals": "className"}, "classes": [CQ]}}, 5)))
+for why, r in {
+    "root in an engine 4 rule": rule(E5, 4),
+    "ancestor in an engine 4 rule": rule(jsx(ancestor=NEAR), 4),
+    "attr classes in an engine 4 rule": rule({"attr": {"classes": [CQ]}}, 4),
+    "a unit outside the closed set (V1)": rule(jsx(classes=[tok(value={"units": {"some": ["secret"]}})]), 5),
+    "an unknown fact": rule(jsx(classes=[tok(value={"has_regex": True})]), 5),
+    "a fact that is not a boolean": rule(jsx(classes=[tok(value={"has_comma": "yes"})]), 5),
+    "an empty facts object": rule(jsx(classes=[tok(value={})]), 5),
+    "an empty names object": rule(jsx(classes=[tok(value={"names": {}})]), 5),
+    "a names form other than some/none": rule(jsx(classes=[tok(value={"names": {"all": ["a"]}})]), 5),
+    "a string matcher as a root": rule(jsx(classes=[tok(root={"prefix": "text"})]), 5),
+    "an empty root list": rule(jsx(classes=[tok(root=[])]), 5),
+    "a stop on parent": rule(jsx(parent={"classes": [CQ], "stop": [CQ]}), 5),
+    "an ancestor without classes": rule(jsx(ancestor={"stop": [CQ]}), 5),
+    "an ancestor nested in an ancestor": rule(jsx(ancestor={"classes": [CQ], "ancestor": NEAR}), 5),
+}.items():
+    check("grammar refuses " + why, not pc.pattern_ok(r))
+
 # ---- fuzz: no output carries a token of the code ----
 rng = random.Random(462)
 alphabet = string.ascii_letters + string.digits + "-_[]():!/.#%=&,*@"
 for round_ in range(40):
     tokens = ["".join(rng.choice(alphabet) for _ in range(rng.randint(4, 14))) for _ in range(30)]
+    tokens += ["%s-[%s,%s]" % (rng.choice(tokens), rng.choice(tokens), rng.choice(tokens)) for _ in range(10)]
     els = []
     for i in range(12):
         picked = " ".join(rng.sample(tokens, rng.randint(1, 6)))
         els.append('<div className=%s>' % json.dumps(picked) + ("" if i % 3 else "<span className={cn(%s)} />" % json.dumps(picked)) + "</div>")
     top = folder({"a.tsx": "export const F = () => (<main>%s</main>);\n" % "".join(els)})
     listed = rng.sample(tokens, 10)
-    r = rule(jsx(classes=[tok(utility=listed)], later={"classes": [tok(variants="none")], "present": rng.random() < 0.5}))
+    if round_ % 2:
+        r = rule(jsx(classes=[tok(utility=listed)], later={"classes": [tok(variants="none")], "present": rng.random() < 0.5}))
+    else:  # engine 5: roots and facts of the bracketed values, the ancestor walk, a class attribute's own tokens
+        facts5 = {"has_comma": rng.random() < 0.5, "names": {"some": listed}, "units": {"none": ["px"]}}
+        r = rule({"any": [jsx(classes=[tok(root=listed, value=facts5)], ancestor={"classes": [tok(variant_value={"has_space": False})]}),
+                          {"attr": {"classes": [tok(value={"has_space": True})]}}]}, 5)
     p = run(top, r, limit=rng.choice([None, None, 400]))
     out = p.stdout + p.stderr
     leaks = [t for t in tokens if t in out.replace(top, "")]
@@ -237,7 +358,7 @@ for round_ in range(40):
         check("fuzz round %d" % round_, False, (leaks, p.returncode, out[:300]))
         break
 else:
-    check("fuzz: 40 rounds, no output holds a token, findings are id, file and line", True)
+    check("fuzz: 40 rounds (half engine 5), no output holds a token, findings are id, file and line", True)
 
 # ---- parity: the Tailwind pack's data rules against their scripts, on the bench cases ----
 COLORS = ("slate gray zinc neutral stone taupe mauve mist olive red orange amber yellow lime green emerald teal cyan sky "
@@ -287,6 +408,45 @@ TAILWIND4_RULES = {
         jsx(classes=[tok(utility=family(root), variants="none", important=False)],
             parent={"classes": [tok(utility=family(root), variants={"exactly": ["*"]})]}) for root in ("bg", "text")]})),
 }
+
+# Engine 5 (DR-0464.D1): the six checks that read inside a utility's brackets. The four string checks report the class
+# attribute's line (attr), as their scripts report the class string's. Compared with the script on other code: the
+# rules read JSX class attributes only (the scripts also read cn()/cva() strings outside an attribute, and .html, .vue,
+# .svelte, .astro templates); custom-underscore-for-spaces also reports '[& p]' (the script leaves a leading '[' to the
+# variant check) and a '-(' value split by a space; upgrade-transition-list-individual-props reads only the default
+# scales and the arbitrary values of the moved properties, and names trimmed of '_' (the script misses
+# 'transition-[opacity,_transform]'); responsive-size-container-for-block-units reads units only in a utility's
+# brackets (not in a variant) and plain '@container' / '@container-size' only: named containers are missed, and a
+# named '@container-size/x' between the element and a plain '@container' is not seen as the nearest (the rule
+# reports, the script does not). upgrade-transition-list-individual-props reads every transition list of the element
+# (the script only the first: two lists on one element, 'md:transition-[...]', may report where it does not).
+AMBIGUOUS = ["text", "ring", "ring-offset", "outline", "decoration", "stroke", "border"] + ["border-" + x for x in "xytrblse"]
+MOVED = ("rotate", "scale", "translate")
+
+
+def moved_roots(prop):
+    return [sign + r for sign in ("", "-") for r in ([prop] + ["%s-%s" % (prop, a) for a in ("x", "y", "z")])]
+
+
+TAILWIND5_RULES = {
+    "custom-type-hint-ambiguous-values": ("tailwind-ambiguous-variable-type", rule({"attr": {"classes": [
+        tok(root=AMBIGUOUS, value={"untyped_variable": True})]}}, 5)),
+    "custom-underscore-for-spaces": ("tailwind-arbitrary-value-spaces", rule({"attr": {"classes": [
+        tok(value={"has_space": True})]}}, 5)),
+    "states-arbitrary-variant-underscores": ("tailwind-arbitrary-variant-underscore", rule({"attr": {"classes": [
+        tok(variant_value={"joined_selector": True})]}}, 5)),
+    "upgrade-grid-object-arbitrary-underscores": ("tailwind-grid-object-commas", rule({"attr": {"classes": [
+        tok(root=["grid-cols", "grid-rows", "object"], value={"has_comma": True})]}}, 5)),
+    "upgrade-transition-list-individual-props": ("tailwind-transition-list-transform", rule({"any": [
+        jsx(classes=[tok(root=["transition"], value={"names": {"some": ["transform"], "none": [prop]}}), moved])
+        for prop in MOVED for moved in (tok(utility=[m for m in MOVES if m.lstrip("-").startswith(prop + "-")], variants="any"),
+                                        tok(root=moved_roots(prop), variants="any"))]}, 5)),
+    "responsive-size-container-for-block-units": ("tailwind-container-size-block-units", rule(jsx(
+        classes=[tok(value={"units": {"some": ["cqb", "cqh", "cqmin", "cqmax"]}})],
+        ancestor={"classes": [tok(utility=["@container"], variants="none")],
+                  "stop": [tok(utility=["@container-size"], variants="none")]}), 5)),
+}
+TAILWIND4_RULES.update(TAILWIND5_RULES)
 
 ts = os.environ.get("TAILWIND_TS")
 if not ts:
