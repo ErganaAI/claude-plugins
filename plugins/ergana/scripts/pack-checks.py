@@ -297,7 +297,7 @@ def pattern_ok(rule):
             return False
     except (TypeError, ValueError):
         return False
-    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or isinstance(rule["engine"], bool) \
+    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or type(rule["engine"]) is not int \
             or rule["engine"] not in ENGINES or rule["language"] not in tuple(LANGUAGES):
         return False
     lang = rule["language"]
@@ -535,7 +535,7 @@ def valid(check):
             return None
         rules = []
     elif kind == "pattern":
-        if set(check) - COMMON_KEYS - {"engine", "rule"} or isinstance(check.get("engine"), bool) \
+        if set(check) - COMMON_KEYS - {"engine", "rule"} or type(check.get("engine")) is not int \
                 or check.get("result") != "exit_code" or not pattern_ok(check.get("rule")) or check.get("engine") != check["rule"]["engine"]:
             return None
         rules = []

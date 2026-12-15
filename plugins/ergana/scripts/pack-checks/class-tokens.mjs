@@ -85,7 +85,8 @@ function classValue(node, out, tick) {
     case "ArrayExpression":
       for (const e of n.elements) classValue(e, out, tick);
       return;
-    case "CallExpression": {
+    case "CallExpression":
+    case "OptionalCallExpression": {
       const name = n.callee.type === "Identifier" ? n.callee.name : null;
       if (HELPERS.has(name)) for (const a of n.arguments) helperArg(a, out, tick);
       else if (CONFIGS.has(name)) config(n, out, tick);
@@ -107,6 +108,14 @@ function helperArg(node, out, tick) {
   } else if (n && n.type === "ArrayExpression") {
     tick();
     for (const e of n.elements) helperArg(e, out, tick);
+  } else if (n && n.type === "ConditionalExpression") {
+    tick();
+    helperArg(n.consequent, out, tick);
+    helperArg(n.alternate, out, tick);
+  } else if (n && n.type === "LogicalExpression") {
+    tick();
+    if (n.operator !== "&&") helperArg(n.left, out, tick);
+    helperArg(n.right, out, tick);
   } else classValue(n, out, tick);
 }
 
@@ -168,9 +177,8 @@ export function elementTable(program, children, tick) {
       if (parent) parent.children.push(e);
       for (const c of node.children) visit(c, e, false);
       for (const a of o.attributes) {
-        if (a.type === "JSXAttribute" && !isClassAttr(a) && a.value && a.value.type === "JSXExpressionContainer") {
-          visit(a.value.expression, null, false);
-        }
+        if (a.type === "JSXSpreadAttribute") visit(a.argument, null, false);
+        else if (!isClassAttr(a) && a.value) visit(a.value.type === "JSXExpressionContainer" ? a.value.expression : a.value, null, false);
       }
       return;
     }
@@ -181,7 +189,11 @@ export function elementTable(program, children, tick) {
   return table;
 }
 
-// ---- compiled conditions: each is (entry) -> bool, spending one tick per token or sibling looked at ----
+// ---- compiled conditions: each is (entry) -> bool. Each spends one tick per token or sibling it may look at, all
+// charged before it looks: the count never depends on where a match sits, so a budget hit tells nothing of it. ----
+const charge = (n, tick) => {
+  for (let i = 0; i < n; i++) tick();
+};
 
 function tokenTest(t) {
   const utility = t.utility ? new Set(t.utility) : null;
@@ -201,7 +213,10 @@ function tokenTest(t) {
 
 function classesTest(list, tick) {
   const conds = list.map((c) => ({ test: tokenTest(c.token), present: c.present !== false }));
-  return (e) => conds.every((c) => e.tokens.some((tok) => (tick(), c.test(tok))) === c.present);
+  return (e) => {
+    charge(conds.length * e.tokens.length, tick);
+    return conds.map((c) => e.tokens.some(c.test) === c.present).every(Boolean);
+  };
 }
 
 /** The test a jsx matcher's class fields add, or null when it has none: (entry) -> bool. */
@@ -219,10 +234,11 @@ export function compile(arg, tick) {
     const present = arg[side].present !== false;
     parts.push((e) => {
       if (!e.parent || e.conditional) return false;
-      const sure = e.parent.children.filter((c) => (tick(), c === e || !c.conditional));
+      charge(e.parent.children.length, tick);
+      const sure = e.parent.children.filter((c) => c === e || !c.conditional);
       const at = sure.indexOf(e);
       const others = side === "earlier" ? sure.slice(0, at) : sure.slice(at + 1);
-      return others.some((s) => (tick(), test(s))) === present;
+      return others.map(test).some(Boolean) === present;
     });
   }
   return parts.length ? (e) => parts.every((p) => p(e)) : null;

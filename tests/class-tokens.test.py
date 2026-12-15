@@ -151,12 +151,16 @@ POS = """export const C = () => (
     <u className={cva("btn", { variants: { size: { sm: "small" } }, defaultVariants: { size: "sm" },
       compoundVariants: [{ size: "sm", class: "compound" }] })} />
     <s className={f("not-a-helper")} />
+    <q className={cn(on && { "nested-key": x }, on ? { "branch-key": y } : null)} />
+    <dfn className={cn?.("optional-call")} />
+    <A icon=<b className="attr-element" /> {...{ slot: <i className="spread-element" /> }} />
   </>
 );
 """
 for name, want in (("secret-plan", []), ("x", [3]), ("secret-two", []), ("keyed", [4]), ("base", [4]), ("right", [4]),
                    ("left-or", [4]), ("pre-", []), ("mid", [5]), ("-post", []), ("end", [5]), ("btn", [6]), ("small", [6]),
-                   ("sm", []), ("compound", [6]), ("not-a-helper", [])):
+                   ("sm", []), ("compound", [6]), ("not-a-helper", []), ("nested-key", [9]), ("branch-key", [9]),
+                   ("optional-call", [10]), ("attr-element", [11]), ("spread-element", [11])):
     found("position: %s" % name, POS, jsx(classes=[tok(utility=[name])]), want)
 
 # ---- limits: exit 2 with no finding, also when spent on siblings ----
@@ -169,6 +173,18 @@ check("limits: siblings spend the budget: exit 2, no finding", heavy.returncode 
       "node budget" in heavy.stderr, (heavy.returncode, heavy.stdout[:200], heavy.stderr))
 check("limits: same rule, no budget given, runs", run(top, rule(jsx(tag={"equals": "li"}, later={"classes": [tok(utility=["zzz"])]}))).returncode == 0)
 
+# where a token sits never changes the budget spent: a budget hit tells nothing of it
+def placed(at):
+    li = ['<li className="%s" />' % " ".join("G" if i == at and row == 7 else "t%d" % i for i in range(60)) for row in range(40)]
+    return folder({"a.tsx": "export const E = () => (<ul>%s</ul>);\n" % "".join(li)})
+
+
+probe = rule(jsx(later={"classes": [tok(utility=["G"])] * 20 + [tok(utility=["never"])]}))
+early, late = placed(2), placed(55)
+same = [(lim, run(early, probe, limit=lim).returncode, run(late, probe, limit=lim).returncode) for lim in range(200000, 2000001, 100000)]
+check("limits: a token's place in the class list never changes the exit code", all(a == b for _, a, b in same)
+      and {a for _, a, _ in same} == {0, 2}, same)
+
 # ---- the grammar: anything else runs nothing ----
 GOOD = jsx(classes=[tok(utility=["a"])])
 check("grammar: an engine 2 class rule is valid", pc.pattern_ok(rule(GOOD)))
@@ -178,6 +194,7 @@ bad_rules = {
     "classes in an engine 1 rule": rule(GOOD, engine=1),
     "engine 3": rule(GOOD, engine=3),
     "engine true": rule(GOOD, engine=True),
+    "engine 2.0": rule(GOOD, engine=2.0),
     "engine 2 on Python": {"engine": 2, "language": "python", "files": {"extensions": [".py"]}, "report": {"node": {"call": {"callee": {"equals": "f"}}}}},
     "a string matcher as the utility": rule(jsx(classes=[tok(utility={"prefix": "bg-"})])),
     "a string matcher in the list": rule(jsx(classes=[tok(utility=[{"prefix": "bg-"}])])),
@@ -246,8 +263,13 @@ def family(root):
     return ["%s-%s" % (root, p) for p in PALETTE]
 
 
+# item -> (script, data rule). On code beyond the bench cases, three are narrower than their script (they miss what their
+# closed lists or value kinds leave out, never report more): hidden-attribute (no hidden="..." string), transform-none
+# (default scales only), peer (built-in states, unnamed peers only). Two are broader, so not a safe swap for the script:
+# outline-color (no exemption when a stylesheet gives * an outline colour, which a JS rule cannot read) and
+# child-variant (also reports a child repeating the parent's own *: value: "a different member of the same list" is
+# not exact equality).
 TAILWIND4_RULES = {
-    # item -> (script, data rule)
     "upgrade-hidden-attribute-wins": ("tailwind-hidden-attribute-display", rule({"any": [
         jsx(tag=LOWER_TAG, attrs=[{"name": {"equals": "hidden"}, "value": v}], classes=[tok(utility=DISPLAY, variants="none")])
         for v in ("none", "true")]})),
