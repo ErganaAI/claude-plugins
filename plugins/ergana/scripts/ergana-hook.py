@@ -61,17 +61,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def load_texts():
-    """`say` from texts.py beside this script, loaded by its path: `python3 -I` keeps this folder
+def load(name):
+    """The names of the script `name` beside this one, loaded by its path: `python3 -I` keeps this folder
     off sys.path, so it is never imported by name."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "texts.py")
-    scope = {"__name__": "ergana_texts"}
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+    scope = {"__name__": "ergana_" + name.partition(".")[0].replace("-", "_")}
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
-    return scope["say"]
+    return scope
 
 
-say = load_texts()
+say = load("texts.py")["say"]
 
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
@@ -474,8 +474,8 @@ def finished_checkouts(arguments, sid, here, until):
 
 
 def fail(line):
-    if sys.argv[1:2] and sys.argv[1] in QUIET:
-        sys.exit(0)
+    if sys.argv[1:2] and (sys.argv[1] in QUIET or "compacted=true" in sys.argv):
+        sys.exit(0)  # a compaction's word too: an older Ergana refuses it, and the person has nothing to do about it
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
     sys.stderr.write(line[:300] + "\n")
@@ -606,6 +606,8 @@ def main():
         if shell is None:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
+        if "compacted" in arguments:  # a boolean: the server reads nothing else as one
+            arguments["compacted"] = arguments["compacted"] == "true"
         # whether nobody is at the terminal: claude -p (sdk-cli) or a launcher's ERGANA_UNATTENDED=1; a boolean only
         arguments["unattended"] = os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" \
             or os.environ.get("ERGANA_UNATTENDED") == "1"
@@ -619,6 +621,11 @@ def main():
                 arguments["host"] = host.lower()
         if "name" in arguments:
             arguments["name"] = plain_name(sid, arguments["name"])
+    if tool == "session_agent" and arguments.get("event") == "start":
+        # what the agent said of it when it started it (agent-said.py): SubagentStart does not carry it
+        told = load("agent-said.py")["take"](sid, arguments.get("agent_type"), time.time())
+        if told:
+            arguments.update({k: told[k] for k in ("description", "background") if k in told})
     if tool == "report_step":  # relay-register.sh: the session's relay key, read here, never on a command line
         try:
             with open(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA", ""), "inbox", sid + ".key")) as f:
