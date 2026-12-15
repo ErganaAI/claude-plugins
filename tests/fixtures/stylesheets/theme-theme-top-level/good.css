@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@theme {
+  --color-surface: #ffffff;
+  --color-ink: #18181b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-surface: #0b0b10;
+    --color-ink: #f4f4f5;
+  }
+}
+
+.panel {
+  background: var(--color-surface);
+}

@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans-stack: "Inter", system-ui, sans-serif;
+  --brand-500: #4f46e5;
+}
+
+@theme inline {
+  --font-body: var(--font-sans-stack);
+  --color-brand: var(--brand-500);
+}

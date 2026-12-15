@@ -1,0 +1,5 @@
+@media (min-width: theme(screens.xl)) {
+  .layout {
+    grid-template-columns: 16rem 1fr;
+  }
+}

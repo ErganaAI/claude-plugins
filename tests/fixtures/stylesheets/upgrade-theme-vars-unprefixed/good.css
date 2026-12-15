@@ -1,0 +1,7 @@
+@import "tailwindcss" prefix(tw);
+
+@theme {
+  --color-avocado-100: oklch(0.99 0 0);
+  --color-avocado-500: oklch(0.62 0.17 135);
+  --font-display: "Satoshi", sans-serif;
+}

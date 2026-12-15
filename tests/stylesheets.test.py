@@ -476,6 +476,202 @@ check("pack-checks.py gives a check only the extensions its rule lists", "only-c
 check("pack-checks.py runs nothing of a css rule below engine 6 or an engine 6 rule on js",
       "engine-5" not in by and "js-6" not in by and "not_run" in out.get("notes", []), out)
 
+# ======================================================================================================================
+# Tailwind's four stylesheet checks as data (DR-0466.D1): each rule beside its script, on the bench cases copied to
+# tests/fixtures/stylesheets from the server's pack-tailwind4 bench (copied only: the bench is not run here)
+# ======================================================================================================================
+BENCH = os.path.join(ROOT, "tests", "fixtures", "stylesheets")
+PACK = os.path.join(SCRIPTS, "pack-checks")
+TAILWIND = ["tailwindcss"] + ["tailwindcss/" + sub + ext for sub in ("theme", "preflight", "utilities", "index") for ext in ("", ".css")]
+IS_TAILWIND = {"has": at("import", modules={"some": TAILWIND})}
+ISOLATED = {"any": [{"name": {"suffix": ".vue"}}, {"name": {"suffix": ".module.css", "ignore_case": True}}]}
+REFERENCED = {"any": [at("reference"), at("import", names={"some": ["reference"]})]}
+FEATURES = {"any": [at("apply", "tailwind", "theme", "variant", "custom-variant", "utility", "reference"),
+                    at("import", modules={"some": TAILWIND})]}
+ALL = (".css", ".scss", ".less", ".vue")
+DATA = {
+    # the script reports the --animate-* declaration, the rule the @keyframes it names (the one documented difference)
+    "tailwind-keyframes-in-theme": css(at("keyframes", animated=True, enclosing=("theme", False)), where=[IS_TAILWIND], exts=ALL),
+    "tailwind-variant-comma-list": css(at("variant", repeats_sibling=True), exts=ALL),
+    "tailwind-isolated-styles-reference": css(at("apply", "variant"), where=[ISOLATED, {"lang": ["css", "postcss", "pcss"]},
+                                                                          {"lacks": REFERENCED}], exts=(".css", ".vue"), once=True),
+    "tailwind-no-preprocessor": css(FEATURES, where=[{"lang": ["scss", "less"]}], exts=(".scss", ".less", ".vue"), once=True),
+}
+BENCH_FILES = sorted(os.path.join(d, f) for d in os.listdir(BENCH) for f in os.listdir(os.path.join(BENCH, d)))
+check("the bench holds its 48 files, a bad and a good one per case", len(BENCH_FILES) == 48
+      and all(os.path.basename(f).split(".")[0] in ("bad", "good") for f in BENCH_FILES), BENCH_FILES)
+BENCH_TOP = folder({f: open(os.path.join(BENCH, f), encoding="utf-8").read() for f in BENCH_FILES})
+
+
+def script_found(name, top, files):
+    p = subprocess.run(["node", os.path.join(PACK, name + ".mjs"), "--"] + list(files), cwd=top, capture_output=True, text=True,
+                       env=ENV, timeout=120)
+    out = json.loads(p.stdout) if p.stdout.strip() else []
+    return p.returncode, sorted((os.path.relpath(r["filePath"], top), m["line"]) for r in out for m in r["messages"])
+
+
+def keyframes_line(text):
+    """The line of the @keyframes an --animate-* declaration of the script's finding names."""
+    return next(i + 1 for i, l in enumerate(text.split("\n")) if l.startswith("@keyframes"))
+
+
+for name, rule in DATA.items():
+    check("%s: the rule is valid" % name, pc.pattern_ok(rule), rule)
+    code, theirs = script_found(name, BENCH_TOP, BENCH_FILES)
+    p = run(BENCH_TOP, rule, BENCH_FILES)
+    ours = found(p) if p.returncode in (0, 1) else ("exit %d" % p.returncode, p.stderr)
+    want = theirs
+    if name == "tailwind-keyframes-in-theme":
+        want = [(f, keyframes_line(open(os.path.join(BENCH, f), encoding="utf-8").read())) for f, _ in theirs]
+    bad = [f for f, _ in theirs]
+    check("%s: the script reports bad files only, at least one" % name, code == 1 and bad
+          and all(os.path.basename(f).startswith("bad.") for f in bad), (code, theirs))
+    check("%s: the rule reports the script's files, at its lines, on the 48 bench files" % name,
+          ours == want and p.returncode == 1, "rule %s, script %s, want %s %s" % (ours, theirs, want, p.stderr))
+    check("%s: every good file is clean in both" % name, not [f for f, _ in theirs + (ours if isinstance(ours, list) else [])
+                                                              if os.path.basename(f).startswith("good.")], (theirs, ours))
+
+# -- a Tailwind import, by exact name -----------------------------------------------------------------------------------
+KEYFRAMES = "@theme { --animate-spin: spin 1s; }\n@keyframes spin { to { a: b } }\n"
+rule = DATA["tailwind-keyframes-in-theme"]
+for module in TAILWIND:
+    reports("a sheet importing %s is a Tailwind sheet" % module, {"a.css": '@import "%s";\n%s' % (module, KEYFRAMES)}, rule, lined(3))
+for module in ("tailwindcss/other", "tailwindcss/theme.scss", "tailwindcss-x", "tailwind", "@tailwindcss/vite", "tailwindcss/"):
+    reports("a sheet importing %s is not one" % module, {"a.css": '@import "%s";\n%s' % (module, KEYFRAMES)}, rule, [])
+reports("url() imports of Tailwind count", {"a.css": '@import url("tailwindcss/theme.css");\n' + KEYFRAMES}, rule, lined(3))
+reports("a sheet with no import is not one", {"a.css": KEYFRAMES}, rule, [])
+
+# -- fuzz: random stylesheets and rules, and no word of the stylesheet on stdout or stderr -------------------------------
+import random
+
+rng = random.Random(466)
+WORDS = ["zq%dx%s" % (i, "".join(rng.choice("abcdefghjkmnpqrstuvwy") for _ in range(6))) for i in range(60)]
+AT_NAMES = ["theme", "keyframes", "variant", "import", "use", "reference", "media", "layer", "utility", "apply", "supports"]
+SPECIALS = ["{", "}", ";", ",", '"', "'", "(", ")", "[", "]", "/*", "*/", "\\", "<style>", "</style>", "@", "url(", "\n", "//"]
+
+
+def word():
+    return rng.choice(WORDS)
+
+
+def piece(depth):
+    kind = rng.randrange(9)
+    if kind == 0 or depth > 3:
+        return "  %s: %s %s;\n" % ("--animate-" + word() if rng.random() < .4 else word(), word(), word())
+    if kind == 1:
+        return "/* %s */\n" % word()
+    if kind == 2:
+        return "@import %s;\n" % rng.choice(['"tailwindcss"', 'url("%s")' % word(), '"tailwindcss/theme.css" layer(%s)' % word(), '"%s" %s' % (word(), word())])
+    if kind == 3:
+        return rng.choice(SPECIALS) + word() + "\n"
+    if kind == 4:
+        return "@%s %s%s;\n" % (rng.choice(AT_NAMES), word(), rng.choice(["", ", " + word(), " (" + word() + ")"]))
+    body = "".join(piece(depth + 1) for _ in range(rng.randrange(4)))
+    if kind == 5:
+        return ".%s %s{\n%s}\n" % (word(), word(), body)
+    head = "@%s %s%s" % (rng.choice(AT_NAMES), word(), rng.choice(["", ", " + word(), " " + word()]))
+    return "%s {\n%s}\n" % (head, body)
+
+
+def stylesheet():
+    text = "".join(piece(0) for _ in range(rng.randrange(1, 14)))
+    if rng.random() < .3:
+        text = text[:rng.randrange(len(text) + 1)]
+    if rng.random() < .3:
+        text += rng.choice(SPECIALS) + word()
+    return text
+
+
+def names(n=3):
+    return rng.sample(AT_NAMES, rng.randrange(1, n + 1))
+
+
+def fact():
+    pick = rng.randrange(5)
+    if pick == 0:
+        return {"has_comma": rng.random() < .5}
+    if pick == 1:
+        return {"names": {rng.choice(["some", "none"]): [word(), "reference"]}}
+    if pick == 2:
+        return {"modules": {rng.choice(["some", "none"]): rng.sample(TAILWIND + [word()], 3)}}
+    if pick == 3:
+        return {"animated": rng.random() < .5}
+    return {"repeats_sibling": rng.random() < .5}
+
+
+def query(depth=0):
+    if depth < 2 and rng.random() < .2:
+        return {"any": [query(depth + 1), query(depth + 1)]}
+    a = {"name": names()}
+    if rng.random() < .4:
+        a["enclosing"] = {"name": names(), "present": rng.random() < .5}
+    if rng.random() < .7:
+        a["facts"] = fact()
+    return {"at": a}
+
+
+def predicate(depth=0):
+    pick = rng.randrange(8 if depth < 2 else 5)
+    if pick == 0:
+        return {"name": "a.css"}
+    if pick == 1:
+        return {"segment": "web"}
+    if pick == 2:
+        return {"lang": ["css", "scss"]}
+    if pick == 3:
+        return {"has": query()}
+    if pick == 4:
+        return {"lacks": query()}
+    if pick == 5:
+        return {"not": predicate(depth + 1)}
+    return {rng.choice(["all", "any"]): [predicate(depth + 1), predicate(depth + 1)]}
+
+
+def random_rule():
+    r = {"engine": 6, "language": "css", "files": {"extensions": [".css", ".scss", ".less", ".vue"]}, "report": {"node": query()}}
+    if rng.random() < .5:
+        r["where"] = [predicate() for _ in range(rng.randrange(1, 3))]
+    if rng.random() < .3:
+        r["report"]["once"] = True
+    return r
+
+
+leaks = []
+unsafe = []
+runs = valid_rules = findings = 0
+for i in range(150):
+    sheets = {"a.css": stylesheet(), "web/b.scss": stylesheet(), "c.less": stylesheet(),
+              "d.vue": "<template/>\n<style%s>\n%s</style>\n" % (rng.choice(["", ' lang="scss"', ' lang="stylus"']), stylesheet())}
+    rule = random_rule()
+    if not pc.pattern_ok(rule):
+        continue
+    valid_rules += 1
+    p = run(folder(sheets), rule, list(sheets))
+    runs += 1
+    if p.returncode not in (0, 1, 2):
+        unsafe.append((i, p.returncode, p.stderr[:200]))
+        continue
+    seen = p.stdout + "\n" + p.stderr
+    texts = " ".join(sheets.values())
+    leaks += [(i, w) for w in WORDS if w in seen and w in texts]
+    if p.stdout.strip():
+        try:
+            out = json.loads(p.stdout)
+        except ValueError:
+            unsafe.append((i, "stdout is not JSON", p.stdout[:200]))
+            continue
+        for r_ in out:
+            for m in r_["messages"]:
+                findings += 1
+                if sorted(m) != ["line", "ruleId", "severity"] or m["ruleId"] != "x":
+                    unsafe.append((i, "a finding with more than id, file and line", m))
+            if set(r_) != {"filePath", "messages"} or os.path.relpath(r_["filePath"], TMP).startswith(".."):
+                unsafe.append((i, "a result with more than a file", sorted(r_)))
+check("fuzz: %d random stylesheets and rules ran (%d valid, %d findings)" % (runs, valid_rules, findings), runs >= 100 and findings > 0,
+      (runs, valid_rules, findings))
+check("fuzz: no word of a stylesheet is on stdout or stderr", not leaks, leaks[:5])
+check("fuzz: every run exits 0, 1 or 2 and every finding is an id, a file and a line", not unsafe, unsafe[:5])
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))

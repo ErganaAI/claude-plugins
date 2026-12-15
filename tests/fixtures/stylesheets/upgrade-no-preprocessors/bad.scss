@@ -1,0 +1,13 @@
+@use "sass:math";
+
+$gap: 1rem;
+
+.toolbar {
+  @apply flex items-center;
+  gap: $gap;
+
+  .button {
+    @apply rounded bg-blue-500 px-3 py-1 text-white;
+    &:hover { @apply bg-blue-600; }
+  }
+}

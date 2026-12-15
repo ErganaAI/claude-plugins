@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+.link {
+  color: #4f46e5;
+
+  @variant hover, focus {
+    text-decoration: underline;
+  }
+}

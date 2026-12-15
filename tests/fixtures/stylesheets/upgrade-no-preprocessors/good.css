@@ -1,0 +1,16 @@
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.toolbar .button {
+  border-radius: var(--radius-md);
+  background-color: var(--color-blue-500);
+  padding: 0.25rem 0.75rem;
+  color: white;
+}
+
+.toolbar .button:hover {
+  background-color: var(--color-blue-600);
+}
