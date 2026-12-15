@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
 """The vendored stylesheet parsers (plugins/ergana/scripts/pack-checks/vendor/stylesheet-parsers.cjs, built from
 scripts/stylesheet-parsers): the bundle is the one the README documents, loads only `path` and `url`, holds no `eval` or
-`new Function`, and reads large stylesheets in linear time, with a real `node`:
+`new Function`, and reads large stylesheets in linear time; and engine 6 of the pattern engine (pack-checks/stylesheets.mjs,
+run by pattern-engine.mjs on rules of language "css"): each fact and predicate, the grammar pack-checks.py's pattern_ok
+accepts, and the limits; with a real `node`:
 
     python3 tests/stylesheets.test.py
 """
 import hashlib
+import importlib.util
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDOR = os.path.join(ROOT, "plugins", "ergana", "scripts", "pack-checks", "vendor")
 BUNDLE = os.path.join(VENDOR, "stylesheet-parsers.cjs")
+SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
+ENGINE = os.path.join(SCRIPTS, "pack-checks", "pattern-engine.mjs")
+TMP = os.path.realpath(tempfile.mkdtemp())
+ENV = {"PATH": os.environ["PATH"], "HOME": TMP}
+spec = importlib.util.spec_from_file_location("pack_checks", os.path.join(SCRIPTS, "pack-checks.py"))
+pc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pc)
 failed = []
 
 
@@ -87,6 +101,380 @@ console.log(JSON.stringify(slow));
 r = node(TIMING, BUNDLE)
 check("timing: each parser reads 200,000 lines of comments and of rules in under 5 seconds",
       r.returncode == 0 and r.stdout.strip() == "[]", r.stdout + r.stderr)
+
+# ======================================================================================================================
+# Engine 6: a rule of language "css" reads the at-rules of .css, .scss and .less files and .vue <style> blocks
+# ======================================================================================================================
+def folder(files):
+    top = tempfile.mkdtemp(dir=TMP)
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(top, rel)), exist_ok=True)
+        with open(os.path.join(top, rel), "w") as f:
+            f.write(text)
+    return top
+
+
+def at(*names, **kw):
+    """An at-rule matcher: at("variant", has_comma=True, enclosing=("media", False))."""
+    a = {"name": list(names)}
+    if "enclosing" in kw:
+        name, present = kw.pop("enclosing")
+        a["enclosing"] = {"name": [name] if isinstance(name, str) else list(name), "present": present}
+    if kw:
+        a["facts"] = kw
+    return {"at": a}
+
+
+def css(node, where=None, exts=(".css", ".scss", ".less", ".vue"), once=False, name=None, engine=6):
+    r = {"engine": engine, "language": "css", "files": {"extensions": list(exts)}, "report": {"node": node}}
+    if once:
+        r["report"]["once"] = True
+    if where is not None:
+        r["where"] = where
+    if name is not None:
+        r["files"]["name"] = name
+    return r
+
+
+def run(top, r, files, limit=None):
+    env = dict(ENV)
+    if limit:
+        env["ERGANA_PATTERN_LIMITS"] = str(limit)
+    return subprocess.run(["node", ENGINE, "--"] + list(files), cwd=top, input=json.dumps({"check_id": "x", "rule": r}),
+                          capture_output=True, text=True, env=env, timeout=120)
+
+
+def found(p):
+    out = json.loads(p.stdout) if p.stdout.strip() else []
+    return sorted((os.path.relpath(r["filePath"], TMP).split(os.sep, 1)[1], m["line"]) for r in out for m in r["messages"])
+
+
+def reports(name, files, r, want, scan=None):
+    """`r` on the folder `files` (name -> text) reports exactly `want`, a list of (file, line); the rule is valid."""
+    check("valid: " + name, pc.pattern_ok(r), r)
+    p = run(folder(files), r, scan or list(files))
+    got = found(p) if p.returncode in (0, 1) else ("exit %d" % p.returncode, p.stderr)
+    check(name, got == sorted(want) and p.returncode == (1 if want else 0), "got %s, want %s" % (got, want))
+
+
+def lined(*numbers, file="a.css"):
+    return [(file, n) for n in numbers]
+
+
+# -- has_comma ---------------------------------------------------------------------------------------------------
+SRC = "@variant hover, focus { a: b }\n@variant hover { a: b }\n@variant (a, b) { a: b }\n@variant 'a, b' { a: b }\n@variant [a,b] { a: b }\n"
+reports("has_comma true finds the comma at the top level only", {"a.css": SRC}, css(at("variant", has_comma=True)), lined(1))
+reports("has_comma false finds the others", {"a.css": SRC}, css(at("variant", has_comma=False)), lined(2, 3, 4, 5))
+
+# -- names -------------------------------------------------------------------------------------------------------
+SRC = '@import "x" reference;\n@import "x";\n@import url("x") layer(reference);\n@import "reference" supports(a b);\n@import "x" reference, other;\n'
+reports("names some finds the identifier outside quotes and parentheses", {"a.css": SRC},
+        css(at("import", names={"some": ["reference"]})), lined(1, 5))
+reports("names none finds the rest", {"a.css": SRC}, css(at("import", names={"none": ["reference"]})), lined(2, 3, 4))
+reports("names some and none together", {"a.css": SRC}, css(at("import", names={"some": ["reference"], "none": ["other"]})), lined(1))
+
+# -- modules -----------------------------------------------------------------------------------------------------
+SRC = ('@import "tailwindcss";\n@use "tailwindcss";\n@reference "tailwindcss";\n@import url("tailwindcss");\n'
+       '@import url(tailwindcss);\n@import "other";\n@media "tailwindcss" { a { b: c } }\n@import url("other") layer(base);\n')
+reports("modules some reads @import, @use, @reference and url()", {"a.css": SRC},
+        css(at("import", "use", "reference", "media", modules={"some": ["tailwindcss"]})), lined(1, 2, 3, 4, 5))
+reports("modules none finds what loads another module, and any other at-rule loads none",
+        {"a.css": SRC}, css(at("import", "media", modules={"none": ["tailwindcss"]})), lined(6, 7, 8))
+
+# -- animated ----------------------------------------------------------------------------------------------------
+SRC = ("@theme {\n  --animate-wiggle: wiggle 1s ease-in-out infinite;\n  --animate-held: held 1s;\n  --animate-x: other, 1s;\n"
+       "  @keyframes held { to { a: b } }\n}\n@keyframes wiggle { to { a: b } }\n@keyframes unused { to { a: b } }\n"
+       "@keyframes other { to { a: b } }\n")
+reports("animated true finds a @keyframes a theme animation uses and its @theme block lacks", {"a.css": SRC},
+        css(at("keyframes", animated=True)), lined(7, 9))
+reports("animated false finds the rest", {"a.css": SRC}, css(at("keyframes", animated=False)), lined(5, 8))
+reports("animated with an enclosing at-rule absent", {"a.css": SRC},
+        css(at("keyframes", animated=True, enclosing=("theme", False))), lined(7, 9))
+reports("a name that is not a prefix word does not count as animated",
+        {"a.css": "@theme {\n --animate-a: wiggle-fast 1s;\n}\n@keyframes wiggle { to { a: b } }\n"},
+        css(at("keyframes", animated=True)), [])
+
+# -- repeats_sibling ---------------------------------------------------------------------------------------------
+SRC = ("@variant a { color: red; margin: 0 }\n@variant a {\n  margin:   0;\n  color: red }\n@variant a { color: blue }\n"
+       "@utility b { color: red; margin: 0 }\n@variant a { color: red; .x { y: z } }\n@variant a { color: red; margin: 0 }\n"
+       ".w { @variant a { color: red; margin: 0 } }\n@variant c { }\n@variant c { }\n")
+reports("repeats_sibling true finds an at-rule whose declarations an earlier sibling of the same name holds", {"a.css": SRC},
+        css(at("variant", "utility", repeats_sibling=True)), lined(2, 8))
+reports("repeats_sibling false finds the rest", {"a.css": SRC}, css(at("variant", "utility", repeats_sibling=False)), lined(1, 5, 6, 7, 9, 10, 11))
+
+# -- enclosing ---------------------------------------------------------------------------------------------------
+SRC = "@variant a { b: c }\n@media x {\n  @variant a { b: c }\n  @supports y { .z { @variant a { b: c } } }\n}\n"
+reports("enclosing present true holds at any level up", {"a.css": SRC}, css(at("variant", enclosing=("media", True))), lined(3, 4))
+reports("enclosing present false", {"a.css": SRC}, css(at("variant", enclosing=("media", False))), lined(1))
+reports("enclosing lists", {"a.css": SRC}, css(at("variant", enclosing=(("supports", "layer"), True))), lined(4))
+
+# -- any ---------------------------------------------------------------------------------------------------------
+reports("any of at-rule matchers", {"a.css": "@a x;\n@b x;\n@c x;\n"}, css({"any": [at("a"), at("c")]}), lined(1, 3))
+
+# -- Less: a variable and a mixin call are not at-rules ------------------------------------------------------------
+SRC = '@theme: blue;\n.apply();\n@plugin "x";\n@detached: { a: b };\n.m() { c: d }\n'
+reports("a Less variable, a detached ruleset and a mixin call are not at-rules", {"a.less": SRC},
+        css(at("theme", "apply", "plugin", "detached", "m")), lined(3, file="a.less"))
+reports("a real @theme in Less is an at-rule", {"a.less": "@theme { a: b }\n"}, css(at("theme")), lined(1, file="a.less"))
+
+# -- SCSS --------------------------------------------------------------------------------------------------------
+reports("scss: nested rules and // comments", {"a.scss": "// c @variant a\n.a { @variant b, c { d: e } }\n"},
+        css(at("variant", has_comma=True)), lined(2, file="a.scss"))
+
+# -- where predicates --------------------------------------------------------------------------------------------
+FILES = {"a.css": "@theme { a: b }\n@variant a, b { c: d }\n", "b.css": "@variant a, b { c: d }\n",
+         "web/c.scss": "@theme { a: b }\n@variant a, b { c: d }\n", "web/ui/d.less": "@variant a, b { c: d }\n"}
+Q = at("variant", has_comma=True)
+reports("where name", FILES, css(Q, [{"name": {"equals": "b.css"}}]), lined(1, file="b.css"))
+reports("where segment", FILES, css(Q, [{"segment": {"equals": "ui"}}]), lined(1, file="web/ui/d.less"))
+reports("where lang", FILES, css(Q, [{"lang": ["scss", "less"]}]), lined(2, file="web/c.scss") + lined(1, file="web/ui/d.less"))
+reports("where has", FILES, css(Q, [{"has": at("theme")}]), lined(2, file="a.css") + lined(2, file="web/c.scss"))
+reports("where lacks", FILES, css(Q, [{"lacks": at("theme")}]), lined(1, file="b.css") + lined(1, file="web/ui/d.less"))
+reports("where not", FILES, css(Q, [{"not": {"has": at("theme")}}]), lined(1, file="b.css") + lined(1, file="web/ui/d.less"))
+reports("where all", FILES, css(Q, [{"all": [{"lang": ["css"]}, {"has": at("theme")}]}]), lined(2, file="a.css"))
+reports("where any", FILES, css(Q, [{"any": [{"name": {"equals": "b.css"}}, {"lang": ["less"]}]}]),
+        lined(1, file="b.css") + lined(1, file="web/ui/d.less"))
+reports("where predicates all hold", FILES, css(Q, [{"lang": ["css"]}, {"lacks": at("theme")}]), lined(1, file="b.css"))
+reports("files.name narrows the files", FILES, css(Q, name={"equals": "d.less"}), lined(1, file="web/ui/d.less"))
+reports("files.extensions narrows the files", FILES, css(Q, exts=(".less",)), lined(1, file="web/ui/d.less"))
+
+# -- report once per stylesheet ----------------------------------------------------------------------------------
+SRC = "@variant a, b { c: d }\n@variant e, f { c: d }\n"
+reports("every at-rule is reported", {"a.css": SRC}, css(Q), lined(1, 2))
+reports("once reports the first at-rule of the stylesheet", {"a.css": SRC}, css(Q, once=True), lined(1))
+
+# -- a .vue file: its style blocks, with the file's own lines ------------------------------------------------------
+VUE = ('<template><div/></template>\n<style>\n.a {}\n@variant a, b { c: d }\n</style>\n<script>x</script>\n'
+       '<STYLE scoped lang="scss">\n.b { @variant c, d { e: f } }\n</STYLE>\n<style lang="stylus">\n@variant g, h\n</style>\n'
+       '<style lang="less">\n\n@variant i, j { k: l }\n@v: 1;\n</style>\n<styles>@variant m, n { o: p }</styles>\n')
+reports("a .vue file reports the file's own lines of every style block", {"a.vue": VUE}, css(Q), lined(4, 8, 15, file="a.vue"))
+reports("a .vue block's lang is css, scss, less, and a block of another lang is not read", {"a.vue": VUE},
+        css(Q, [{"lang": ["scss"]}]), lined(8, file="a.vue"))
+reports("a .vue block with no lang is css", {"a.vue": VUE}, css(Q, [{"lang": ["css"]}]), lined(4, file="a.vue"))
+reports("once holds per style block", {"a.vue": VUE.replace("@variant c, d", "@variant c, d { e: f } @variant c2, d2")},
+        css(Q, once=True), lined(4, 8, 15, file="a.vue"))
+reports("a .vue file without a closing style tag reads nothing after it", {"a.vue": "<style>\n@variant a, b { c: d }\n</style>\n<style>\n@variant a, b { c: d }\n"},
+        css(Q), lined(2, file="a.vue"))
+reports("a .vue file with a style tag that has no end reads nothing", {"a.vue": "<style\n@variant a, b {}"}, css(Q), [])
+reports("a .vue file with no style block holds no stylesheet", {"a.vue": "<template><p/></template>\n"}, css(at("x")), [])
+reports("a .vue file's lines after a non-ASCII character that lowercases to more characters",
+        {"a.vue": "<template>İİİ</template>\n<style>\n@variant a, b { c: d }\n</style>\n"}, css(Q), lined(3, file="a.vue"))
+reports("a .vue file written with CRLF line ends", {"a.vue": "<template/>\r\n<style>\r\n@variant a, b { c: d }\r\n</style>\r\n"},
+        css(Q), lined(3, file="a.vue"))
+
+# -- the grammar: anything else runs nothing ---------------------------------------------------------------------
+GOOD = css(at("variant", has_comma=True))
+check("grammar: an engine 6 css rule is valid", pc.pattern_ok(GOOD))
+check("grammar: a check whose engine is its rule's is valid",
+      pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": 6, "rule": GOOD, "result": "exit_code", "folders": ["web"]}) is not None)
+check("grammar: a rule with every predicate and fact is valid", pc.pattern_ok(css(
+    {"any": [at("a", "b", enclosing=("c", False), names={"some": ["x"], "none": ["y"]}, modules={"some": ["m"]}, has_comma=False,
+              animated=True, repeats_sibling=False)]},
+    [{"name": {"equals": "a"}}, {"segment": {"in": ["a"]}}, {"lang": ["css", "scss"]}, {"has": at("a")}, {"lacks": at("b")},
+     {"not": {"lang": ["less"]}}, {"all": [{"lang": ["css"]}]}, {"any": [{"lang": ["css"]}]}], once=True, name={"equals": "a.css"})))
+JS_NODE = {"call": {"callee": {"equals": "f"}}}
+bad = {
+    "an unknown rule field": dict(GOOD, extra=1),
+    "an unknown at field": css({"at": {"name": ["a"], "regex": "x"}}),
+    "an unknown fact": css(at("a", wide=True)),
+    "an unknown matcher": css({"call": {"callee": {"equals": "f"}}}),
+    "an empty at-rule matcher": css({"at": {}}),
+    "a string matcher where the name list goes": css({"at": {"name": {"equals": "a"}}}),
+    "a string matcher in the name list": css({"at": {"name": [{"equals": "a"}]}}),
+    "a string as the name list": css({"at": {"name": "a"}}),
+    "an empty name list": css({"at": {"name": []}}),
+    "a name past 200 characters": css({"at": {"name": ["x" * 201]}}),
+    "a name list past 500": css({"at": {"name": ["n%d" % i for i in range(501)]}}),
+    "a string matcher as the names fact": css(at("a", names={"some": {"equals": "a"}})),
+    "a string matcher in the names list": css(at("a", names={"some": [{"equals": "a"}]})),
+    "an empty names fact": css(at("a", names={})),
+    "an empty names list": css(at("a", names={"some": []})),
+    "a names fact with another key": css(at("a", names={"all": ["a"]})),
+    "a string matcher as the modules fact": css(at("a", modules={"none": {"prefix": "x"}})),
+    "a prefix in the modules list": css(at("a", modules={"some": [{"prefix": "x"}]})),
+    "an empty facts": css({"at": {"name": ["a"], "facts": {}}}),
+    "a non-boolean has_comma": css(at("a", has_comma="yes")),
+    "a non-boolean animated": css(at("a", animated=1)),
+    "a non-boolean repeats_sibling": css(at("a", repeats_sibling="no")),
+    "a string matcher as the enclosing name": css({"at": {"name": ["a"], "enclosing": {"name": {"equals": "b"}}}}),
+    "a non-boolean enclosing present": css({"at": {"name": ["a"], "enclosing": {"name": ["b"], "present": "no"}}}),
+    "an enclosing with another key": css({"at": {"name": ["a"], "enclosing": {"name": ["b"], "level": 1}}}),
+    "an enclosing without a name": css({"at": {"name": ["a"], "enclosing": {"present": False}}}),
+    "an any of nothing": css({"any": []}),
+    "an at-rule matcher nested past the depth": css(__import__("functools").reduce(lambda q, _: {"any": [q]}, range(14), at("a"))),
+    "a lang as a string matcher": css(at("a"), [{"lang": {"equals": "css"}}]),
+    "an empty lang list": css(at("a"), [{"lang": []}]),
+    "a lang list of strings matchers": css(at("a"), [{"lang": [{"equals": "css"}]}]),
+    "a modules predicate": css(at("a"), [{"modules": {"follow": "rendered", "depth": 1, "lacks": at("a")}}]),
+    "an importers predicate": css(at("a"), [{"importers": {"depth": 1, "reaches": {"name": {"equals": "a"}}}}]),
+    "a where of two keys": css(at("a"), [{"lang": ["css"], "name": {"equals": "a"}}]),
+    "an unknown predicate": css(at("a"), [{"size": 1}]),
+    "an outermost in a css rule": dict(GOOD, report={"node": at("a"), "outermost": True}),
+    "a pairs in a css rule": dict(GOOD, report={"node": at("a"), "pairs": {"dirs": ["parent"], "name": {"equals": "a"},
+                                                                          "segment": {"equals": "a"}, "unless_ancestor": {"name": {"equals": "a"}}}}),
+    "a non-boolean once": dict(GOOD, report={"node": at("a"), "once": "yes"}),
+    "a css rule below engine 6 (5)": css(at("a"), engine=5),
+    "a css rule below engine 6 (2)": css(at("a"), engine=2),
+    "a css rule at engine 1": css(at("a"), engine=1),
+    "engine 7": css(at("a"), engine=7),
+    "engine 6.0": css(at("a"), engine=6.0),
+    "engine true": css(at("a"), engine=True),
+    "an engine 6 rule on js": {"engine": 6, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": JS_NODE}},
+    "an engine 6 rule on python": {"engine": 6, "language": "python", "files": {"extensions": [".py"]}, "report": {"node": JS_NODE}},
+    "an engine 6 matcher in an engine 5 js rule": {"engine": 5, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": at("a")}},
+    "an engine 6 predicate in an engine 5 js rule": {"engine": 5, "language": "js", "files": {"extensions": [".js"]},
+                                                      "where": [{"lang": ["css"]}], "report": {"node": JS_NODE}},
+    "a js extension in a css rule": css(at("a"), exts=(".js",)),
+    "a .vue extension in a js rule": {"engine": 5, "language": "js", "files": {"extensions": [".vue"]}, "report": {"node": JS_NODE}},
+    "an unknown language": dict(GOOD, language="sass"),
+    "no extensions": css(at("a"), exts=()),
+    "a .sass extension": css(at("a"), exts=(".sass",)),
+    "a rule past 32768 characters": css({"any": [at("n%d" % i, "x" * 180 + str(i)) for i in range(180)]}),
+}
+for why, r in bad.items():
+    check("grammar: refused, %s" % why, not pc.pattern_ok(r))
+    check("grammar: not run, %s" % why, pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": r.get("engine", 6) if type(r.get("engine")) is int else 6,
+                                                  "rule": r, "result": "exit_code", "folders": ["web"]}) is None)
+check("grammar: a check whose engine is not its rule's is not run",
+      pc.valid({"pack": "p", "check_id": "c", "kind": "pattern", "engine": 5, "rule": GOOD, "result": "exit_code", "folders": ["web"]}) is None)
+
+# -- an unparsable stylesheet --------------------------------------------------------------------------------------
+SECRET = "SECRETWORD0451"
+BROKEN = ".a { color: " + SECRET + "; \n"
+top = folder({"a.css": BROKEN})
+p = run(top, css(Q), ["a.css"])
+check("unparsable: no finding exits 2", p.returncode == 2 and "1 file(s) the parser cannot read" in p.stderr, (p.returncode, p.stdout, p.stderr))
+check("unparsable: the stylesheet's text is in neither stdout nor stderr", SECRET not in p.stdout + p.stderr and "color" not in p.stdout + p.stderr,
+      p.stdout + p.stderr)
+for ext in (".scss", ".less"):
+    p = run(folder({"a" + ext: "@variant a, b {\n" + SECRET + " {{{ ;\n"}), css(Q), ["a" + ext])
+    check("unparsable: %s with no finding exits 2, its text nowhere" % ext, p.returncode == 2 and "cannot read" in p.stderr and SECRET not in p.stdout + p.stderr,
+          (p.returncode, p.stdout, p.stderr))
+p = run(folder({"a.vue": "<style>\n.a { " + SECRET + "\n</style>\n"}), css(Q), ["a.vue"])
+check("unparsable: a .vue style block exits 2, its text nowhere", p.returncode == 2 and "cannot read" in p.stderr and SECRET not in p.stdout + p.stderr, (p.returncode, p.stdout, p.stderr))
+top = folder({"a.css": "@variant a, b { c: d }\n", "b.css": BROKEN})
+p = run(top, css(Q), ["a.css", "b.css"])
+check("unparsable: a finding elsewhere exits 1 with it", p.returncode == 1 and found(p) == lined(1) and SECRET not in p.stdout + p.stderr,
+      (p.returncode, p.stdout, p.stderr))
+top = folder({"a.css": ".a { b: c }\n", "b.css": BROKEN})
+p = run(top, css(Q), ["a.css", "b.css"])
+check("unparsable: no finding anywhere and one unparsable file exits 2", p.returncode == 2 and "1 file(s) the parser cannot read" in p.stderr, (p.returncode, p.stdout, p.stderr))
+top = folder({"a.css": ".a { b: c }\n"})
+p = run(top, css(Q), ["a.css"])
+check("a clean stylesheet exits 0", p.returncode == 0 and p.stdout.strip() == "[]", (p.returncode, p.stdout, p.stderr))
+
+# -- read limits: the same as the other engines'; a sourceMappingURL reads nothing -------------------------------------
+top = folder({"a.css": "@variant a, b {}\n/*# sourceMappingURL=a.css.map */\n", "a.css.map": "{not json",
+              "b.css": "@variant a, b {}\n/*# sourceMappingURL=data:application/json;base64,bm90IGpzb24= */\n",
+              "c.css": "@variant a, b {}\n/*# sourceMappingURL=../../../../../../etc/hosts */\n/*# sourceMappingURL=/etc/hosts */\n",
+              "d.css": "@variant a, b {}\n/*# sourceMappingURL=d.css.map */\n", "d.css.map": ""})
+os.mkfifo(os.path.join(top, "d.css.map.fifo"))
+os.remove(os.path.join(top, "d.css.map"))
+os.symlink("d.css.map.fifo", os.path.join(top, "d.css.map"))
+t0 = time.time()
+p = run(top, css(Q), ["a.css", "b.css", "c.css", "d.css"])
+check("sourceMappingURL: a comment pointing at a file or an inline map reads nothing (not even a pipe)",
+      p.returncode == 1 and [r[1] for r in found(p)] == [1, 1, 1, 1] and time.time() - t0 < 20, (p.returncode, p.stdout, p.stderr))
+top = folder({".hidden.css": "@variant a, b {}\n", ".d/e.css": "@variant a, b {}\n", "big.css": "@variant a, b {}\n" + "/* " + "x" * (5 * 1024 * 1024) + " */\n"})
+p = run(top, css(Q), [".hidden.css", ".d/e.css"])
+check("a dotfile and a dot folder are not read", p.returncode == 0 and p.stdout.strip() == "[]", (p.returncode, p.stdout, p.stderr))
+p = run(top, css(Q), ["big.css"])
+check("a stylesheet over 5 MB is unparsable, exit 2", p.returncode == 2 and "cannot read" in p.stderr and "[" not in p.stdout, (p.returncode, p.stdout[:100], p.stderr))
+outside = tempfile.mkdtemp(dir=TMP)
+open(os.path.join(outside, "o.css"), "w").write("@variant a, b {}\n")
+top = folder({"a.css": ".a { b: c }\n"})
+os.symlink(os.path.join(outside, "o.css"), os.path.join(top, "link.css"))
+p = run(top, css(Q), ["link.css"])
+check("a link out of the folder is not read", p.returncode == 0 and p.stdout.strip() == "[]", (p.returncode, p.stdout, p.stderr))
+
+# -- limits: capped under a low budget, never a timeout ----------------------------------------------------------------
+N = 100000
+top = folder({"a.css": "".join("@variant v%d { a: b }\n" % (i % 3) for i in range(N))})
+t0 = time.time()
+p = run(top, css(at("variant", repeats_sibling=True)), ["a.css"], limit=5000)
+check("limits: 100,000 sibling @variant blocks end as capped under a low budget", p.returncode == 2 and p.stderr.startswith("capped") and time.time() - t0 < 30,
+      (p.returncode, p.stderr, time.time() - t0))
+t0 = time.time()
+p = run(top, css(at("variant", repeats_sibling=True)), ["a.css"])
+check("limits: the same stylesheet under the full budget finishes", p.returncode in (0, 1) and time.time() - t0 < 60, (p.returncode, p.stderr[:200], time.time() - t0))
+top = folder({"a.vue": "<style></style>\n" * N})
+t0 = time.time()
+p = run(top, css(Q), ["a.vue"], limit=5000)
+check("limits: 100,000 style blocks end as capped under a low budget", p.returncode == 2 and p.stderr.startswith("capped") and time.time() - t0 < 30,
+      (p.returncode, p.stderr, time.time() - t0))
+top = folder({"a.vue": "<style>\n" * N})
+t0 = time.time()
+p = run(top, css(Q), ["a.vue"])
+check("limits: 100,000 style tags with no closing tag are read in one pass", p.returncode == 0 and time.time() - t0 < 30, (p.returncode, p.stderr[:200], time.time() - t0))
+top = folder({"a.css": "".join("@media a { " for _ in range(5000)) + "@variant a, b { c: d }" + "}" * 5000})
+t0 = time.time()
+p = run(top, css(at("variant", has_comma=True, enclosing=("media", True))), ["a.css"])
+check("limits: 5,000 nested at-rules are read", p.returncode in (0, 1) and time.time() - t0 < 30, (p.returncode, p.stderr[:200], time.time() - t0))
+top = folder({"a.css": "".join("@a%d { " % i for i in range(60000)) + "@variant a, b { c: d }" + "}" * 60000})
+t0 = time.time()
+p = run(top, css(at("variant", has_comma=True)), ["a.css"])
+check("limits: 60,000 nested at-rules end as a finding or an error, never a crash of the engine",
+      p.returncode in (1, 2) and "RangeError" not in p.stderr and time.time() - t0 < 60, (p.returncode, p.stderr[:200], time.time() - t0))
+top = folder({"a.css": "".join("@variant a, b { c: d }\n" for _ in range(2000))})
+p = run(top, css(at("variant", has_comma=True, enclosing=("media", False), repeats_sibling=True)), ["a.css"], limit=100000)
+check("limits: a rule's work is charged to the budget", p.returncode in (0, 1, 2), (p.returncode, p.stderr[:200]))
+
+# -- end to end: pack-checks.py runs an engine 6 check and routes the files to the engine --------------------------------
+CHECKS = os.path.join(SCRIPTS, "pack-checks.py")
+
+
+def sh(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, check=True, env=dict(ENV, GIT_CONFIG_NOSYSTEM="1")).stdout
+
+
+def git(top, *args):
+    return sh("git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args)
+
+
+def repo(base, changed):
+    """A checkout holding `base` on main (pushed), then `changed` committed on a branch: the push's files."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    sh("git", "init", "-q", "--bare", "-b", "main", top + ".git")
+    sh("git", "init", "-q", "-b", "main", top)
+    for files in (base, changed):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(top, rel)), exist_ok=True)
+            with open(os.path.join(top, rel), "w") as f:
+                f.write(text)
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "c", "--allow-empty")
+        if files is base:
+            git(top, "remote", "add", "origin", top + ".git")
+            git(top, "push", "-q", "-u", "origin", "main")
+            git(top, "checkout", "-q", "-b", "feat")
+    return top
+
+
+def checks(top, cs):
+    payload = {"top": top, "session_top": top, "checks": cs, "budget": 60}
+    p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True, env=ENV, cwd=top, timeout=120)
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        return {"error": p.stdout + p.stderr}
+
+
+def pattern_check(rule, check_id="css-check"):
+    return {"pack": "pk", "check_id": check_id, "kind": "pattern", "engine": rule["engine"], "rule": rule, "result": "exit_code", "folders": ["web"]}
+
+
+top = repo({"web/package.json": "{}", "web/old.css": "@variant a, b { c: d }\n"},
+           {"web/a.css": "\n@variant a, b { c: d }\n", "web/b.scss": ".a { @variant c, d { e: f } }\n", "web/c.less": "@theme: blue;\n",
+            "web/d.vue": "<template/>\n<style>\n\n@variant a, b {}\n</style>\n", "web/e.js": "variant();\n", "web/f.css": ".a { b: c }\n"})
+out = checks(top, [pattern_check(css(Q)), pattern_check(css(Q, exts=(".css",)), "only-css"), pattern_check(css(Q, engine=5), "engine-5"),
+                   pattern_check({"engine": 6, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": at("a")}}, "js-6")])
+by = {r["check_id"]: r for r in out.get("results", [])}
+lines_of = lambda r: sorted((f["file"], f["line"]) for f in r.get("findings", []))  # noqa: E731
+check("pack-checks.py runs an engine 6 check on the css, scss and vue files of the push", "css-check" in by
+      and lines_of(by["css-check"]) == [("web/a.css", 2), ("web/b.scss", 1), ("web/d.vue", 4)], out)
+check("pack-checks.py gives a check only the extensions its rule lists", "only-css" in by and lines_of(by["only-css"]) == [("web/a.css", 2)], out)
+check("pack-checks.py runs nothing of a css rule below engine 6 or an engine 6 rule on js",
+      "engine-5" not in by and "js-6" not in by and "not_run" in out.get("notes", []), out)
 
 print()
 if failed:

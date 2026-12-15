@@ -1,5 +1,6 @@
 // The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
-// of a closed grammar, on the JavaScript and TypeScript files a push changes.
+// of a closed grammar, on the JavaScript and TypeScript files a push changes and, from engine 6 (language "css"), on
+// its stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1).
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
@@ -13,12 +14,12 @@
 // the code compared by exact equality, at most 20 in the whole rule), never a template's text, an expression or a
 // concatenation. A finding carries the check's id, the file and the line, never what matched: a rule cannot read a
 // value back out of the code. An engine 3 finding does confirm that the file holds one of the rule's listed values at
-// that line. It reads only files with a code extension inside the folder (real path), no
-// dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
+// that line. It reads only files with a code (or, for a css rule, a stylesheet) extension inside the folder (real
+// path), no dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
 // it is given (the push's); other files are read only to decide about those.
 //
-// The grammar (pack-checks.py's valid() refuses anything else):
+// The grammar (pack-checks.py's valid() refuses anything else; engine 6's, language "css", is in stylesheets.mjs's header):
 //   rule    {engine: 1-5, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
@@ -52,6 +53,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
+import * as stylesheets from "./stylesheets.mjs";
 
 // The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
 const tally = values.tally();
@@ -919,16 +921,26 @@ function pairs(real, spec, match) {
   return found;
 }
 
-function run(rule, files) {
+// The given files the rule's `files` choose, as real paths (a dotfile, another extension or name is not the rule's).
+function chosen(rule, files) {
   const extensions = rule.files.extensions;
   const name = rule.files.name ? str(rule.files.name) : () => true;
+  const reals = [];
+  for (const file of files) {
+    const real = realOrNull(path.resolve(folder, file));
+    if (real && !dotted(real) && extensions.some((e) => real.endsWith(e)) && name(path.basename(real))) reals.push(real);
+  }
+  return reals;
+}
+
+function run(rule, files) {
+  const reals = chosen(rule, files);
+  if (rule.language === "css") return stylesheets.run(rule, reals, { read: readCode, segments, str, tick });
   const where = (rule.where || []).map(predicate);
   const match = query(rule.report.node);
   const results = [];
   let unparsed = 0;
-  for (const file of files) {
-    const real = realOrNull(path.resolve(folder, file));
-    if (!real || dotted(real) || !extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+  for (const real of reals) {
     const f = info(real);
     if (!f) {
       unparsed += 1;
