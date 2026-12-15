@@ -29,7 +29,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 and 2): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 3): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
@@ -39,7 +39,9 @@ line, which stays a template with `--` before the files. A rule of engine 1 comp
 engine 2 (JavaScript and TypeScript) a rule may also compare a JSX element's class tokens and its parent's and
 siblings', each only by exact equality with a closed list of at most MAX_TOKEN_NAMES names (DR-0462.D1). From engine 3
 it may also compare a literal or an object key by exact equality with a closed list of at most 20 entries a rule, never
-a template with an expression, a concatenation or a comment (DR-0459.D1). A finding carries the check's id, the file and
+a template with an expression, a concatenation or a comment (DR-0459.D1). From engine 4 it may also read how the Client Component
+a JSX tag imports reads the prop an attribute passes it (client_prop: never, or one or two fields of an awaited
+record). A finding carries the check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
 """
@@ -124,7 +126,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: The pattern engines this plugin runs, and the server's first plugin version for each (app/rule_packs/checks.py).
 #: Engine 2 is engine 1 plus class tokens on a JSX element (DR-0462.D1, class-tokens.mjs's header); engine 3 is engine 2
 #: plus value matchers (literals, call arguments, object properties) on JavaScript only (V3, DR-0459.D1).
-ENGINES = (1, 2, 3)
+#: Engine 4 is engine 3 plus client_prop on a JSX attribute: how the Client Component the tag imports reads the prop
+#: (pattern-engine.mjs's clientProp()).
+ENGINES = (1, 2, 3, 4)
+CLIENT_PROP = ("unread", "few_fields")
 #: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
 MAX_RULE_CHARS = 32768
@@ -311,9 +316,10 @@ def _node_ok(q, lang, d, eng):
         if ("classes" in a and not _classes_ok(a["classes"])) \
                 or not all(_relation_ok(a[k]) for k in ("parent", "earlier", "later") if k in a):
             return False
-        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is")) and s(x["name"]) \
-            and _flag(x.get("present", True)) and x.get("value", "none") in kinds and x.get("value_not", "none") in kinds \
-            and ("is" not in x or _value(x["is"], 1))  # noqa: E731
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if eng >= 4 else ())) \
+            and s(x["name"]) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
+            and x.get("value_not", "none") in kinds and ("is" not in x or _value(x["is"], 1)) \
+            and x.get("client_prop", "unread") in CLIENT_PROP  # noqa: E731
         ti = a.get("tag_import")
         return all(s(a[k]) for k in ("tag", "tag_last") if k in a) and _flag(a.get("spread", True)) \
             and (ti is None or (_shape(ti, ("from", "name")) and s(ti["from"]) and s(ti["name"]))) \

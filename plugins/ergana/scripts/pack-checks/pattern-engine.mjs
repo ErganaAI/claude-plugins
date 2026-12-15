@@ -29,7 +29,8 @@
 //            {attr: {name?: S, tag?: S, value?: K, is?: V}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
-//   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V}
+//   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V, client_prop?: "unread"|"few_fields" (engine 4,
+//           clientProp())}
 //   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
 //           arguments (an index, present, is): grammar, equality, three-valued matching (a spread hides what it may
 //           hold, so it never reports) and limits in pattern-values.mjs's header.
@@ -319,7 +320,8 @@ function query(q) {
       const from = arg.tag_import && str(arg.tag_import.from);
       const imported = arg.tag_import && str(arg.tag_import.name);
       const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
-        not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null }));
+        not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null,
+        prop: a.client_prop }));
       const classes = classTokens.compile(arg, tick);
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
@@ -334,7 +336,8 @@ function query(q) {
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
         for (const a of attrs) {
           const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
-            (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
+            (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not) &&
+            (!a.prop || clientProp(o, x, f) === a.prop));
           const hit = a.is ? values.jsxIs(o.attributes, named, a.is, attrName) : named.length > 0;
           if (hit !== a.present) return false;
         }
@@ -390,6 +393,141 @@ function query(q) {
     default:
       throw new Error("unknown node matcher " + op);
   }
+}
+
+// ---- engine 4: how a Client Component of the folder reads a prop a JSX element passes it ----
+// "unread": the tag is imported from a file of the folder that starts with "use client", whose exported component
+// (a top-level function, by the imported name) never reads the attribute's name; "few_fields": it reads only one or
+// two fields of it, and the element passes a variable the file declares from an `await` (a fetched record, whole).
+// Anything it cannot read for sure (rest props, props passed whole, a wrapped component, a computed key) is neither.
+// ponytail: a local name shadowing the props parameter is not tracked; add scope analysis if a false alarm shows it.
+const FIELDS_MAX = 2;
+const TYPE_KEYS = new Set(["typeAnnotation", "typeParameters", "returnType", "typeArguments"]);
+
+function topFunction(ast, name) {
+  for (const s of ast.program.body) {
+    const d = s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration" ? s.declaration || s : s;
+    if (d.type === "FunctionDeclaration" && d.id && d.id.name === name) return d;
+    if (d.type === "VariableDeclaration") {
+      for (const v of d.declarations) if (v.id.type === "Identifier" && v.id.name === name && isFunction(v.init)) return v.init;
+    }
+  }
+  return null;
+}
+
+function exported(ast, imported) {
+  for (const s of ast.program.body) {
+    if (imported === "default" && s.type === "ExportDefaultDeclaration") {
+      const d = s.declaration;
+      if (d.type === "FunctionDeclaration" || isFunction(d)) return d;
+      return d.type === "Identifier" ? topFunction(ast, d.name) : null;
+    }
+    if (s.type !== "ExportNamedDeclaration" || s.source) continue;
+    if (s.declaration) {
+      const f = topFunction({ program: { body: [s.declaration] } }, imported);
+      if (f) return f;
+    }
+    for (const sp of s.specifiers || []) {
+      const as = sp.exported.type === "Identifier" ? sp.exported.name : sp.exported.value;
+      if (as === imported && sp.local.type === "Identifier") return topFunction(ast, sp.local.name);
+    }
+  }
+  return null;
+}
+
+const keyName = (p) => (p.type === "ObjectProperty" && !p.computed
+  ? (p.key.type === "Identifier" ? p.key.name : p.key.type === "StringLiteral" ? p.key.value : null) : null);
+
+// The fields read of `name` in `body` (`name.x` only), or null when it is used any other way (whole, computed, spread).
+function fieldsOf(body, name) {
+  const fields = new Set();
+  let whole = false;
+  walk(body, (n, p, k) => {
+    if (whole || TYPE_KEYS.has(k)) return false;
+    if (n.type !== "Identifier" || n.name !== name) return true;
+    if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "property" && !p.computed) return true;
+    if (p && p.type === "ObjectProperty" && k === "key" && !p.computed && !p.shorthand) return true;
+    if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
+      p.property.type === "Identifier") {
+      fields.add(p.property.name);
+      return true;
+    }
+    whole = true;
+    return false;
+  });
+  return whole ? null : fields;
+}
+
+// How the function reads prop `prop`: "unread", a number of fields, or null when unknown.
+function propUse(fn, prop) {
+  const param = fn.params[0];
+  if (!param) return "unread";
+  const pattern = param.type === "AssignmentPattern" ? param.left : param;
+  if (pattern.type === "ObjectPattern") {
+    if (pattern.properties.some((p) => p.type === "RestElement" || keyName(p) === null)) return null;
+    const hit = pattern.properties.find((p) => keyName(p) === prop);
+    if (!hit) return "unread";
+    const value = hit.value.type === "AssignmentPattern" ? hit.value.left : hit.value;
+    if (value.type === "Identifier") {
+      const fields = fieldsOf(fn.body, value.name);
+      return fields === null ? null : fields.size === 0 ? "unread" : fields.size;
+    }
+    if (value.type === "ObjectPattern" && value.properties.every((p) => keyName(p) !== null)) return value.properties.length || null;
+    return null;
+  }
+  if (pattern.type !== "Identifier") return null;
+  const props = fieldsOf(fn.body, pattern.name);
+  if (!props) return null;
+  if (!props.has(prop)) return "unread";
+  const fields = new Set();
+  let whole = false;
+  walk(fn.body, (n, p, k) => {
+    if (whole || TYPE_KEYS.has(k)) return false;
+    if ((n.type === "MemberExpression" || n.type === "OptionalMemberExpression") && !n.computed &&
+      n.object.type === "Identifier" && n.object.name === pattern.name && n.property.name === prop) {
+      if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
+        p.property.type === "Identifier") fields.add(p.property.name);
+      else whole = true;
+      return false;
+    }
+    return true;
+  });
+  return whole || fields.size === 0 ? null : fields.size;
+}
+
+function awaited(f, name) {
+  let found = false;
+  walk(f.ast.program, (n) => {
+    if (found) return false;
+    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.id.name === name && n.init &&
+      n.init.type === "AwaitExpression") found = true;
+    return !found;
+  });
+  return found;
+}
+
+const propSeen = new Map();
+function clientProp(opening, attr, f) {
+  const prop = attrName(attr);
+  if (prop === "key" || prop === "ref" || opening.name.type !== "JSXIdentifier") return null;
+  const i = f.imports.get(opening.name.name);
+  if (!i || i.typeOnly || i.imported === "*") return null;
+  const where = resolve(i.from, path.dirname(f.file));
+  const real = where.local && where.file ? realOrNull(where.file) : null;
+  if (!real) return null;
+  const id = real + "\0" + i.imported + "\0" + prop;
+  if (!propSeen.has(id)) {
+    const g = info(real);
+    const client = g && g.ast.program.directives.some((d) => d.value.value === "use client");
+    const fn = client ? exported(g.ast, i.imported) : null;
+    propSeen.set(id, fn ? propUse(fn, prop) : null);
+  }
+  const use = propSeen.get(id);
+  if (use === "unread") return "unread";
+  if (typeof use !== "number" || use > FIELDS_MAX) return null;
+  const v = attr.value;
+  const e = v && v.type === "JSXExpressionContainer" ? v.expression : null;
+  return e && e.type === "Identifier" && awaited(f, e.name) ? "few_fields" : null;
 }
 
 // One walk per (file, matcher) for the whole run: a file reached from many pushed files (a shared layout) is not walked
