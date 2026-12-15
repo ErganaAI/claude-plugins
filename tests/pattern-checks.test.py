@@ -431,12 +431,19 @@ IMG = {"node": {"jsx": {"tag": {"equals": "Image"}, "attrs": [{"name": {"equals"
 table("jsx attr is", IMG, ['<Image src="/a.svg" />', '<Image src={"/a.svg"} />', '<Image src={`/a.svg`} />',
                            '<Image src={"/a.svg" as const} />'],
       ['<Image src="/a.svgz" />', '<Image src="/A.svg" />', "<Image src={x} />", '<Image src={`/${x}.svg`} />',
-       '<Image src={1} />', "<Image {...p} />", "<Image />"])
+       '<Image src={1} />', "<Image {...p} />", "<Image />", '<Image src="/a.svg" {...p} />',
+       '<Image src="/a.svg" src="/b.svg" />', '<Image src="/a.svg" src={x} />'])
+table("jsx attr is, last wins", IMG, ['<Image {...p} src="/a.svg" />', '<Image src="/b.svg" src="/a.svg" />'], [])
+table("jsx attr is not, spread after", {"node": {"jsx": {"attrs": [{"name": {"equals": "src"},
+                                                                     "is": {"not": lit("/a.svg")}}]}}},
+      ['<A src="/b.svg" />'], ['<A src="/b.svg" {...p} />', '<A src="/a.svg" />'])
 table("jsx attr is number", {"node": {"jsx": {"attrs": [{"name": {"in": ["quality", "tabIndex"]}, "is": lit(75, -1)}]}}},
       ["<A quality={75} />", "<A tabIndex={-1} />", "<A tabIndex={(-1)} />"],
       ['<A quality="75" />', "<A quality={76} />", "<A tabIndex={1} />", "<A tabIndex={-x} />"])
 table("attr is, no value", {"node": {"attr": {"name": {"equals": "disabled"}, "is": lit(True)}}},
-      ["<A disabled />", "<A disabled={true} />"], ["<A disabled={false} />", '<A disabled="true" />', "<A disabled={1} />"])
+      ["<A disabled />", "<A disabled={true} />", "<A {...p} disabled />"],
+      ["<A disabled={false} />", '<A disabled="true" />', "<A disabled={1} />", "<A disabled {...p} />",
+       "<A disabled disabled={false} />"])
 table("property", {"node": {"property": {"name": ["ssr"], "is": lit(False)}}},
       ["dynamic(f, {ssr: false})", "dynamic(f, {'ssr': false})", "dynamic(f, {ssr: false, x: 1})", "dynamic(f, {...o, ssr: false})"],
       ["dynamic(f, {ssr: true})", "dynamic(f, {'ssr ': false})", "dynamic(f, {SSR: false})", "dynamic(f, {[ssr]: false})",

@@ -19,7 +19,9 @@
 // A match is true, false or unknown (null), and only true reports (V7). A spread argument or a spread object may hold
 // anything, so what it may hide is unknown, and so is `not` of an unknown: f(...xs) never matches {index: 0, is:
 // {not: {literal: ["a"]}}}, and {...o} never matches a rule on o's property `secure`. A later property overrides an
-// earlier one and a spread overrides what precedes it, so only what comes after decides.
+// earlier one and a spread overrides what precedes it, so only what comes after decides; the same holds for a JSX
+// element's attributes. `not` of a value that is not a literal (a variable, a call) is true: {not: {literal: ["a"]}}
+// matches f(x). `new F(...)` is not a call.
 //
 // Limits (V1, V4), checked again here: at most MAX_ENTRIES literals and names in the whole rule, each string of at
 // most MAX_TEXT code points (an emoji is one), lists of 1 to MAX_ENTRIES items, nesting at most MAX_DEPTH.
@@ -244,6 +246,31 @@ export function jsxValue(attribute) {
   return v;
 }
 
+// A JSX element's named attributes against `is`: the last attribute of each name decides, a spread after it may
+// override it (unknown), and with none named a spread may hold one (unknown). `named` are the attributes the rule's
+// name and kind select; one overridden by a later attribute of its name is not compared.
+const elements = new WeakMap(); // one pass per element, not per attribute: an element with n attributes costs O(n)
+export function jsxIs(attributes, named, is, nameOf) {
+  if (!elements.has(attributes)) {
+    const at = new Map();
+    const last = new Map();
+    let spread = -1;
+    attributes.forEach((a, i) => {
+      at.set(a, i);
+      if (a.type === "JSXSpreadAttribute") spread = i;
+      else last.set(nameOf(a), i);
+    });
+    elements.set(attributes, { at, last, spread });
+  }
+  const { at, last, spread } = elements.get(attributes);
+  if (named.length === 0) return spread === -1 ? false : null;
+  return or3(named.map((x) => {
+    const i = at.get(x);
+    if (last.get(nameOf(x)) !== i) return false;
+    return i < spread ? null : is(jsxValue(x));
+  }));
+}
+
 // Conditions on a call's arguments: (call node) -> true, false or null.
 export function args(spec, t) {
   const conditions = list(spec, "args", (g) => {
@@ -271,13 +298,15 @@ export function property(spec, t) {
   shape(spec, "a property matcher", ["name"], ["is"]);
   const set = names(spec.name, t);
   const is = "is" in spec ? compile(spec.is, t, 1) : null;
+  const objects = new WeakMap(); // one pass per object, not per property: an object with n keys costs O(n)
   return (n, p) => {
     if ((n.type !== "ObjectProperty" && n.type !== "ObjectMethod") || !p || p.type !== "ObjectExpression") return false;
     const key = keyName(n);
     if (key === null || !set.has(key)) return false;
     if (!is) return true;
-    const later = definition(p.properties.slice(p.properties.indexOf(n) + 1), set);
+    if (!objects.has(p)) objects.set(p, definition(p.properties, set));
+    const last = objects.get(p);
     const value = valueOf(n);
-    return later.found || later.overridden || value === null ? null : is(value);
+    return last.found !== n || last.overridden || value === null ? null : is(value);
   };
 }

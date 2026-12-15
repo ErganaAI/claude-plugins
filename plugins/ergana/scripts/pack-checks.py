@@ -335,7 +335,7 @@ def pattern_ok(rule):
     try:
         if len(json.dumps(rule)) > MAX_RULE_CHARS:
             return False
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return False
     if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or not _int(rule["engine"], 1, 2) \
             or rule["engine"] not in ENGINES or rule["language"] not in tuple(LANGUAGES):

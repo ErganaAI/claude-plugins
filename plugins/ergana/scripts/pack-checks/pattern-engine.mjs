@@ -323,7 +323,7 @@ function query(q) {
         for (const a of attrs) {
           const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
-          const hit = a.is ? values.or3(named.map((x) => a.is(values.jsxValue(x)))) : named.length > 0;
+          const hit = a.is ? values.jsxIs(o.attributes, named, a.is, attrName) : named.length > 0;
           if (hit !== a.present) return false;
         }
         return true;
@@ -337,7 +337,7 @@ function query(q) {
       const is = "is" in arg ? values.value(arg.is, tally) : null;
       return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
         (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
-        (!is || is(values.jsxValue(n)) === true);
+        (!is || values.jsxIs(p.attributes, [n], is, attrName) === true);
     }
     case "child":
       return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
