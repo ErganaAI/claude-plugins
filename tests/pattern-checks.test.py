@@ -278,6 +278,48 @@ out, by = results(top, [pattern(js({"node": {"call": {"callee": {"equals": "useX
 check("segment: a file at the folder's root matches no segment, on the JavaScript and the Python side alike",
       by.get("segjs", {}).get("outcome") == "passed" and by.get("segpy", {}).get("outcome") == "passed", out)
 
+# engine 4: client_prop, how the Client Component a tag imports reads the prop it is passed
+def props_rule(use):
+    return dict(js({"node": {"jsx": {"attrs": [{"name": {"not": {"in": ["key", "ref"]}}, "client_prop": use}]}}},
+                   where=[{"lacks": {"directive": {"equals": "use client"}}}]), engine=4)
+
+
+CP = dict(WEB, **{
+    "web/Badge.tsx": '"use client"\nexport default function Badge({ user, size }: { user: U; size: number }) {\n'
+                     '  return <b data-s={size}>{user.name}</b>\n}\n',
+    "web/Whole.tsx": '"use client"\nexport function Whole(props) {\n  return <Card {...props} />\n}\n',
+    "web/Rest.tsx": '"use client"\nexport default function Rest({ user, ...rest }) {\n  return <b {...rest}>{user.name}</b>\n}\n',
+    "web/Many.tsx": '"use client"\nexport const Many = (props) => <b>{props.user.a}{props.user.b}{props.user.c}</b>\n',
+    "web/List.tsx": '"use client"\nexport default function List({ items }) {\n  return <ul>{items.length}{items.map((i) => <li key={i.id} />)}</ul>\n}\n',
+    "web/Server.tsx": 'export default function Server({ user, size }) {\n  return <b data-s={size}>{user.name}</b>\n}\n',
+})
+top = repo(CP, {
+    "web/bad.tsx": 'import Badge from "./Badge"\nexport default async function P() {\n'
+                   '  const user = await getUser()\n  return <Badge user={user} size={2} extra="x" />\n}\n',
+    "web/good.tsx": 'import Badge from "./Badge"\nimport { Whole } from "./Whole"\nimport Rest from "./Rest"\n'
+                    'import { Many } from "./Many"\nimport Server from "./Server"\nimport List from "./List"\n'
+                    'export default async function P() {\n  const user = await getUser()\n  const local = { name: "a" }\n'
+                    '  return <>\n<Badge key="k" user={local} size={2} />\n<Whole user={user} extra="x" />\n'
+                    '<Rest user={user} extra="x" />\n<Many user={user} />\n<Server user={user} extra="x" />\n<List items={user} />\n</>\n}\n',
+})
+web = os.path.join(top, "web")
+p = engine(web, props_rule("unread"), ["bad.tsx", "good.tsx"])
+check("client_prop unread: a prop the Client Component never reads is found; key, props passed whole, rest props,"
+      " a server component pass", p.returncode == 1 and [(os.path.basename(f["filePath"]), m["line"]) for f in
+      json.loads(p.stdout) for m in f["messages"]] == [("bad.tsx", 4)], (p.returncode, p.stdout, p.stderr))
+p = engine(web, props_rule("few_fields"), ["bad.tsx", "good.tsx"])
+check("client_prop few_fields: an awaited record of which the Client Component reads one field is found; a local"
+      " object, three fields read, rest props, a method called on it (items.map) pass", p.returncode == 1 and [(os.path.basename(f["filePath"]), m["line"])
+      for f in json.loads(p.stdout) for m in f["messages"]] == [("bad.tsx", 4)], (p.returncode, p.stdout, p.stderr))
+out, by = results(top, [pattern(props_rule("unread"), "cp", engine=4)])
+check("client_prop: pack-checks.py runs an engine 4 rule", by.get("cp", {}).get("outcome") == "failed"
+      and lines(by["cp"]) == [("web/bad.tsx", 4)], out)
+for why, rule in (("client_prop on an engine 3 rule", dict(props_rule("unread"), engine=3)),
+                  ("an unknown client_prop", props_rule("read"))):
+    out, by = results(top, [pattern(rule, "bad", engine=rule["engine"]), pattern(props_rule("unread"), "cp", engine=4)])
+    check("abuse: %s is not run, the other check still runs" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("cp", {}).get("outcome") == "failed", out)
+
 # -- 3 abuse: a rule outside the grammar runs nothing, the push's other checks still run -----------------------------
 good = pattern(HOOK, "hook")
 bad_rules = {
@@ -361,6 +403,351 @@ top = repo(WEB, {"web/u.tsx": "export const A = () => <div>\n"})
 out, by = results(top, [pattern(HOOK, "hook")])
 check("reads: a pushed file the parser cannot read and no finding is an error", by.get("hook", {}).get("outcome")
       == "error", out)
+
+# -- 8 values and arguments (JavaScript side): V matchers, call argument conditions G, attr.is, property -------------
+# The validator (pack-checks.py) learns these fields in a later task: until then the rules go to the engine directly.
+
+
+def probe(code, report, name="a.tsx"):
+    """The engine's verdict on one file: True (a finding), False (clean) or the exit code when it is an error."""
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    write(os.path.join(folder, name), code + "\n")
+    p = engine(folder, js(report) if "engine" not in report else report, [name])
+    if p.returncode in (0, 1):
+        return p.returncode == 1
+    return p.returncode
+
+
+def lit(*values):
+    return {"literal": list(values)}
+
+
+def obj(*props):
+    return {"object": {"props": list(props)}}
+
+
+def prop(name, is_=None, present=None):
+    p = {"name": [name] if isinstance(name, str) else list(name)}
+    if is_ is not None:
+        p["is"] = is_
+    if present is not None:
+        p["present"] = present
+    return p
+
+
+def call(callee, *args):
+    return {"node": {"call": {"callee": {"equals": callee}, "args": list(args)}}}
+
+
+def arg(index, is_=None, present=None):
+    g = {"index": index}
+    if is_ is not None:
+        g["is"] = is_
+    if present is not None:
+        g["present"] = present
+    return g
+
+
+def table(name, report, found, clean):
+    for code in found:
+        check("%s: finds %s" % (name, code), probe(code, report) is True, probe(code, report))
+    for code in clean:
+        check("%s: passes %s" % (name, code), probe(code, report) is False, probe(code, report))
+
+
+table("args by index", call("set", arg(0, lit("trust proxy")), arg(1, lit(True))),
+      ["app.set('trust proxy', true)"], ["app.set('trust proxy', false)", "app.set(x, true)", "app.set('trust proxy')"])
+SECURE = call("cookie", arg(2, obj(prop("secure", lit(False)))))
+table("named option", SECURE, ["res.cookie(n, v, {secure: false})", "res.cookie(n, v, {...o, secure: false})",
+                               "res.cookie(n, v, {'secure': false})"],
+      ["res.cookie(n, v, {secure: true})", "res.cookie(n, v, {...o})", "res.cookie(n, v, opts)",
+       "res.cookie(n, v, {secure: false, ...o})", "res.cookie(n, v)", "res.cookie(n, v, {[k]: false})"])
+table("present false", {"node": {"any": [call("json", arg(0, present=False))["node"],
+                                          call("json", arg(0, obj(prop("limit", present=False))))["node"]]}},
+      ["express.json()", "express.json({})", "express.json({strict: true})"],
+      ["express.json({limit: '1mb'})", "express.json({...o})", "express.json(opts)"])
+table("nested object", call("session", arg(0, obj(prop("cookie", obj(prop("secure", lit(False))))))),
+      ["session({cookie: {secure: false}})"], ["session({cookie: {secure: true}})", "session({cookie: c})",
+                                               "session({secure: false})"])
+IMG = {"node": {"jsx": {"tag": {"equals": "Image"}, "attrs": [{"name": {"equals": "src"}, "is": lit("/a.svg")}]}}}
+table("jsx attr is", IMG, ['<Image src="/a.svg" />', '<Image src={"/a.svg"} />', '<Image src={`/a.svg`} />',
+                           '<Image src={"/a.svg" as const} />'],
+      ['<Image src="/a.svgz" />', '<Image src="/A.svg" />', "<Image src={x} />", '<Image src={`/${x}.svg`} />',
+       '<Image src={1} />', "<Image {...p} />", "<Image />", '<Image src="/a.svg" {...p} />',
+       '<Image src="/a.svg" src="/b.svg" />', '<Image src="/a.svg" src={x} />'])
+table("jsx attr is, last wins", IMG, ['<Image {...p} src="/a.svg" />', '<Image src="/b.svg" src="/a.svg" />'], [])
+table("jsx attr is not, spread after", {"node": {"jsx": {"attrs": [{"name": {"equals": "src"},
+                                                                     "is": {"not": lit("/a.svg")}}]}}},
+      ['<A src="/b.svg" />'], ['<A src="/b.svg" {...p} />', '<A src="/a.svg" />'])
+table("jsx attr is number", {"node": {"jsx": {"attrs": [{"name": {"in": ["quality", "tabIndex"]}, "is": lit(75, -1)}]}}},
+      ["<A quality={75} />", "<A tabIndex={-1} />", "<A tabIndex={(-1)} />"],
+      ['<A quality="75" />', "<A quality={76} />", "<A tabIndex={1} />", "<A tabIndex={-x} />"])
+table("attr is, no value", {"node": {"attr": {"name": {"equals": "disabled"}, "is": lit(True)}}},
+      ["<A disabled />", "<A disabled={true} />", "<A {...p} disabled />"],
+      ["<A disabled={false} />", '<A disabled="true" />', "<A disabled={1} />", "<A disabled {...p} />",
+       "<A disabled disabled={false} />"])
+table("property", {"node": {"property": {"name": ["ssr"], "is": lit(False)}}},
+      ["dynamic(f, {ssr: false})", "dynamic(f, {'ssr': false})", "dynamic(f, {ssr: false, x: 1})", "dynamic(f, {...o, ssr: false})"],
+      ["dynamic(f, {ssr: true})", "dynamic(f, {'ssr ': false})", "dynamic(f, {SSR: false})", "dynamic(f, {[ssr]: false})",
+       "dynamic(f, {ssr: false, ...o})", "dynamic(f, {ssr: o})", "const {ssr = false} = o", "dynamic(f, {ssr: false, ssr: true})"])
+table("property, any value", {"node": {"property": {"name": ["a", "b"]}}}, ["f({a: 0})", "f({b: x})"], ["f({c: 1})"])
+table("numeric key", {"node": {"property": {"name": ["1"], "is": lit(True)}}}, ["f({1: true})", "f({'1': true})"],
+      ["f({2: true})", "f({1: false})"])
+KINDS = {"string": ["'ls'", "`ls`"], "number": ["1", "-1", "(2)"], "boolean": ["true", "false"], "null": ["null"],
+         "template": ["`ls ${d}`"], "concatenation": ["'ls ' + d", "d + 'ls'", "a + b + 'c'"], "object": ["{}", "{a: 1}"],
+         "array": ["[]", "[1]"], "function": ["() => 1", "function () {}"], "identifier": ["d"], "member": ["a.b"],
+         "call": ["f()"]}
+for kind, own in KINDS.items():
+    for samples in KINDS.values():
+        for code in samples:
+            got = probe("exec(%s)" % code, call("exec", arg(0, {"kind": kind})))
+            check("kind %s on exec(%s)" % (kind, code), got is (code in own), got)
+table("equality is type-sensitive", call("f", arg(0, lit("1"))), ["f('1')", "f(('1'))", "f('1' as any)", "f('1'!)"],
+      ["f(1)", "f(true)", "f(null)", "f('01')", "f(x)"])
+table("number is not a string", call("f", arg(0, lit(1))), ["f(1)", "f(1 as number)", "f(1 satisfies number)"],
+      ["f('1')", "f(true)", "f(2)", "f(1n)"])
+check("TS type assertion is unwrapped", probe("f(<number>1)", call("f", arg(0, lit(1))), "a.ts") is True)
+table("boolean and null", call("f", arg(0, lit(True, None))), ["f(true)", "f(null)"], ["f(1)", "f(0)", "f(undefined)", "f('true')"])
+table("not over unknown", call("f", arg(0, {"not": lit("a")})), ["f('b')", "f(1)", "f(x)", "f('b', ...xs)"],
+      ["f('a')", "f(...xs)", "f(...xs, 'b')", "f()"])
+table("any", call("f", arg(0, {"any": [lit("a"), {"kind": "number"}]})), ["f('a')", "f(3)"], ["f('b')", "f(x)", "f(...xs)"])
+table("any index", call("f", {"is": lit("a")}), ["f('a')", "f(1, 'a')", "f(1, 'a', ...xs)"], ["f('b')", "f(...xs)", "f()"])
+table("not over a spread object", call("f", arg(0, obj(prop("a", {"not": lit(1)})))), ["f({a: 2})", "f({...o, a: 2})"],
+      ["f({a: 1})", "f({...o})", "f({a: 2, ...o})", "f({})"])
+table("object methods and shorthand", call("f", arg(0, obj(prop("a", {"kind": "function"})))),
+      ["f({a() {}})", "f({a: () => 1})"], ["f({get a() { return 1 }})", "f({a})", "f({a: 1})"])
+
+
+def many(n, shape):
+    """A rule with n literals and names split across any, not, props and args."""
+    parts = [n // 4, n // 4, n // 4, n - 3 * (n // 4)]
+    lits = lambda k: lit(*["v%d_%d" % (shape, i) for i in range(k)])
+    names = ["n%d_%d" % (shape, i) for i in range(parts[2])]
+    return call("f", arg(0, {"any": [lits(parts[0]), {"not": lits(parts[1])}]}),
+                arg(1, obj({"name": names})), {"index": 2, "is": lits(parts[3])})
+
+
+EDGE = {"len": lambda n: lit("x" * n), "emoji": lambda n: lit("\U0001F600" * n),
+        "name": lambda n: obj({"name": ["y" * n]}), "names": lambda n: obj({"name": ["\U0001F600" * n]})}
+boundary = [("20 entries", call("f", arg(0, lit(*["v%d" % i for i in range(20)]))), 0),
+            ("20 entries split across any, not, props and args", many(20, 1), 0),
+            ("20 names", call("f", arg(0, obj({"name": ["n%d" % i for i in range(20)]}))), 0),
+            ("21 entries", call("f", arg(0, lit(*["v%d" % i for i in range(21)]))), 2),
+            ("21 entries split across any, not, props and args", many(21, 2), 2),
+            ("21 names", call("f", arg(0, obj({"name": ["n%d" % i for i in range(21)]}))), 2),
+            ("21 names in a property matcher", {"node": {"property": {"name": ["n%d" % i for i in range(21)]}}}, 2),
+            ("20 names in a property matcher", {"node": {"property": {"name": ["n%d" % i for i in range(20)]}}}, 0),
+            ("a literal of 200 code points", call("f", arg(0, EDGE["len"](200))), 0),
+            ("a literal of 201 code points", call("f", arg(0, EDGE["len"](201))), 2),
+            ("a literal of 150 emoji (300 UTF-16 units)", call("f", arg(0, EDGE["emoji"](150))), 0),
+            ("a literal of 201 emoji", call("f", arg(0, EDGE["emoji"](201))), 2),
+            ("a name of 200 code points", call("f", arg(0, EDGE["name"](200))), 0),
+            ("a name of 201 code points", call("f", arg(0, EDGE["name"](201))), 2),
+            ("a name of 150 emoji", call("f", arg(0, EDGE["names"](150))), 0),
+            ("an argument index of 19", call("f", arg(19, lit(1))), 0),
+            ("an argument index of 20", call("f", arg(20, lit(1))), 2),
+            ("an unknown matcher", call("f", arg(0, {"regex": "a"})), 2),
+            ("a literal that is a list", call("f", arg(0, lit([1]))), 2),
+            ("an empty literal list", call("f", arg(0, lit())), 2)]
+for why, report, want in boundary:
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    write(os.path.join(folder, "a.tsx"), "f(1)\n")
+    p = engine(folder, js(report), ["a.tsx"])
+    check("boundary engine: %s exits %s" % (why, "2 with no finding" if want == 2 else "0 or 1"),
+          (p.returncode == 2 and not p.stdout.strip()) if want == 2 else p.returncode in (0, 1), (p.returncode, p.stdout, p.stderr))
+def js2(report, **extra):
+    return dict(js(report), engine=3, **extra)
+
+
+for why, report, want in boundary:
+    top = repo(WEB, {"web/a.tsx": "f(1)\nuseX()\n"})
+    out, by = results(top, [pattern(js2(report), "edge", engine=3), pattern(HOOK, "hook")])
+    if want == 2:
+        check("boundary pack-checks.py: %s is not run" % why, "edge" not in by and "not_run" in out.get("notes", [])
+              and by.get("hook", {}).get("outcome") == "failed", out)
+    else:
+        check("boundary pack-checks.py: %s runs" % why, "edge" in by and "not_run" not in out.get("notes", []), out)
+
+# -- engine 3: the plugin's grammar check (V3, V9, V11), by pack-checks.py -----------------------------------------------
+CALL = call("set", arg(0, lit("trust proxy")), arg(1, lit(True)))
+GOOD2 = {
+    "call args": js2(CALL),
+    "kind and not": js2(call("f", arg(0, {"not": {"kind": "string"}}), arg(1, {"any": [lit(None, 1.5, -3), {"kind": "number"}]}))),
+    "present false": js2(call("f", arg(2, present=False))),
+    "object props": js2(call("session", arg(0, obj(prop("secure", lit(False)), prop("a", present=False))))),
+    "jsx attr is": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "src"}, "is": lit("/a.svg")}]}}}),
+    "attr is": js2({"node": {"attr": {"name": {"equals": "disabled"}, "is": lit(True)}}}),
+    "property": js2({"node": {"property": {"name": ["ssr"], "is": lit(False)}}}),
+    "an empty literal string": js2(call("f", arg(0, lit("")))),
+    "the safe integer limits": js2(call("f", arg(0, lit(9007199254740991, -9007199254740991)))),
+    "engine 3 with no new field": js2({"node": {"call": {"callee": {"equals": "f"}}}}),
+}
+VALUE = lambda v: js2(call("f", arg(0, v)))  # noqa: E731
+BAD2 = {
+    "a string matcher inside literal": VALUE(lit({"prefix": "x"})),
+    "a list inside literal": VALUE(lit([1])),
+    "an object inside literal": VALUE(lit({"a": 1})),
+    "an empty literal": VALUE(lit()),
+    "NaN": VALUE(lit(float("nan"))),
+    "Infinity": VALUE(lit(float("inf"))),
+    "-Infinity": VALUE(lit(float("-inf"))),
+    "9007199254740993": VALUE(lit(9007199254740993)),
+    "-9007199254740993": VALUE(lit(-9007199254740993)),
+    "9007199254740992.0": VALUE(lit(9007199254740992.0)),
+    "1e300": VALUE(lit(1e300)),
+    "a 400-digit integer": VALUE(lit(10 ** 400)),
+    "a negative 400-digit integer": VALUE(lit(-10 ** 400)),
+    "a literal string of 201 code points": VALUE(lit("x" * 201)),
+    "an unknown kind": VALUE({"kind": "regexp"}),
+    "a kind that is a list": VALUE({"kind": ["string"]}),
+    "a value with two fields": VALUE({"kind": "string", "literal": ["a"]}),
+    "an unknown matcher": VALUE({"prefix": "a"}),
+    "an empty any": VALUE({"any": []}),
+    "a not that is a list": VALUE({"not": [lit(1)]}),
+    "an empty props": VALUE(obj()),
+    "an unknown field in a prop": VALUE(obj({"name": ["a"], "regex": "x"})),
+    "a prop with no name": VALUE(obj({"present": True})),
+    "a prop name that is a string matcher": VALUE(obj({"name": {"equals": "a"}})),
+    "a prop name that is a bare string": VALUE(obj({"name": "a"})),
+    "an empty prop name": VALUE(obj({"name": [""]})),
+    "an absent prop with a value": VALUE(obj(prop("a", lit(1), present=False))),
+    "a prop present that is not a boolean": VALUE(obj({"name": ["a"], "present": 1})),
+    "a string matcher as a property name": js2({"node": {"property": {"name": {"equals": "ssr"}}}}),
+    "a property with an unknown field": js2({"node": {"property": {"name": ["a"], "regex": "x"}}}),
+    "a property with no name": js2({"node": {"property": {"is": lit(1)}}}),
+    "an argument index of 20": js2(call("f", arg(20, lit(1)))),
+    "an argument index of -1": js2(call("f", arg(-1, lit(1)))),
+    "an argument index of true": js2(call("f", {"index": True, "is": lit(1)})),
+    "an argument index of 1.0": js2(call("f", {"index": 1.0, "is": lit(1)})),
+    "an argument index of a string": js2(call("f", {"index": "0", "is": lit(1)})),
+    "an unknown field in an argument": js2(call("f", {"index": 0, "regex": "x"})),
+    "an argument condition with nothing": js2(call("f", {})),
+    "an absent argument with no index": js2(call("f", {"present": False})),
+    "an absent argument with a value": js2(call("f", arg(0, lit(1), present=False))),
+    "no argument conditions": js2({"node": {"call": {"callee": {"equals": "f"}, "args": []}}}),
+    "21 argument conditions": js2(call("f", *[arg(i % 20, lit(i)) for i in range(21)])),
+    "args that is a table": js2({"node": {"call": {"callee": {"equals": "f"}, "args": {"index": 0}}}}),
+    "21 literals across the rule": js2(many(21, 3)),
+    "values nested deeper than the limit": VALUE(json.loads('{"not": ' * 13 + '{"kind": "string"}' + "}" * 13)),
+    "an unknown field in a jsx attr": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "regex": "x"}]}}}),
+    "a jsx attr is that is a string": js2({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": "x"}]}}}),
+    "an attr is that is a list": js2({"node": {"attr": {"name": {"equals": "a"}, "is": [lit(1)]}}}),
+    "engine 4": dict(js2(CALL), engine=4),
+    "engine 3 on python with no new field": dict(py({"node": {"call": {"callee": {"equals": "f"}}}}), engine=3),
+    "a value field in an engine 2 rule (call args)": dict(js(CALL), engine=2),
+    "a value field in an engine 2 rule (property)": dict(js({"node": {"property": {"name": ["a"]}}}), engine=2),
+    "engine true": dict(js2(CALL), engine=True),
+    "engine as a string": dict(js2(CALL), engine="3"),
+    "engine 3.0": dict(js2(CALL), engine=3.0),
+    "a new field in an engine 1 rule (call args)": js(CALL),
+    "a new field in an engine 1 rule (jsx attr is)": js({"node": {"jsx": {"attrs": [{"name": {"equals": "a"}, "is": lit(1)}]}}}),
+    "a new field in an engine 1 rule (attr is)": js({"node": {"attr": {"name": {"equals": "a"}, "is": lit(1)}}}),
+    "a new field in an engine 1 rule (property)": js({"node": {"property": {"name": ["a"]}}}),
+    "a new field in a python rule (args)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "args": [arg(0, lit(1))]}}}), engine=3),
+    "a new field in a python rule (property)": dict(py({"node": {"property": {"name": ["a"]}}}), engine=3),
+    "a new field in a python rule (is on a keyword)": dict(py({"node": {"call": {"callee": {"equals": "f"}, "keywords": [
+        {"name": {"equals": "a"}, "is": lit(1)}]}}}), engine=3),
+}
+top = repo(WEB, {"web/hook.tsx": "export const a = () => useX()\n", "web/a.tsx": "set('trust proxy', true)\n", "web/p.py": "f()\n"})
+for why, rule in GOOD2.items():
+    out, by = results(top, [pattern(rule, "ok", engine=3)])
+    check("engine 3: %s runs" % why, "ok" in by and "not_run" not in out.get("notes", []), out)
+out, by = results(top, [pattern(GOOD2["call args"], "ok", engine=3)])
+check("engine 3: the call-args rule runs and reports its finding", by.get("ok", {}).get("outcome") == "failed", out)
+for why, rule in BAD2.items():
+    check_engine = rule["engine"] if type(rule.get("engine")) is int and rule["engine"] in (1, 2) else 3
+    out, by = results(top, [pattern(rule, "bad", engine=check_engine), pattern(HOOK, "hook")])
+    check("abuse: %s is not run (not_run)" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("hook", {}).get("outcome") == "failed", out)
+for why, rule, engine_of_check in (("a check of engine 1 holding a rule of engine 3", js2(CALL), 1),
+                                   ("a check of engine 3 holding a rule of engine 1", js(HOOK["report"]), 3),
+                                   ("a check of engine 3 holding a rule of engine 1 with a new field", js(CALL), 3),
+                                   ("a check of engine 4", js2(CALL), 4), ("a check of engine true", js2(CALL), True),
+                                   ("a check of engine 3.0", js2(CALL), 3.0)):
+    out, by = results(top, [pattern(rule, "bad", engine=engine_of_check), pattern(HOOK, "hook")])
+    check("abuse: %s is not run" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("hook", {}).get("outcome") == "failed", out)
+out, by = results(top, [pattern(HOOK, "h1", engine=1), pattern(js2(HOOK["report"]), "h2", engine=3)])
+check("engine 1 and engine 3 checks run side by side", "h1" in by and "h2" in by and "not_run" not in out.get("notes", []), out)
+
+# -- 9 fuzz: no output holds a literal of the scanned files ----------------------------------------------------------
+# Random files hold random marked literals (strings, numbers, secret-like tokens); random engine 3 rules list some of
+# them (and some absent ones). Every run's stdout and stderr, through the engine and through pack-checks.py, hold none
+# of the literals, and each finding is the check's id, file and line only. ERGANA_FUZZ_SEED repeats a run.
+import random
+
+SEED = int(os.environ.get("ERGANA_FUZZ_SEED") or random.SystemRandom().randrange(1 << 30))
+print("fuzz seed %d" % SEED)
+rnd = random.Random(SEED)
+HEX = "0123456789abcdef"
+
+
+def fuzz_literal():
+    kind = rnd.choice(["string", "number", "token"])
+    tail = "".join(rnd.choice(HEX) for _ in range(12))
+    if kind == "string":
+        return "zq marker %s \u00e9" % tail
+    if kind == "number":
+        return rnd.randrange(10 ** 11, 10 ** 12)
+    return rnd.choice(["sk_live_", "ghp_", "AKIA", "eyJhbGci"]) + tail
+
+
+def code_of(v):
+    return json.dumps(v, ensure_ascii=False) if isinstance(v, str) else str(v)
+
+
+def pieces_of(v):
+    """The strings that must never reach an output: the value as data and as source."""
+    return {str(v), code_of(v).strip('"')}
+
+
+def raw_checks(top, checks):
+    payload = {"top": top, "session_top": top, "checks": checks, "budget": 60}
+    return subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                          env=ENV, cwd=top, timeout=120)
+
+
+for run in range(6):
+    files, every = {}, set()
+    for i in range(rnd.randrange(2, 5)):
+        body = []
+        for _ in range(rnd.randrange(1, 6)):
+            a, b = fuzz_literal(), fuzz_literal()
+            every |= {code_of(a), code_of(b)} | pieces_of(a) | pieces_of(b)
+            body.append("f(%s, {key: %s})" % (code_of(a), code_of(b)))
+            files.setdefault("literals", []).append((a, b))
+        files["web/f%d.tsx" % i] = "\n".join(body) + "\n"
+    pairs = files.pop("literals")
+    listed = [a for a, _ in rnd.sample(pairs, rnd.randrange(1, min(len(pairs), 20) + 1))] + [fuzz_literal()]
+    rule = js2(call("f", arg(0, lit(*listed))))
+    every |= {x for v in listed for x in pieces_of(v)}
+    top = repo(WEB, files)
+    tag = "fuzz run %d (seed %d)" % (run, SEED)
+    p = raw_checks(top, [pattern(rule, "fz", engine=3)])
+    seen = [x for x in every if x in p.stdout or x in p.stderr]
+    check("%s: pack-checks.py output holds no literal of the files or the rule" % tag, not seen, seen[:3])
+    out = json.loads(p.stdout)
+    found = {f["file"] for f in out["results"][0]["findings"]}
+    check("%s: each finding is the check's id, file and line only" % tag, out["results"][0]["findings"]
+          and all(set(f) == {"rule_id", "message", "file", "line"} and f["rule_id"] == "fz" and f["message"] == ""
+                  and isinstance(f["line"], int) for f in out["results"][0]["findings"]), out)
+    check("%s: the findings sit in the files holding a listed literal" % tag, found and all(
+        any(code_of(v) in files[name] for v in listed) for name in found), out)
+    names = sorted(n for n in files)
+    p = engine(os.path.join(top, "web"), rule, [os.path.basename(n) for n in names])
+    seen = [x for x in every if x in p.stdout or x in p.stderr]
+    check("%s: the engine's stdout and stderr hold no literal" % tag, p.returncode in (0, 1) and not seen,
+          (p.returncode, seen[:3]))
+    # past the limit of 20 literals: exit 2, and the error does not quote them
+    over = js2(call("f", arg(0, lit(*[fuzz_literal() for _ in range(21)]))))
+    over_literals = {x for v in over["report"]["node"]["call"]["args"][0]["is"]["literal"] for x in pieces_of(v)}
+    p = engine(os.path.join(top, "web"), over, [os.path.basename(n) for n in names])
+    seen = [x for x in over_literals if x in p.stdout or x in p.stderr]
+    check("%s: past the limits the run is an error that quotes no literal" % tag, p.returncode == 2 and not seen,
+          (p.returncode, seen[:3]))
+
+# The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
+# outside this repository: the orchestrating session runs it, it is not part of this file.
 
 print()
 if failed:
