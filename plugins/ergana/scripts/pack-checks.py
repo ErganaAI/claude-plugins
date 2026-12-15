@@ -29,7 +29,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 4): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 5): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
@@ -41,7 +41,9 @@ siblings', each only by exact equality with a closed list of at most MAX_TOKEN_N
 it may also compare a literal or an object key by exact equality with a closed list of at most 20 entries a rule, never
 a template with an expression, a concatenation or a comment (DR-0459.D1). From engine 4 it may also read how the Client Component
 a JSX tag imports reads the prop an attribute passes it (client_prop: never, or one or two fields of an awaited
-record). A finding carries the check's id, the file and
+record). From engine 5 a class token condition may also name a utility's root (exact equality) and fixed facts of
+its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). A finding carries the
+check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
 """
@@ -127,8 +129,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 2 is engine 1 plus class tokens on a JSX element (DR-0462.D1, class-tokens.mjs's header); engine 3 is engine 2
 #: plus value matchers (literals, call arguments, object properties) on JavaScript only (V3, DR-0459.D1).
 #: Engine 4 is engine 3 plus client_prop on a JSX attribute: how the Client Component the tag imports reads the prop
-#: (pattern-engine.mjs's clientProp()).
-ENGINES = (1, 2, 3, 4)
+#: (pattern-engine.mjs's clientProp()). Engine 5 is engine 4 plus a utility's root and its bracketed value's facts,
+#: and the ancestor relation (DR-0464.D1, class-tokens.mjs's header).
+ENGINES = (1, 2, 3, 4, 5)
+FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
+FACT_LISTS = ("names", "units")
+#: The CSS units a `units` fact may list: class-tokens.mjs's UNITS (a closed set, never a word of the code; the tests
+#: check both lists are the same).
+UNITS = ("px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin", "vmax", "dvh", "dvw",
+         "svh", "svw", "lvh", "lvw", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pt", "pc", "deg",
+         "rad", "grad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr")
 CLIENT_PROP = ("unread", "few_fields")
 #: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
@@ -262,9 +272,20 @@ def _names(v):
     return isinstance(v, list) and 1 <= len(v) <= MAX_TOKEN_NAMES and all(_text(x) for x in v)
 
 
-def _token_ok(t):
-    """A class token condition {utility?, variants?, important?}: closed lists of names only."""
-    if not _shape(t, (), ("utility", "variants", "important")) or not t:
+def _facts_ok(b):
+    """Engine 5's facts of a bracketed value B: booleans, and {some?, none?} closed lists of names."""
+    lists = lambda x: _shape(x, (), ("some", "none")) and x and all(_names(n) for n in x.values())  # noqa: E731
+    return _shape(b, (), FACT_FLAGS + FACT_LISTS) and bool(b) and all(_flag(b[k]) for k in FACT_FLAGS if k in b) \
+        and all(lists(b[k]) for k in FACT_LISTS if k in b) \
+        and all(u in UNITS for u in sum(b.get("units", {}).values(), []))
+
+
+def _token_ok(t, eng):
+    """A class token condition {utility?, variants?, important?} (and, from engine 5, root?, value?, variant_value?):
+    closed lists of names only."""
+    if not _shape(t, (), ("utility", "variants", "important") + (("root", "value", "variant_value") if eng >= 5 else ())) or not t:
+        return False
+    if ("root" in t and not _names(t["root"])) or not all(_facts_ok(t[k]) for k in ("value", "variant_value") if k in t):
         return False
     v = t.get("variants", "none")
     variants_ok = (isinstance(v, str) and v in TOKEN_VARIANTS) or (_one(v) and (
@@ -272,14 +293,16 @@ def _token_ok(t):
     return ("utility" not in t or _names(t["utility"])) and variants_ok and _flag(t.get("important", False))
 
 
-def _classes_ok(v):
+def _classes_ok(v, eng):
     """[{token, present?}]: what an element's class tokens hold, or lack."""
-    return _list(v, lambda c: _shape(c, ("token",), ("present",)) and _token_ok(c["token"]) and _flag(c.get("present", True)))
+    return _list(v, lambda c: _shape(c, ("token",), ("present",)) and _token_ok(c["token"], eng) and _flag(c.get("present", True)))
 
 
-def _relation_ok(v):
-    """parent, earlier, later: {classes, present?}, never another relation (one level, V2)."""
-    return _shape(v, ("classes",), ("present",)) and _classes_ok(v["classes"]) and _flag(v.get("present", True))
+def _relation_ok(v, eng, stop=False):
+    """parent, earlier, later: {classes, present?}, never another relation (one level, V2); ancestor (engine 5) may
+    also have a stop."""
+    return _shape(v, ("classes",), ("present",) + (("stop",) if stop else ())) and _classes_ok(v["classes"], eng) \
+        and _flag(v.get("present", True)) and ("stop" not in v or _classes_ok(v["stop"], eng))
 
 
 def _jsx_only(q):
@@ -311,10 +334,12 @@ def _node_ok(q, lang, d, eng):
     if op == "property":
         return VALUES is not None and _shape(a, ("name",), ("is",)) and _value_names(a["name"]) and ("is" not in a or _value(a["is"], 1))
     if op == "jsx":
-        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (CLASS_KEYS if eng >= 2 else ())):
+        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (CLASS_KEYS if eng >= 2 else ())
+                      + (("ancestor",) if eng >= 5 else ())):
             return False
-        if ("classes" in a and not _classes_ok(a["classes"])) \
-                or not all(_relation_ok(a[k]) for k in ("parent", "earlier", "later") if k in a):
+        if ("classes" in a and not _classes_ok(a["classes"], eng)) \
+                or not all(_relation_ok(a[k], eng) for k in ("parent", "earlier", "later") if k in a) \
+                or ("ancestor" in a and not _relation_ok(a["ancestor"], eng, stop=True)):
             return False
         attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if eng >= 4 else ())) \
             and s(x["name"]) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
@@ -327,8 +352,9 @@ def _node_ok(q, lang, d, eng):
     if op in ("fragment", "export_from", "heritage"):
         return a == {}
     if op == "attr":
-        return _shape(a, (), ("name", "tag", "value", "is")) and all(s(a[k]) for k in ("name", "tag") if k in a) \
-            and a.get("value", "none") in kinds and ("is" not in a or _value(a["is"], 1))
+        return _shape(a, (), ("name", "tag", "value", "is") + (("classes",) if eng >= 5 else ())) \
+            and all(s(a[k]) for k in ("name", "tag") if k in a) and a.get("value", "none") in kinds \
+            and ("is" not in a or _value(a["is"], 1)) and ("classes" not in a or _classes_ok(a["classes"], eng))
     if op == "child":
         return _shape(a, ("value",)) and a["value"] in kinds
     if op == "identifier":
