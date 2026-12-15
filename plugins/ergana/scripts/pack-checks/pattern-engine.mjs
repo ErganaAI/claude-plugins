@@ -25,7 +25,8 @@
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
 //   Q       {call: {callee: S, args?: [G]}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
-//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R}} | {fragment: {}} |
+//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R, children?: "none"|"text" (engine 5),
+//            attr_value?: bool (engine 5)}} | {fragment: {}} |
 //            {attr: {name?: S, tag?: S, value?: K, is?: V}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
@@ -42,7 +43,9 @@
 // `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
 // Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
 // 0 with none, 2 on an error (a limit hit, a rule past a limit of pattern-values.mjs, a pushed file the parser cannot
-// read and no finding).
+// read and no finding). Engine 5 adds to a jsx node what the element holds between its tags (children: "none", only
+// white space; "text", only text) and whether it is an attribute's value, a render prop (attr_value; childrenAre() and
+// attrValues()): both read the tree's shape, never a text or a value.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -294,6 +297,42 @@ function kind(value, f) {
   return "expression";
 }
 
+// ---- engine 5: what a JSX element holds, and whether it is an attribute's value ----
+// children "none": nothing but white space and empty `{}` between its tags (or none); "text": only text besides those.
+// A child element, a fragment or an expression (which may hold anything) is neither.
+function childrenAre(n, want) {
+  for (const c of n.children) {
+    tick();
+    if (c.type === "JSXExpressionContainer" && c.expression.type === "JSXEmptyExpression") continue;
+    if (c.type === "JSXText" && (want === "text" || !/\S/.test(c.value))) continue;
+    return false;
+  }
+  return true;
+}
+
+// The JSX elements a file passes as an attribute's value (render={<a />}), through a ternary, && or ||, a type
+// assertion, or an arrow function's expression body (render={(p) => <a {...p} />}): another component renders them,
+// with children or props of its own.
+function attrValues(program) {
+  const out = new Set();
+  const stack = [];
+  walk(program, (n) => {
+    if (n.type === "JSXAttribute" && n.value) stack.push(n.value);
+    return true;
+  });
+  while (stack.length) {
+    tick();
+    const e = stack.pop();
+    if (e.type === "JSXElement") out.add(e);
+    else if (e.type === "JSXExpressionContainer" || e.type === "TSAsExpression" || e.type === "TSSatisfiesExpression" ||
+      e.type === "TSNonNullExpression") stack.push(e.expression);
+    else if (e.type === "ConditionalExpression") stack.push(e.consequent, e.alternate);
+    else if (e.type === "LogicalExpression") stack.push(e.left, e.right);
+    else if (e.type === "ArrowFunctionExpression" && e.body.type !== "BlockStatement") stack.push(e.body);
+  }
+  return out;
+}
+
 // ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
 function query(q) {
   const [op, arg] = Object.entries(q)[0];
@@ -323,6 +362,7 @@ function query(q) {
         not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null,
         prop: a.client_prop }));
       const classes = classTokens.compile(arg, tick);
+      const inValue = "attr_value" in arg ? arg.attr_value : null;
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
         const o = n.openingElement;
@@ -340,6 +380,11 @@ function query(q) {
             (!a.prop || clientProp(o, x, f) === a.prop));
           const hit = a.is ? values.jsxIs(o.attributes, named, a.is, attrName) : named.length > 0;
           if (hit !== a.present) return false;
+        }
+        if (arg.children && !childrenAre(n, arg.children)) return false;
+        if (inValue !== null) {
+          f.attrValues ??= attrValues(f.ast.program);
+          if (f.attrValues.has(n) !== inValue) return false;
         }
         if (classes) {
           f.elements ??= classTokens.elementTable(f.ast.program, children, tick);
