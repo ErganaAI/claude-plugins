@@ -338,7 +338,8 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
     """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0405.D1, DR-0456.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
     runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
-    refuse is a deny with its line and its findings as additionalContext, allow lets the push through. A report that
+    refuse is a deny with its line and its findings as additionalContext, allow lets the push through (an Advisory
+    pack's findings, DR-0463.D1, still reach the agent as additionalContext and its line the developer). A report that
     fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
     not-run line to an answer that does not deny. The plugin words no line but those."""
     try:
@@ -405,6 +406,12 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
             body["hookSpecificOutput"]["additionalContext"] = context
     elif isinstance(message, str) and message.strip():
         shown.append(printable(message))
+        context = answer.get("additionalContext")
+        out = body.get("hookSpecificOutput")
+        if isinstance(context, str) and context.strip() and (out is None or isinstance(out, dict)):
+            out = body["hookSpecificOutput"] = out or {"hookEventName": "PreToolUse"}
+            before = out.get("additionalContext")
+            out["additionalContext"] = f"{before}\n\n{context}" if isinstance(before, str) and before else context
     if shown:
         before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
         body["systemMessage"] = "\n".join(before + shown)

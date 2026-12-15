@@ -508,6 +508,15 @@ check("one report_pack_checks per push, with the results, no command", len(repor
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
          env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
 check("allow lets the push through", p.returncode == 0 and "deny" not in p.stdout and "pack_checks" not in p.stdout, p.stdout)
+ADVISED = "Ergana › A check of your rule packs failed (advisory): the push goes through."
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}),
+                "report_pack_checks": json.dumps({"decision": "allow", "message": ADVISED, "additionalContext": "- web/a.tsx:3 key"})},
+         env=failing)
+out = json.loads(p.stdout) if p.stdout.strip() else {}
+h = out.get("hookSpecificOutput", {})
+check("advisory (DR-0463.D1): the push goes through, the findings reach the agent, the line the developer",
+      p.returncode == 0 and "permissionDecision" not in h and h.get("additionalContext") == "- web/a.tsx:3 key"
+      and h.get("hookEventName") == "PreToolUse" and ADVISED in out.get("systemMessage", ""), (p.stdout, p.stderr))
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": "HTTP500"}, env=failing)
 check("a failing report_pack_checks prints the could-not-reach line and exits 1 (the push goes through)",
       p.returncode == 1 and p.stderr.strip().startswith("Ergana ›") and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr))

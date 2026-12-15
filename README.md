@@ -185,7 +185,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   picks the manager) with `--format json --max-warnings 0 --no-fix -- <files>`; the coded check
   `nextjs-image-fill-sizes` (a `next/image` with `fill` and no `sizes`) runs with `node` and the folder's own `typescript`.
   One `report_pack_checks` call carries the results, and Ergana decides: a check that finished and failed refuses the
-  push with its line and the findings for the agent; a missing tool, a crash, a time limit never refuses. The whole step
+  push with its line and the findings for the agent when its pack is Enforced (Advisory: from 0.26.3 the push goes
+  through, the agent gets the findings and you the line, DR-0463.D1); a missing tool, a crash, a time limit never refuses. The whole step
   has 90 s (`hooks.json` and `shell-gate.sh` agree); past it the push goes through with one warning line. No hook, file
   or setting is written to your repository. At session start `scripts/pack-install.py probe` reads the repository's
   `package.json` files (keys only, nothing run) and tells Ergana whether each pack's tool is declared, so a member can be
