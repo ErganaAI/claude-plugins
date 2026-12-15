@@ -54,7 +54,9 @@ It does not update itself:
 - where Claude Code's updates are turned off: `DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set too. Set one of them to update
   by hand only;
-- when an administrator manages the plugin for everyone, or the marketplace is a copy of this repository;
+- when an administrator manages the plugin for everyone, or sets `"autoUpdate": false` for this marketplace in the
+  company's managed settings;
+- when the marketplace is a copy of this repository;
 - before 0.32.0: update once by hand.
 
 When a change makes older versions stop working, Ergana pauses Claude's changes on them and says how to update.
