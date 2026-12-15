@@ -21,7 +21,8 @@ deepest of the check's own folders that holds it) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
 
-Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs and .vue files) through the folder's package manager; Ruff
+Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs .vue and .css files, a .css file only where the project's config
+lints CSS) through the folder's package manager; Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
@@ -110,7 +111,7 @@ CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-transform-none-reset": TW_MARKUP,
          "tailwind-transition-list-transform": TW_MARKUP,
          "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
-ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
+ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
@@ -892,7 +893,8 @@ def eslint_entries(data):
             continue
         messages = [m for m in entry["messages"] if isinstance(m, dict)]
         if len(messages) == 1 and isinstance(messages[0].get("message"), str) and UNCONFIGURED in messages[0]["message"]:
-            unconfigured += 1
+            # linting CSS is the project's choice (@eslint/css): an unconfigured .css file is left out, never a missing tool
+            unconfigured += not str(entry.get("filePath", "")).endswith(".css")
             continue
         linted += 1
         for m in messages:
