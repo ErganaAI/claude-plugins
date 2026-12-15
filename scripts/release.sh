@@ -4,6 +4,7 @@
 #
 #   sh scripts/release.sh <x.y.z> "<what this version brings>"
 #
+# CHANGELOG.md holds <x.y.z>'s entry already, committed (scripts/changelog.py says its format).
 # Sets plugins/ergana/.claude-plugin/plugin.json to <x.y.z> (higher than main's; .claude-plugin/
 # marketplace.json carries no version), commits "ergana <x.y.z>: <summary>", pushes, opens the pull
 # request (or reuses the branch's), waits for its required checks, squash-merges it, tags the merge
@@ -26,6 +27,7 @@ git fetch -q origin main
 current=$(git show origin/main:"$manifest" | sed -n 's/^ *"version": "\(.*\)",*$/\1/p')
 highest=$(printf '%s\n%s\n' "$current" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
 [ "$version" != "$current" ] && [ "$highest" = "$version" ] || die "$version is not above main's $current"
+python3 "$(dirname "$0")/changelog.py" "$version" || die "CHANGELOG.md: write what $version brings first"
 
 sed "s/^\( *\"version\": \"\)[^\"]*\"/\1$version\"/" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"
 grep -q "\"version\": \"$version\"" "$manifest" || die "could not set the version in $manifest"

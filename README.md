@@ -13,14 +13,12 @@
    that opens. It turns on the rules before each edit, the Ergana check before the agent says it is done, and the
    session's state on Ergana's Sessions page. `/mcp` then `Authenticate` alone connects the tools without any of these.
 
-3. Turn on updates: run `/plugin`, open the **Marketplaces** tab, select `ergana` and turn auto-update on. Claude
-   Code does not update a plugin from this marketplace otherwise. With it on, a new version installs during a
-   session; `/reload-plugins` applies it at once, or the next session loads it.
+From 0.32.0 the plugin updates itself (see below): there is nothing else to turn on.
 
 ## A whole team
 
 Ergana's Integrations page gives these two files, with your workspace's name, to commit at the root of each
-repository. Everyone who trusts the folder gets the plugin with auto-update on and Ergana's tools allowed without a
+repository. Everyone who trusts the folder gets the plugin, Claude Code's own auto-update on, and Ergana's tools allowed without a
 prompt, and still runs `/ergana:login` once. When `.claude/settings.json` exists, add the keys to it.
 
 `.ergana`:
@@ -44,15 +42,32 @@ workspace = <your workspace>
 }
 ```
 
-## Update by hand
+## Updates
+
+When a session starts, the plugin installs its latest version in the background, with Claude Code's own commands and
+only from this repository (`scripts/self-update.py`). The session does not wait for it, and keeps the version it
+started with: the new one loads at the next session, or at once with `/reload-plugins`. [CHANGELOG.md](CHANGELOG.md)
+says what each version brings.
+
+It does not update itself:
+
+- where Claude Code's updates are turned off: `DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set too. Set one of them to update
+  by hand only;
+- when an administrator manages the plugin for everyone, or sets `"autoUpdate": false` for this marketplace in the
+  company's managed settings;
+- when the marketplace is a copy of this repository;
+- before 0.32.0: update once by hand.
+
+When a change makes older versions stop working, Ergana pauses Claude's changes on them and says how to update.
+
+By hand:
 
 ```
 claude plugin marketplace update ergana && claude plugin update ergana@ergana
 ```
 
-Then `/reload-plugins` in a running session. If `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES` or
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set, auto-update stays off unless `FORCE_AUTOUPDATE_PLUGINS=1` is set
-too.
+Then `/reload-plugins` in a running session.
 
 ## Commands
 
@@ -363,6 +378,8 @@ sh tests/cleared.test.sh
 sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
+python3 tests/self-update.test.py
+python3 tests/changelog.test.py
 python3 tests/pack-checks.test.py
 python3 tests/pattern-checks.test.py
 sh tests/release.test.sh
@@ -371,7 +388,7 @@ sh tests/release.test.sh
 ## A version per rule pack
 
 A rule pack's coded checks (`plugins/ergana/scripts/pack-checks/`) ship in one version per pack, made at the
-pack's landing: on the pack's branch, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
+pack's landing: on the pack's branch, once `CHANGELOG.md` holds its entry, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
 `plugin.json`, opens and merges the pull request once its required checks pass, tags the merge commit
 `v<x.y.z>` and prints the block for the server's `bench/plugin.toml`. While the pack is written, the server's bench
 runs the checks straight from this checkout (`PACK_BENCH_PLUGIN=<this checkout>`), with no version.

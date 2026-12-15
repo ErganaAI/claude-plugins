@@ -23,13 +23,15 @@ relay_key "$id"
 
 # impeccable, when the company turns it on (impeccable.py): its installer's path for the agent's shell (the review's
 # design pass runs `sh "$ERGANA_IMPECCABLE" install <version>`), then the company's setting read and applied in the
-# background, detached, so the session never waits on it.
+# background, detached, so the session never waits on it. Then the plugin's own update (self-update.py), after it:
+# both write Claude Code's list of installed plugins.
 installer="$(cd "$(dirname "$0")" && pwd)/impeccable.sh"
 case "$installer" in
   *"'"*) ;;
   *) [ -n "${CLAUDE_ENV_FILE:-}" ] && printf "export ERGANA_IMPECCABLE='%s'\n" "$installer" >>"$CLAUDE_ENV_FILE" ;;
 esac
-(printf '%s' "$input" | nohup python3 -I "${installer%.sh}.py" refresh >/dev/null 2>&1 &) >/dev/null 2>&1
+(nohup sh -c 'printf "%s" "$1" | python3 -I "$2/impeccable.py" refresh
+printf "%s" "$1" | python3 -I "$2/self-update.py"' sh "$input" "${installer%/*}" >/dev/null 2>&1 &) >/dev/null 2>&1
 
 # The rule packs' tools (pack-install.py): its path for the agent's shell (the install answer is its `answer`
 # command, never a direct call of the tool), and the probe, at most about 8 s in all and silent on any failure:

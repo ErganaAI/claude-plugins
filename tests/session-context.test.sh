@@ -156,8 +156,9 @@ hasnt no-ergana-no-notice "$(ctx "$tmp/bare" en_US.UTF-8)" 'systemMessage'
 # The relay key (inbox/<session>.key): 43 base64url characters, mode 0600, made once and kept, one per
 # session, and the output never shows it. The full PATH: the key needs base64 and od-free tools.
 kd="$tmp/keydata"
-# With a data folder, impeccable.py's refresh starts too: ERGANA_AUTH_TEST=1, so it never asks production.
-keyrun() { printf '{"session_id":"%s"}' "$1" | ERGANA_AUTH_TEST=1 CLAUDE_PLUGIN_DATA="$kd" /bin/sh "$script"; }
+# With a data folder, impeccable.py's refresh starts too: ERGANA_AUTH_TEST=1, so it never asks production. So does the
+# plugin's own update, turned off here: it would update this machine's plugin.
+keyrun() { printf '{"session_id":"%s"}' "$1" | ERGANA_AUTH_TEST=1 DISABLE_UPDATES=1 CLAUDE_PLUGIN_DATA="$kd" /bin/sh "$script"; }
 kout=$(keyrun abc-1)
 k1=$(cat "$kd/inbox/abc-1.key" 2>/dev/null)
 if printf '%s' "$k1" | LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$'; then echo "ok   key-43-base64url"; else echo "FAIL key-43-base64url: '$k1'"; failed=1; fi
