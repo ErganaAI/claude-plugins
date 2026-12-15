@@ -9,6 +9,10 @@ lock), then POSTs one tools/call to Ergana's /mcp (stateless, JSON answers, no i
 tool's text on stdout exactly as a command hook's output, so deny decisions, additionalContext and the Stop
 block behave as before.
 
+A value `@transcript` (StopFailure's quota_resets_at) is the usage limit's reset time, an integer read from the
+tail of the input's transcript_path (the last rate_limit line's apiErrorParams.rate_limit_info.resetsAt, else
+quotaLimits.resetsAt); without one in the future nothing is sent (exit 0): only that number leaves the machine.
+
 A value starting with `.` is a dotted path into the hook input (a missing one is left out); any other value
 is a literal. A key starting with `?` is a condition, not a field: `?tool_response.task_type=local_agent` sends
 nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
@@ -57,17 +61,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def load_texts():
-    """`say` from texts.py beside this script, loaded by its path: `python3 -I` keeps this folder
+def load(name):
+    """The names of the script `name` beside this one, loaded by its path: `python3 -I` keeps this folder
     off sys.path, so it is never imported by name."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "texts.py")
-    scope = {"__name__": "ergana_texts"}
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+    scope = {"__name__": "ergana_" + name.partition(".")[0].replace("-", "_")}
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
-    return scope["say"]
+    return scope
 
 
-say = load_texts()
+say = load("texts.py")["say"]
 
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
@@ -470,8 +474,8 @@ def finished_checkouts(arguments, sid, here, until):
 
 
 def fail(line):
-    if sys.argv[1:2] and sys.argv[1] in QUIET:
-        sys.exit(0)
+    if sys.argv[1:2] and (sys.argv[1] in QUIET or "compacted=true" in sys.argv):
+        sys.exit(0)  # a compaction's word too: an older Ergana refuses it, and the person has nothing to do about it
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
     sys.stderr.write(line[:300] + "\n")
@@ -537,6 +541,31 @@ def on_alarm(*_):
     raise Slow()
 
 
+def quota_reset(path, tail=262144):
+    """The reset time (epoch seconds, in the future) of the last rate_limit line in the tail of the transcript, else None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(f.tell() - tail, 0))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError, ValueError):
+        return None
+    for line in reversed(lines):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict) or o.get("error") != "rate_limit":
+            continue
+        info = dig(o, "apiErrorParams.rate_limit_info")
+        for src in (info, o.get("quotaLimits")):
+            t = src.get("resetsAt") if isinstance(src, dict) else None
+            if isinstance(t, int) and not isinstance(t, bool) and t > time.time():
+                return t
+        return None
+    return None
+
+
 def main():
     start = time.monotonic()
     try:
@@ -559,7 +588,12 @@ def main():
             if dig(hook, key[1:]) != val:
                 return 0
             continue
-        v = dig(hook, val[1:]) if val.startswith(".") else val
+        if val == "@transcript":  # the usage limit's reset time, read from the transcript's tail: only that number
+            v = quota_reset(hook.get("transcript_path"))
+            if v is None:  # no reset time known: nothing is sent, the session is not ended
+                return 0
+        else:
+            v = dig(hook, val[1:]) if val.startswith(".") else val
         if key and v is not None:
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
@@ -572,6 +606,8 @@ def main():
         if shell is None:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
+        if "compacted" in arguments:  # a boolean: the server reads nothing else as one
+            arguments["compacted"] = arguments["compacted"] == "true"
         # whether nobody is at the terminal: claude -p (sdk-cli) or a launcher's ERGANA_UNATTENDED=1; a boolean only
         arguments["unattended"] = os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" \
             or os.environ.get("ERGANA_UNATTENDED") == "1"
@@ -585,6 +621,11 @@ def main():
                 arguments["host"] = host.lower()
         if "name" in arguments:
             arguments["name"] = plain_name(sid, arguments["name"])
+    if tool == "session_agent" and arguments.get("event") == "start":
+        # what the agent said of it when it started it (agent-said.py): SubagentStart does not carry it
+        told = load("agent-said.py")["take"](sid, arguments.get("agent_type"), time.time())
+        if told:
+            arguments.update({k: told[k] for k in ("description", "background") if k in told})
     if tool == "report_step":  # relay-register.sh: the session's relay key, read here, never on a command line
         try:
             with open(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA", ""), "inbox", sid + ".key")) as f:

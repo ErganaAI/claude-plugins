@@ -91,7 +91,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   a re-check judges only what changed; it forgets them at once when the connection is revoked.
 - While a session is idle, a background listener (`scripts/inbox.sh`, started by the Stop hook, one per session) holds a
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
-  another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
+  another agent writes to your person, it wakes the session so it reads the message. It listens for up to 23 days of
+  idle time (from 0.30.0; ten minutes before) and stops when its Claude no longer runs. Snooze through Ergana to stop it.
   The key is made at session start, or, when it is missing, on the session's next call to an Ergana tool (from
   0.19.14; from 0.19.11, on `report_step` only). From 0.25.5 the plugin gives it to Ergana itself after a
   `report_step` or `get_messages` (`scripts/relay-register.sh`), never in the agent's call: a session started before
