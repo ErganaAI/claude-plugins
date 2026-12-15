@@ -8,7 +8,8 @@
 // parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
 // callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
 // template or a comment, except, from engine 2, a JSX element's class tokens compared by exact equality with the
-// rule's closed lists (class-tokens.mjs), and, from engine 3, a value the rule lists (pattern-values.mjs: a literal of
+// rule's closed lists (class-tokens.mjs) and, from engine 5, only the fixed facts class-tokens.mjs computes of a
+// utility's bracketed value (a yes or a no each, DR-0464.D1), and, from engine 3, a value the rule lists (pattern-values.mjs: a literal of
 // the code compared by exact equality, at most 20 in the whole rule), never a template's text, an expression or a
 // concatenation. A finding carries the check's id, the file and the line, never what matched: a rule cannot read a
 // value back out of the code. An engine 3 finding does confirm that the file holds one of the rule's listed values at
@@ -18,15 +19,15 @@
 // it is given (the push's); other files are read only to decide about those.
 //
 // The grammar (pack-checks.py's valid() refuses anything else):
-//   rule    {engine: 1|2, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//   rule    {engine: 1-5, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
 //   Q       {call: {callee: S, args?: [G]}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
-//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R}} | {fragment: {}} |
-//            {attr: {name?: S, tag?: S, value?: K, is?: V}} | {child: {value: K}}
+//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R, ancestor?: R5}} | {fragment: {}} |
+//            {attr: {name?: S, tag?: S, value?: K, is?: V, classes?: [C] (engine 5)}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
 //   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V, client_prop?: "unread"|"few_fields" (engine 4,
@@ -39,6 +40,9 @@
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
 //   C, R    engine 2 only: a JSX element's class tokens and its parent's and siblings' (class-tokens.mjs's header,
 //           DR-0462.D1), each token compared only by exact equality with the rule's closed lists, never with S.
+//           From engine 5 (DR-0464.D1) a token condition may also name a utility's root (exact equality) and fixed
+//           facts of its bracketed value or of an arbitrary variant's, and R5 (ancestor) looks up any number of
+//           levels for the nearest ancestor its classes or its stop hold for (class-tokens.mjs's header).
 // `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
 // Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
 // 0 with none, 2 on an error (a limit hit, a rule past a limit of pattern-values.mjs, a pushed file the parser cannot
@@ -355,9 +359,10 @@ function query(q) {
       const name = arg.name && str(arg.name);
       const tag = arg.tag && str(arg.tag);
       const is = "is" in arg ? values.value(arg.is, tally) : null;
+      const classes = classTokens.compileAttr(arg, tick);
       return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
         (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
-        (!is || values.jsxIs(p.attributes, [n], is, attrName) === true);
+        (!is || values.jsxIs(p.attributes, [n], is, attrName) === true) && (!classes || classes(n));
     }
     case "child":
       return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
