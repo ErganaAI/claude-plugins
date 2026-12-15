@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #4f46e5;
+  --font-display: "Satoshi", sans-serif;
+}
+
+:root {
+  --header-offset: 72px;
+}
+
+.hero-title {
+  @apply font-display text-brand text-4xl;
+  scroll-margin-top: var(--header-offset);
+}

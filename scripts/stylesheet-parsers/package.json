@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Builds plugins/ergana/scripts/pack-checks/vendor/stylesheet-parsers.cjs (see that folder's README.md)",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "postcss": "8.5.35",
+    "postcss-less": "9.0.0",
+    "postcss-scss": "4.0.9"
+  }
+}

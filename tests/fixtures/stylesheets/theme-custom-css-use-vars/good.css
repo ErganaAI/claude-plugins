@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+@theme {
+  --text-base: 1rem;
+  --color-brand-600: #4f46e5;
+  --font-weight-semibold: 600;
+}
+
+.callout {
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-brand-600);
+  border-left: 4px solid var(--color-brand-600);
+}

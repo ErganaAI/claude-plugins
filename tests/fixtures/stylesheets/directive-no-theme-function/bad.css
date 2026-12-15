@@ -1,0 +1,5 @@
+.sidebar {
+  padding: theme(spacing.12);
+  background-color: theme(colors.slate.100);
+  border-radius: theme(borderRadius.lg);
+}

@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@media (prefers-color-scheme: dark) {
+  @theme {
+    --color-surface: #0b0b10;
+    --color-ink: #f4f4f5;
+  }
+}
+
+.panel {
+  background: var(--color-surface);
+}

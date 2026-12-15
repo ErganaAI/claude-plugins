@@ -29,7 +29,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 5): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 6): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
@@ -42,7 +42,9 @@ it may also compare a literal or an object key by exact equality with a closed l
 a template with an expression, a concatenation or a comment (DR-0459.D1). From engine 4 it may also read how the Client Component
 a JSX tag imports reads the prop an attribute passes it (client_prop: never, or one or two fields of an awaited
 record). From engine 5 a class token condition may also name a utility's root (exact equality) and fixed facts of
-its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). A finding carries the
+its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). Engine 6 is the one engine
+of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
+and compares them only with closed lists of names and yes or no facts (DR-0466.D1). A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -130,10 +132,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: plus value matchers (literals, call arguments, object properties) on JavaScript only (V3, DR-0459.D1).
 #: Engine 4 is engine 3 plus client_prop on a JSX attribute: how the Client Component the tag imports reads the prop
 #: (pattern-engine.mjs's clientProp()). Engine 5 is engine 4 plus a utility's root and its bracketed value's facts,
-#: and the ancestor relation (DR-0464.D1, class-tokens.mjs's header).
-ENGINES = (1, 2, 3, 4, 5)
+#: and the ancestor relation (DR-0464.D1, class-tokens.mjs's header). Engine 6 is the one engine of language "css": a
+#: stylesheet's at-rules and their fixed facts (DR-0466.D1, pack-checks/stylesheets.mjs's header), on .css, .scss and
+#: .less files and the <style> blocks of .vue files.
+ENGINES = (1, 2, 3, 4, 5, 6)
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
+#: Engine 6's facts of an at-rule (stylesheets.mjs's header): yes or no each, and closed lists of names.
+CSS_FLAGS = ("has_comma", "animated", "repeats_sibling")
+CSS_LISTS = ("names", "modules")
 #: The CSS units a `units` fact may list: class-tokens.mjs's UNITS (a closed set, never a word of the code; the tests
 #: check both lists are the same).
 UNITS = ("px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin", "vmax", "dvh", "dvw",
@@ -148,7 +155,8 @@ MAX_TEXT = 200
 MAX_LIST = 200
 MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
 MAX_SAFE = 2 ** 53 - 1
-LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
+LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
+             "css": (".css", ".scss", ".less", ".vue")}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
@@ -272,12 +280,29 @@ def _names(v):
     return isinstance(v, list) and 1 <= len(v) <= MAX_TOKEN_NAMES and all(_text(x) for x in v)
 
 
+def _some_none(x):
+    """{some?, none?}: at least one closed list of names."""
+    return _shape(x, (), ("some", "none")) and bool(x) and all(_names(n) for n in x.values())
+
+
 def _facts_ok(b):
     """Engine 5's facts of a bracketed value B: booleans, and {some?, none?} closed lists of names."""
-    lists = lambda x: _shape(x, (), ("some", "none")) and x and all(_names(n) for n in x.values())  # noqa: E731
     return _shape(b, (), FACT_FLAGS + FACT_LISTS) and bool(b) and all(_flag(b[k]) for k in FACT_FLAGS if k in b) \
-        and all(lists(b[k]) for k in FACT_LISTS if k in b) \
+        and all(_some_none(b[k]) for k in FACT_LISTS if k in b) \
         and all(u in UNITS for u in sum(b.get("units", {}).values(), []))
+
+
+def _at_ok(a):
+    """Engine 6's at-rule matcher {name: [names], enclosing?: {name: [names], present?}, facts?: {has_comma?, names?,
+    modules?, animated?, repeats_sibling?}}: closed lists of names and booleans (DR-0466.D1), never a string matcher."""
+    if not _shape(a, ("name",), ("enclosing", "facts")):
+        return False
+    enclosing, facts = a.get("enclosing"), a.get("facts")
+    return _names(a["name"]) \
+        and (enclosing is None or (_shape(enclosing, ("name",), ("present",)) and _names(enclosing["name"])
+                                   and _flag(enclosing.get("present", True)))) \
+        and (facts is None or (_shape(facts, (), CSS_FLAGS + CSS_LISTS) and bool(facts) and all(_flag(facts[k]) for k in CSS_FLAGS if k in facts)
+                               and all(_some_none(facts[k]) for k in CSS_LISTS if k in facts)))
 
 
 def _token_ok(t, eng):
@@ -319,6 +344,8 @@ def _node_ok(q, lang, d, eng):
     s = lambda x: _str_ok(x, d + 1)  # noqa: E731
     if op == "any":
         return _list(a, lambda x: _node_ok(x, lang, d + 1, eng))
+    if lang == "css":
+        return op == "at" and _at_ok(a)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -383,6 +410,8 @@ def _file_ok(p, lang, d, eng):
         return _file_ok(a, lang, d + 1, eng)
     if op in ("all", "any"):
         return _list(a, lambda x: _file_ok(x, lang, d + 1, eng))
+    if op == "lang":
+        return lang == "css" and _names(a)
     if lang != "js":
         return False
     if op == "modules":
@@ -396,7 +425,8 @@ def _file_ok(p, lang, d, eng):
 
 
 def pattern_ok(rule):
-    """A rule of engine 1's or 2's closed grammar, within its limits; anything else is never run."""
+    """A rule of engines 1 to 5's closed grammar (language js or python) or of engine 6's (language css), within its
+    limits; anything else is never run."""
     global VALUES
     VALUES = None
     try:
@@ -409,9 +439,11 @@ def pattern_ok(rule):
         return False
     lang = rule["language"]
     eng = rule["engine"]
-    if eng >= 2 and lang != "js":  # class tokens are JSX's
+    if (lang == "css") != (eng == 6):  # engine 6 is the css engine, and the only one
         return False
-    VALUES = [0] if eng >= 3 else None
+    if eng >= 2 and lang == "python":  # class tokens are JSX's
+        return False
+    VALUES = [0] if eng >= 3 and lang == "js" else None
     files = rule["files"]
     if not _shape(files, ("extensions",), ("name",)) or not _list(files["extensions"], lambda e: e in LANGUAGES[lang]) \
             or ("name" in files and not _str_ok(files["name"], 1)):
@@ -419,8 +451,8 @@ def pattern_ok(rule):
     if "where" in rule and not _list(rule["where"], lambda p: _file_ok(p, lang, 1, eng), low=0):
         return False
     report = rule["report"]
-    if not _shape(report, ("node",), ("outermost", "once", "pairs")) or not _node_ok(report["node"], lang, 1, eng) \
-            or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
+    if not _shape(report, ("node",), ("once",) if lang == "css" else ("outermost", "once", "pairs")) \
+            or not _node_ok(report["node"], lang, 1, eng) or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
         return False
     pairs = report.get("pairs")
     if pairs is not None:

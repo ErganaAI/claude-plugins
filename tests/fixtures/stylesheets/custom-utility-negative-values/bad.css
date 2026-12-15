@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+@theme {
+  --inset-*: initial;
+  --inset-gutter: 1.5rem;
+}
+
+@utility inset-* {
+  inset: --value(--inset-*);
+}

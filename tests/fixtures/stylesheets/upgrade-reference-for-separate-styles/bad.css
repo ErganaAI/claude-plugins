@@ -1,0 +1,7 @@
+.panel {
+  @apply bg-brand-50 p-4 md:p-6 dark:bg-brand-900;
+}
+
+.panel-title {
+  @apply text-lg font-semibold tracking-tight;
+}
