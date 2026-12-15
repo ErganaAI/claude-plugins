@@ -390,6 +390,49 @@ check("agent-arguments", a == {"session_id": "s1", "event": "described", "agent_
                                "agent_type": "general-purpose", "description": "Map Aha! fields",
                                "background": True, "plugin_version": VERSION}, a)
 check("agent-no-prompt", "secret prompt" not in json.dumps(last(srv)["body"]))
+# S2: what the agent said of a subagent it starts (agent-said.py, PreToolUse) goes with that subagent's start, the
+# oldest of its type first, once, and never the prompt; a description nobody took in a minute is dropped (#2461)
+SAID = os.path.join(os.path.dirname(SCRIPT), "agent-said.py")
+said_data = os.path.join(TMP, "said-data")
+START = ["event=start", "agent_id=.agent_id", "agent_type=.agent_type"]
+
+
+def say_agent(sid="s1", **asked):
+    p = subprocess.run([sys.executable, "-I", SAID], text=True, capture_output=True,
+                       input=json.dumps({"session_id": sid, "tool_name": "Agent", "tool_input": asked}),
+                       env={"CLAUDE_PLUGIN_DATA": said_data, "PATH": os.environ["PATH"]})
+    check("agent-said-silent", p.returncode == 0 and p.stdout == "" and p.stderr == "", (p.returncode, p.stdout, p.stderr))
+
+
+def start_agent(agent, kind, sid="s1"):
+    run(srv.origin, r, START, tool="session_agent", extra_env={"CLAUDE_PLUGIN_DATA": said_data},
+        hook={"session_id": sid, "agent_id": agent, "agent_type": kind})
+    return last(srv)["body"]["params"]["arguments"]
+
+
+say_agent(description="Map Aha! fields", prompt="secret prompt", run_in_background=False)
+say_agent(description="Find the routes", prompt="secret prompt", subagent_type="Explore")
+say_agent(description="Read the tests", prompt="secret prompt", subagent_type="general-purpose")
+a = start_agent("a1", "Explore")
+check("start-described-by-type", a.get("description") == "Find the routes" and "background" not in a, a)
+check("said-other-session", "description" not in start_agent("a9", "general-purpose", sid="s2"))
+a = start_agent("a2", "general-purpose")
+check("start-described-oldest-first", a.get("description") == "Map Aha! fields" and a.get("background") is False, a)
+check("start-described-next", start_agent("a3", "general-purpose").get("description") == "Read the tests")
+check("start-described-once", "description" not in start_agent("a4", "general-purpose"))
+kept = os.path.join(said_data, "said", "s1.json")
+say_agent(description="Never started", prompt="secret prompt")
+check("said-no-prompt", "secret prompt" not in open(kept).read())
+old = json.load(open(kept))
+old[0]["at"] -= 61
+json.dump(old, open(kept, "w"))
+check("said-forgotten-after-a-minute", "description" not in start_agent("a5", "general-purpose"))
+open(kept, "w").write("not json")
+check("said-unreadable-file", "description" not in start_agent("a6", "general-purpose"))
+# U: after a compaction Ergana is told once, so its next instructions come in full (#1789)
+run(srv.origin, r, ["state=working", "compacted=true"], tool="session_state", hook={"session_id": "s1", "source": "compact"})
+a = last(srv)["body"]["params"]["arguments"]
+check("compacted-sent", (a.get("state"), a.get("compacted")) == ("working", True), a)
 # T: a subagent stopped with TaskStop ends (SubagentStop does not fire then, Claude Code 2.1.334): its task_id is
 # the agentId; a stopped shell (local_bash) sends nothing
 STOP = ["?tool_response.task_type=local_agent", "event=stop", "agent_id=.tool_response.task_id"]
