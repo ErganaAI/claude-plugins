@@ -9,6 +9,10 @@ lock), then POSTs one tools/call to Ergana's /mcp (stateless, JSON answers, no i
 tool's text on stdout exactly as a command hook's output, so deny decisions, additionalContext and the Stop
 block behave as before.
 
+A value `@transcript` (StopFailure's quota_resets_at) is the usage limit's reset time, an integer read from the
+tail of the input's transcript_path (the last rate_limit line's apiErrorParams.rate_limit_info.resetsAt, else
+quotaLimits.resetsAt); without one in the future nothing is sent (exit 0): only that number leaves the machine.
+
 A value starting with `.` is a dotted path into the hook input (a missing one is left out); any other value
 is a literal. A key starting with `?` is a condition, not a field: `?tool_response.task_type=local_agent` sends
 nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
@@ -537,6 +541,31 @@ def on_alarm(*_):
     raise Slow()
 
 
+def quota_reset(path, tail=262144):
+    """The reset time (epoch seconds, in the future) of the last rate_limit line in the tail of the transcript, else None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(f.tell() - tail, 0))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError, ValueError):
+        return None
+    for line in reversed(lines):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict) or o.get("error") != "rate_limit":
+            continue
+        info = dig(o, "apiErrorParams.rate_limit_info")
+        for src in (info, o.get("quotaLimits")):
+            t = src.get("resetsAt") if isinstance(src, dict) else None
+            if isinstance(t, int) and not isinstance(t, bool) and t > time.time():
+                return t
+        return None
+    return None
+
+
 def main():
     start = time.monotonic()
     try:
@@ -559,7 +588,12 @@ def main():
             if dig(hook, key[1:]) != val:
                 return 0
             continue
-        v = dig(hook, val[1:]) if val.startswith(".") else val
+        if val == "@transcript":  # the usage limit's reset time, read from the transcript's tail: only that number
+            v = quota_reset(hook.get("transcript_path"))
+            if v is None:  # no reset time known: nothing is sent, the session is not ended
+                return 0
+        else:
+            v = dig(hook, val[1:]) if val.startswith(".") else val
         if key and v is not None:
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
