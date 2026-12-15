@@ -79,6 +79,39 @@ expect header-content "$(cut -d' ' -f1-3 "$STUB/hdr")" "Authorization: Bearer $K
 expect header-mode "$(cut -d' ' -f4 "$STUB/hdr")" '-rw-------'
 mv "$tmp/bin/curl.real" "$tmp/bin/curl"
 
+# The Claude it works for died (here a process that starts it through a shell, as a hook, and is killed): the
+# listener stops by itself, though Ergana still answers it.
+STUB="$tmp/stub.orphan"; export STUB; mkdir -p "$STUB"; : >"$STUB/argv"; echo 204 >"$STUB/script"
+ERGANA_INBOX_PAUSE=1 python3 - "$script" <<'PY' &
+import subprocess, sys, time
+p = subprocess.Popen(["/bin/sh", "-c", '"$0"; :', sys.argv[1]], stdin=subprocess.PIPE, start_new_session=True)
+p.stdin.write(b'{"session_id":"s1"}'); p.stdin.close()
+time.sleep(60)
+PY
+claude=$!
+i=0; while [ ! -s "$dir/s1.pid" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+listener=$(cat "$dir/s1.pid" 2>/dev/null)
+sleep 2
+expect owner-alive-listens "$(cat "$dir/s1.pid" 2>/dev/null)" "${listener:-none}"
+kill -9 "$claude"; wait "$claude" 2>/dev/null
+i=0; while [ -e "$dir/s1.pid" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+expect owner-dead-stops "$(ls "$dir" | grep -c pid)" 0
+
+# A resumed session takes over from the listener its dead Claude left in a call.
+sleep 60 & orphan=$!
+(exit 0) & dead=$!; wait "$dead"
+echo "$orphan" >"$dir/s1.pid"; echo "$dead" >"$dir/s1.owner"
+run s1 '200 x'
+expect orphan-taken-over "$rc" 2
+wait "$orphan" 2>/dev/null
+expect orphan-stopped "$(kill -0 "$orphan" 2>/dev/null && echo runs)" ''
+
+# A ps that does not know these options (busybox, Git Bash) never stops the listener.
+printf '#!/bin/sh\necho "ps: unrecognized option" >&2\nexit 1\n' >"$tmp/bin/ps"; chmod +x "$tmp/bin/ps"
+run s1 204 '200 x'
+expect limited-ps-still-listens "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:2
+rm -f "$tmp/bin/ps"
+
 run s1 '410'
 expect 410-exit-0 "$rc" 0
 expect 410-silent "$err" ''

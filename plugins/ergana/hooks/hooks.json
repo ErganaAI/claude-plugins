@@ -122,7 +122,8 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/inbox.sh",
             "async": true,
-            "asyncRewake": true
+            "asyncRewake": true,
+            "timeout": 2000000
           },
           {
             "type": "command",
