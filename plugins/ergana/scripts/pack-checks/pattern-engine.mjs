@@ -7,33 +7,37 @@
 // is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
 // parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
 // callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
-// template or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
+// template or a comment, except, from engine 2, a JSX element's class tokens compared by exact equality with the
+// rule's closed lists (class-tokens.mjs). A finding carries the check's id, the file and the line, never what matched: a rule cannot
 // read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
 // dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
 // it is given (the push's); other files are read only to decide about those.
 //
 // The grammar (pack-checks.py's valid() refuses anything else):
-//   rule    {engine: 1, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//   rule    {engine: 1|2, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
 //   Q       {call: {callee: S}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
-//            spread?: bool}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K}} | {child: {value: K}}
+//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {any: [Q]}
 //   A       {name: S, present?: bool, value?: K, value_not?: K}
 //   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
 //   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
+//   C, R    engine 2 only: a JSX element's class tokens and its parent's and siblings' (class-tokens.mjs's header,
+//           DR-0462.D1), each token compared only by exact equality with the rule's closed lists, never with S.
 // `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
 // Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
 // 0 with none, 2 on an error (a limit hit, a pushed file the parser cannot read and no finding).
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import * as classTokens from "./class-tokens.mjs";
 
 const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
@@ -128,9 +132,14 @@ function* children(node) {
   }
 }
 
+// One step of the node budget: a node visited, a class token compared, a sibling looked at.
+const tick = () => {
+  if (++visited > MAX_NODES) throw new Limit("node budget");
+};
+
 // Visits each node with its parent and key; `visit` returning false skips the node's children.
 function walk(node, visit, parent = null, key = null) {
-  if (++visited > MAX_NODES) throw new Limit("node budget");
+  tick();
   if (visit(node, parent, key) === false) return;
   for (const [child, k] of children(node)) walk(child, visit, node, k);
 }
@@ -299,6 +308,7 @@ function query(q) {
       const imported = arg.tag_import && str(arg.tag_import.name);
       const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
         not: a.value_not }));
+      const classes = classTokens.compile(arg, tick);
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
         const o = n.openingElement;
@@ -314,6 +324,11 @@ function query(q) {
           const hit = o.attributes.some((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
           if (hit !== a.present) return false;
+        }
+        if (classes) {
+          f.elements ??= classTokens.elementTable(f.ast.program, children, tick);
+          const e = f.elements.get(n);
+          if (!e || !classes(e)) return false;
         }
         return true;
       };

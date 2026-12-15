@@ -13,6 +13,9 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import { splitToken } from "../class-tokens.mjs";
+
+export { splitToken };
 
 const fail = (line) => {
   process.stderr.write(line + "\n");
@@ -345,25 +348,6 @@ function markupOf(file, text) {
 }
 
 // -- class tokens --------------------------------------------------------------------------------------------------
-
-/** A class token's variants and its utility: "md:hover:!bg-red-500" -> {variants: ["md", "hover"], utility}. */
-export function splitToken(token) {
-  const parts = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < token.length; i++) {
-    const c = token[i];
-    if (c === "[" || c === "(") depth++;
-    else if ((c === "]" || c === ")") && depth > 0) depth--;
-    else if (c === ":" && depth === 0) {
-      parts.push(token.slice(start, i));
-      start = i + 1;
-    }
-  }
-  const last = token.slice(start);
-  const utility = last.replace(/^!/, "").replace(/!$/, "");
-  return { variants: parts, utility, important: utility !== last };
-}
 
 const plain = (el) => el.classes.map(splitToken).filter((t) => t.variants.length === 0).map((t) => t.utility);
 
