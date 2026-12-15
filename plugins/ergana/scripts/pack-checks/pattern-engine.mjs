@@ -507,15 +507,20 @@ function propUse(fn, prop) {
   return whole || fields.size === 0 ? null : fields.size;
 }
 
+// The names a file binds to an await (const x = await ...), one walk per file however many elements ask.
+const awaitedNames = new WeakMap();
 function awaited(f, name) {
-  let found = false;
-  walk(f.ast.program, (n) => {
-    if (found) return false;
-    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.id.name === name && n.init &&
-      n.init.type === "AwaitExpression") found = true;
-    return !found;
-  });
-  return found;
+  let names = awaitedNames.get(f);
+  if (!names) {
+    names = new Set();
+    walk(f.ast.program, (n) => {
+      if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init && n.init.type === "AwaitExpression")
+        names.add(n.id.name);
+      return true;
+    });
+    awaitedNames.set(f, names);
+  }
+  return names.has(name);
 }
 
 const propSeen = new Map();

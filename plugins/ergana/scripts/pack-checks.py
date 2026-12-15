@@ -29,7 +29,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 3): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 4): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
