@@ -7,11 +7,12 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
 import json, shlex, sys
 allowed = {"agent_type", "file_path", "state", "name", "background_tasks", "questions", "event", "agent_id",
-           "description", "background", "reason", "command", "quota_resets_at"}
+           "description", "background", "reason", "command", "compacted", "quota_resets_at"}
 tools = {"before_edit", "session_state", "check_done", "session_agent", "subagent_stop"}
 # today's calls: (event, matcher, tool) -> (tool, timeout, {field: literal, or a dotted path into the hook input})
 expected = {
     ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", "before_edit"): ("before_edit", 30, {"agent_type": ".agent_type", "agent_id": ".agent_id", "file_path": ".tool_input.file_path"}),
+    ("SessionStart", "compact", "session_state"): ("session_state", 10, {"state": "working", "compacted": "true"}),
     ("PreToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
     ("Stop", None, "check_done"): ("check_done", 30, {"background_tasks": ".background_tasks"}),
     ("PostToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "working"}),
