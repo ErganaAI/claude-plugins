@@ -235,7 +235,7 @@ commit(top, {"web/a.tsx": "export const a = 4\n", "docs/c.js": "z\n", "web/a.css
 run_checks(top, [eslint_check(folders=["web", "docs"], rule_filter=["react/jsx-key"])])
 c = calls()
 by = {x["tool"]: x for x in c}
-check("pnpm-lock.yaml gives pnpm exec", by.get("pnpm", {}).get("args") == ["exec", "eslint"] + FLAGS + ["a.tsx"], c)
+check("pnpm-lock.yaml gives pnpm exec", by.get("pnpm", {}).get("args") == ["exec", "eslint"] + FLAGS + ["a.css", "a.tsx"], c)
 check("package-lock.json gives npm exec --no --", by.get("npm", {}).get("args") == ["exec", "--no", "--", "eslint"] + FLAGS + ["c.js"], c)
 check("never npx", not any(x["tool"] in ("npx", "dlx") for x in c))
 check("rule_filter never in argv", not any("jsx-key" in a for x in c for a in x["args"]), c)
@@ -340,6 +340,10 @@ r = eslint(1, two)
 check("one file unconfigured beside a clean linted file: passed", r.get("outcome") == "passed", r)
 r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]}]))
 check("every file unconfigured: tool_missing", r.get("outcome") == "tool_missing", r)
+r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.css"), "messages": [NOCONF]}]))
+check("an unconfigured .css file alone (the project lints no CSS): passed, never tool_missing", r.get("outcome") == "passed", r)
+r = eslint(1, eslint_output([msg("no-restricted-syntax", 3)], path=os.path.join(top3, "web", "a.css")))
+check("a finding in a .css file the project lints: failed", r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "no-restricted-syntax", r)
 for label, path in (("outside the checkout", "/elsewhere/web/a.tsx"), ("a relative path out of it", "../../../etc/passwd")):
     r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path=path))
     check("a finding in a file %s keeps no file" % label,
