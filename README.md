@@ -366,7 +366,22 @@ listener does not start, and the MCP headers helper sends `Authorization: Bearer
 token, no repository header, never the shared sign-in). In CI, `app.ergana.ai` resolves to `127.0.0.1`, so any call
 to it fails the run. The suites use loopback fake servers or `https://ergana.test`, which never resolves.
 
-CI (`.github/workflows/ci.yml`) runs every `tests/*.test.py` and `tests/*.test.sh` on Ubuntu and macOS for each pull request and each push to main; its `test` check is required to merge into main.
+CI (`.github/workflows/ci.yml`) runs every `tests/*.test.py` and `tests/*.test.sh` on Ubuntu for each pull request and each push to main; its `test` check is required to merge into main. macOS runs on your Mac, since a macOS minute on GitHub costs ten Linux ones: before a pull request merges, run
+
+```
+sh scripts/preflight.sh <pr-number>
+```
+
+It runs `scripts/suites.sh` (the suites, as CI runs them, with `CI=true`) on the pull request's head merged into
+`origin/main`, in a throwaway clone, with a throwaway home folder and none of your variables, and with every HTTP(S)
+proxy variable on a refused loopback port (only loopback and the npm and PyPI registries skip it) so nothing reaches
+`app.ergana.ai`. It then posts the commit status `preflight` on the head. It is not a sandbox: the pull request's code
+runs as you, so run it only on a pull request whose code you would run yourself. On
+a pull request, `test` is green only once that status is; the script re-runs `test` when it failed for want of it. It
+refuses a pull request from a fork: a maintainer pushes its reviewed head to a branch of this repository and opens the
+pull request from there. `.github/workflows/macos-nightly.yml` runs the suites
+on macOS on main's head each night (02:30 UTC, skipped when that head already passed) and keeps the issue
+"claude-plugins macOS nightly is red" open while they fail.
 
 ```
 python3 tests/ergana-auth.test.py
