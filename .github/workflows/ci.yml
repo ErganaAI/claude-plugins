@@ -50,6 +50,6 @@ jobs:
           # The trust is in who may post a status (write access): the log names who posted it.
           # The statuses list (newest first) names each poster; the combined status does not.
           seen=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses" \
-            -q '[.statuses[] | select(.context == "preflight")][0] | "\(.state // "missing") \(.creator.login // "") \(.description // "")"')
+            -q '[.[] | select(.context == "preflight")][0] | "\(.state // "missing") \(.creator.login // "") \(.description // "")"')
           echo "preflight on $HEAD: $seen"
           [ "${seen%% *}" = success ] || { echo "::error::run sh scripts/preflight.sh ${{ github.event.number }} on a Mac"; exit 1; }
