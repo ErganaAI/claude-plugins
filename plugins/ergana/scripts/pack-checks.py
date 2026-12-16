@@ -30,7 +30,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 6): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 7): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
@@ -45,7 +45,8 @@ a JSX tag imports reads the prop an attribute passes it (client_prop: never, or 
 record). From engine 5 a class token condition may also name a utility's root (exact equality) and fixed facts of
 its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). Engine 6 is the one engine
 of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
-and compares them only with closed lists of names and yes or no facts (DR-0466.D1). A finding carries the
+and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
+(children: none or text only) and being an attribute's value, a render prop (attr_value). A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -136,7 +137,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: and the ancestor relation (DR-0464.D1, class-tokens.mjs's header). Engine 6 is the one engine of language "css": a
 #: stylesheet's at-rules and their fixed facts (DR-0466.D1, pack-checks/stylesheets.mjs's header), on .css, .scss and
 #: .less files and the <style> blocks of .vue files.
-ENGINES = (1, 2, 3, 4, 5, 6)
+#: Engine 7 is engine 5 plus children and attr_value on a JSX element: what it holds between its tags and whether it
+#: is an attribute's value (pattern-engine.mjs's childrenAre() and attrValues()).
+ENGINES = (1, 2, 3, 4, 5, 6, 7)
+CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
 #: Engine 6's facts of an at-rule (stylesheets.mjs's header): yes or no each, and closed lists of names.
@@ -363,7 +367,9 @@ def _node_ok(q, lang, d, eng):
         return VALUES is not None and _shape(a, ("name",), ("is",)) and _value_names(a["name"]) and ("is" not in a or _value(a["is"], 1))
     if op == "jsx":
         if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (CLASS_KEYS if eng >= 2 else ())
-                      + (("ancestor",) if eng >= 5 else ())):
+                      + (("ancestor",) if eng >= 5 else ()) + (("children", "attr_value") if eng >= 7 else ())):
+            return False
+        if a.get("children", "none") not in CHILDREN or not _flag(a.get("attr_value", True)):
             return False
         if ("classes" in a and not _classes_ok(a["classes"], eng)) \
                 or not all(_relation_ok(a[k], eng) for k in ("parent", "earlier", "later") if k in a) \

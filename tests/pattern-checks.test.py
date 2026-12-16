@@ -746,6 +746,52 @@ for run in range(6):
     check("%s: past the limits the run is an error that quotes no literal" % tag, p.returncode == 2 and not seen,
           (p.returncode, seen[:3]))
 
+# -- 9 engine 7: children (what an element holds between its tags) and attr_value (a render prop) --------------------
+def e7(**jsx):
+    return dict(js({"node": {"jsx": dict({"tag": {"equals": "a"}}, **jsx)}}), engine=7)
+
+
+EMPTY = e7(children="none")
+TEXT = e7(children="text")
+for code, want in (('<a href="/x" />', True), ('<a href="/x"></a>', True), ('<a href="/x">\n   {/* none */}\n</a>', True),
+                   ('<a href="/x">&nbsp;</a>', True), ('<a href="/x">Pricing</a>', False), ('<a href="/x">{label}</a>', False),
+                   ('<a href="/x"><img alt="Home" /></a>', False), ('<a href="/x"><></></a>', False)):
+    check("children none: %s is %s" % (code, "found" if want else "passed"), probe("const C = () => " + code, EMPTY) is want)
+for code, want in (('<a href="/x">Pricing</a>', True), ('<a href="/x" />', True), ('<a href="/x">Go <b>now</b></a>', False),
+                   ('<a href="/x">{label}</a>', False), ('<a href="/x">Go {label}</a>', False)):
+    check("children text: %s is %s" % (code, "found" if want else "passed"), probe("const C = () => " + code, TEXT) is want)
+VALUE = e7(attr_value=True)
+NOT_VALUE = e7(attr_value=False)
+for code, want in (('<B render={<a href="/x" />}>Go</B>', True), ('<B render=<a href="/x" />>Go</B>', True),
+                   ('<B render={on ? <a href="/x" /> : <b />}>Go</B>', True), ('<B render={on && <a href="/x" />}>Go</B>', True),
+                   ('<B render={(p) => <a href="/x" {...p} />}>Go</B>', True), ('<B render={<a href="/x" /> as any}>Go</B>', True),
+                   ('<B>{<a href="/x" />}</B>', False), ('<B><a href="/x" /></B>', False),
+                   ('<B render={() => { return <a href="/x" /> }}>Go</B>', False), ('<B render={<i><a href="/x" /></i>}>Go</B>', False)):
+    check("attr_value: %s is %s" % (code, "an attribute's value" if want else "not one"),
+          probe("const C = () => " + code, VALUE) is want and probe("const C = () => " + code, NOT_VALUE) is (not want))
+# the three WCAG 2.2 rules this engine serves: an empty link, an empty heading, a label tied to nothing
+UNNAMED = {"name": {"in": ["aria-label", "aria-labelledby", "title", "children", "dangerouslySetInnerHTML"]}, "present": False}
+LINK = e7(spread=False, children="none", attr_value=False, attrs=[UNNAMED])
+for code, want in (('<a href="/x" />', True), ('<a href="/x" aria-label="Home" />', False), ('<a href="/x" {...props} />', False),
+                   ('<Item render={<a href="#" />}><span>Song</span></Item>', False), ('<a href="/x">Song</a>', False)):
+    check("empty link rule: %s is %s" % (code, "found" if want else "passed"), probe("const C = () => " + code, LINK) is want)
+LABEL = dict(js({"node": {"jsx": {"tag": {"equals": "label"}, "spread": False, "children": "text", "attr_value": False,
+                                  "attrs": [{"name": {"in": ["htmlFor", "for", "id"]}, "present": False}]}}}), engine=7)
+for code, want in (('<label>Email</label>', True), ('<label htmlFor="e">Email</label>', False),
+                   ('<label>Email <input /></label>', False), ('<label {...props} />', False), ('<label id="l">Email</label>', False)):
+    check("unattached label rule: %s is %s" % (code, "found" if want else "passed"), probe("const C = () => " + code, LABEL) is want)
+top = repo(WEB, {"web/a.tsx": 'export const C = () => <a href="/x" />\n'})
+out, by = results(top, [pattern(LINK, "e7", engine=7)])
+check("engine 7: pack-checks.py runs an engine 7 rule", by.get("e7", {}).get("outcome") == "failed"
+      and lines(by["e7"]) == [("web/a.tsx", 1)], out)
+for why, rule in (("children on an engine 4 rule", dict(EMPTY, engine=4)), ("attr_value on an engine 4 rule", dict(VALUE, engine=4)),
+                  ("children on an engine 5 rule", dict(EMPTY, engine=5)), ("children on a css rule", dict(EMPTY, engine=6)),
+                  ("an unknown children value", e7(children="elements")), ("a children list", e7(children=["none"])),
+                  ("a non-boolean attr_value", e7(attr_value="yes"))):
+    out, by = results(top, [pattern(rule, "bad", engine=rule["engine"]), pattern(LINK, "e7", engine=7)])
+    check("abuse: %s is not run, the other check still runs" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("e7", {}).get("outcome") == "failed", out)
+
 # The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
 # outside this repository: the orchestrating session runs it, it is not part of this file.
 
