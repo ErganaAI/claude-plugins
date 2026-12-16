@@ -32,7 +32,7 @@ cp "$here/scripts/suites.sh" scripts/
 # The suites run with none of this environment, and production is unreachable: every proxy variable
 # points to a refused loopback port.
 echo '[ -z "${GH_LOG:-}" ] && [ "$HOME" != "'"$HOME"'" ]' >tests/home.test.sh
-echo '[ "$https_proxy" = http://127.0.0.1:9 ] && [ "$HTTPS_PROXY" = http://127.0.0.1:9 ]' >tests/env.test.sh
+echo '[ "$https_proxy" = http://127.0.0.1:9 ] && [ "$HTTPS_PROXY" = http://127.0.0.1:9 ] && [ "$CI" = true ]' >tests/env.test.sh
 echo 'print("ok")' >tests/a.test.py
 echo 'touch "$(git rev-parse --git-common-dir)/planted"' >tests/git.test.sh
 echo one >file

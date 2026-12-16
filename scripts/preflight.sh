@@ -8,9 +8,13 @@
 # required `test` check waits for it, and is re-run when it already failed for want of it.
 #
 # Production stays unreachable without /etc/hosts: every HTTP(S) proxy variable points to a refused
-# loopback port and only loopback skips it, so a call to app.ergana.ai fails as it does in CI (for the
-# clients that honour them: Python's urllib and curl, the ones the plugin uses). The suites set
-# ERGANA_AUTH_TEST=1 themselves, where they test it. A fork's pull request is refused: a maintainer
+# loopback port and only loopback and the npm and PyPI registries (the pack checks' real tools) skip
+# it, so a call to app.ergana.ai fails as it does in CI (for the clients that honour them: Python's
+# urllib and curl, the ones the plugin uses). CI=true, as on GitHub, makes a failed install fail
+# instead of skipping. The suites set ERGANA_AUTH_TEST=1 themselves, where they test it.
+#
+# It runs the pull request's code as you, on your Mac: run it only on a pull request whose code you
+# would run yourself. A fork's pull request is refused: a maintainer
 # pushes its reviewed head to a branch of this repository and opens the pull request from there.
 set -u
 repo=ErganaAI/claude-plugins
@@ -41,7 +45,7 @@ post() {
 }
 
 refused=http://127.0.0.1:9
-loopback=localhost,127.0.0.1,::1
+direct=localhost,127.0.0.1,::1,registry.npmjs.org,pypi.org,files.pythonhosted.org
 start=$(date +%s)
 if ! git -C "$tmp/tree" -c user.name=preflight -c user.email=preflight@localhost -c commit.gpgsign=false \
   merge -q --no-edit --no-verify "$head" >"$tmp/merge" 2>&1; then
@@ -49,13 +53,14 @@ if ! git -C "$tmp/tree" -c user.name=preflight -c user.email=preflight@localhost
   post failure "does not merge into main"
   exit 1
 fi
-# The pull request's code runs with none of this Mac's environment, sign-ins or home folder. The real
-# python3 goes first on PATH: a version manager's shim (mise, pyenv) needs the home folder it is denied.
+# The suites get none of this Mac's variables and a throwaway home folder, so no token or setting of
+# yours steers them. Not a sandbox: the code still runs as you. The real python3 goes first on PATH:
+# a version manager's shim (mise, pyenv) needs the home folder it is denied.
 mkdir "$tmp/home"
 py=$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))') || die "python3 is missing"
 { (cd "$tmp/tree" && env -i PATH="$py:$PATH" HOME="$tmp/home" LANG=en_US.UTF-8 \
     https_proxy=$refused HTTPS_PROXY=$refused http_proxy=$refused HTTP_PROXY=$refused \
-    all_proxy=$refused ALL_PROXY=$refused no_proxy=$loopback NO_PROXY=$loopback sh scripts/suites.sh) 2>&1
+    all_proxy=$refused ALL_PROXY=$refused no_proxy=$direct NO_PROXY=$direct CI=true sh scripts/suites.sh) 2>&1
   echo $? >"$tmp/rc"; } | tee "$tmp/log"
 s=$(( $(date +%s) - start ))
 took="$((s / 60))m$((s % 60))s"

@@ -372,9 +372,11 @@ CI (`.github/workflows/ci.yml`) runs every `tests/*.test.py` and `tests/*.test.s
 sh scripts/preflight.sh <pr-number>
 ```
 
-It runs `scripts/suites.sh` (the suites, as CI runs them) on the pull request's head merged into `origin/main`, in a
-throwaway clone, with a throwaway home folder and none of your environment, and with every HTTP(S) proxy variable on
-a refused loopback port so nothing reaches `app.ergana.ai`. It then posts the commit status `preflight` on the head. On
+It runs `scripts/suites.sh` (the suites, as CI runs them, with `CI=true`) on the pull request's head merged into
+`origin/main`, in a throwaway clone, with a throwaway home folder and none of your variables, and with every HTTP(S)
+proxy variable on a refused loopback port (only loopback and the npm and PyPI registries skip it) so nothing reaches
+`app.ergana.ai`. It then posts the commit status `preflight` on the head. It is not a sandbox: the pull request's code
+runs as you, so run it only on a pull request whose code you would run yourself. On
 a pull request, `test` is green only once that status is; the script re-runs `test` when it failed for want of it. It
 refuses a pull request from a fork: a maintainer pushes its reviewed head to a branch of this repository and opens the
 pull request from there. `.github/workflows/macos-nightly.yml` runs the suites
