@@ -41,7 +41,7 @@ git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/tre
 post() {
   gh api -X POST "repos/$repo/statuses/$head" -f state="$1" -f context=preflight \
     -f description="$2" >/dev/null || die "cannot post the status on $head"
-  echo "preflight: $1, $2"
+  echo "preflight: $1 on $head, $2"
 }
 
 refused=http://127.0.0.1:9
