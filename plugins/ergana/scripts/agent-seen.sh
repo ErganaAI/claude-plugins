@@ -1,10 +1,10 @@
 #!/bin/sh
-# An agent is still working (PostToolUse, any tool, in the background): Ergana hears it at most once a minute per
+# An agent is still working (PostToolUse and PostToolUseFailure, any tool, in the background): Ergana hears it at most once a minute per
 # agent, the session's own or a subagent, so agent hours keep a long stretch without an edit and the Sessions page can
 # flag a subagent with no news. A stamp per agent in the plugin's data folder says when it was last heard:
 # agents/<session> for the session's own, agents/<session>.<agent> for a subagent. The call holds the session's id,
-# the subagent's id and type when there is one, and the plugin's version: never the tool, its input, a path or a
-# command. Only the hook's own fields are read: the input is cut at "tool_input", so the tool's input cannot pose as
+# the subagent's id and type when there is one, and the plugin's version, beside the headers of every call (the
+# repository and its branch): never the tool, its input or a command. Only the hook's own fields are read: the input is cut at "tool_input", so the tool's input cannot pose as
 # them; an agent_id that is there but not the hook's own, or invalid, sends nothing. Never a word, never a failure.
 input=$(cat)
 own=${input%%\"tool_input\":*}
@@ -17,6 +17,9 @@ else
   # The session's own agent names none. An agent_id anywhere else in the input (invalid, moved after the tool's input
   # by a later Claude Code, or a tool's own field) leaves a doubt: nothing is sent, never a subagent taken for it.
   case $input in *\"agent_id\":*) exit 0 ;; esac
+  # A subagent it waited for has ended: no work of its own. Beside a question or a permission still open, which run at
+  # the same time, it would end that wait while the person is away.
+  case $own in *\"tool_name\":\"Agent\"*) exit 0 ;; esac
   set --
 fi
 stamp="$CLAUDE_PLUGIN_DATA/agents/$session${agent:+.$agent}"

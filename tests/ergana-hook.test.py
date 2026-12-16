@@ -410,6 +410,8 @@ def seen(**more):
 
 
 sent = seen(agent_type="reviewer")  # a session started with --agent names its type, and no id
+check("seen-failed-tool-too", "agent-seen.sh" in json.dumps(json.load(open(os.path.join(
+    ROOT, "plugins", "ergana", "hooks", "hooks.json")))["hooks"]["PostToolUseFailure"]))
 check("seen-own-agent", [c["name"] for c in sent] == ["session_agent"] and sent[0]["arguments"] == {
     "session_id": "s1", "event": "seen", "plugin_version": VERSION}, sent)
 check("seen-once-a-minute", seen() == [])

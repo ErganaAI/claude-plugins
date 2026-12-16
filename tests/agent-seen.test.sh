@@ -22,6 +22,8 @@ out=$(seen "$main")
 expect main-quiet "$out" ""
 expect main-stamp "$(ls "$tmp/data/agents")" "s0"
 rm -rf "$tmp/data/agents"
+seen '{"session_id":"s0","hook_event_name":"PostToolUse","tool_name":"Agent","tool_input":{"prompt":"x"}}' >/dev/null
+expect waited-subagent-no-signal "$(ls "$tmp/data/agents" 2>/dev/null)" ""
 
 out=$(seen '{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","agent_type":"general-purpose","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"x"}}')
 expect agent-quiet "$out" ""
