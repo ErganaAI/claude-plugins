@@ -1,6 +1,6 @@
 #!/bin/sh
-# plugins/ergana/scripts/agent-seen.sh: a subagent's tool call is heard at most once a minute (a stamp per subagent),
-# the main conversation's never, an agent_id inside the tool's input never poses as the hook's own; never a word:
+# plugins/ergana/scripts/agent-seen.sh: a tool call of the session's own agent or of a subagent is heard at most once a
+# minute (a stamp per agent), an agent_id inside the tool's input never poses as the hook's own; never a word:
 #   sh tests/agent-seen.test.sh
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,8 +14,14 @@ expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2'
 seen() { printf '%s' "$1" | sh "$script" 2>&1; }
 
 out=$(seen '{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"x","agent_id":"posing"}}')
+expect posing-quiet "$out" ""
+expect posing-no-stamp "$(ls "$tmp/data/agents" 2>/dev/null)" ""
+
+main='{"session_id":"s0","hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"x"}}'
+out=$(seen "$main")
 expect main-quiet "$out" ""
-expect main-no-stamp "$(ls "$tmp/data/agents" 2>/dev/null)" ""
+expect main-stamp "$(ls "$tmp/data/agents")" "s0"
+rm -rf "$tmp/data/agents"
 
 out=$(seen '{"session_id":"s1","agent_id":"a6fef1ed3ba23feb1","agent_type":"general-purpose","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"x"}}')
 expect agent-quiet "$out" ""

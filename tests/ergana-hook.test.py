@@ -390,6 +390,37 @@ check("agent-arguments", a == {"session_id": "s1", "event": "described", "agent_
                                "agent_type": "general-purpose", "description": "Map Aha! fields",
                                "background": True, "plugin_version": VERSION}, a)
 check("agent-no-prompt", "secret prompt" not in json.dumps(last(srv)["body"]))
+# S1: agent-seen.sh, the whole way: the session's own agent sends the session's id and the version alone, once a minute;
+# a subagent its id and type; never the tool, its input or a path; never a word
+SEEN = os.path.join(os.path.dirname(SCRIPT), "agent-seen.sh")
+seen_data = os.path.join(TMP, "seen-data")
+
+
+def seen(**more):
+    n = len(srv.calls)
+    hook = {"session_id": "s1", "cwd": r, "permission_mode": "default", **more, "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_input": {"command": "secret command"}, "tool_response": {"stdout": "secret"}}
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "LANG": "en", "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": r,
+           "CLAUDE_PLUGIN_DATA": seen_data}
+    p = subprocess.run(["sh", SEEN], input=json.dumps(hook, separators=(",", ":")), capture_output=True, text=True,
+                       env=env, cwd=r, timeout=20)
+    check("seen-quiet", (p.returncode, p.stdout, p.stderr) == (0, "", ""), p)
+    return [c["body"]["params"] for c in srv.calls[n:]]
+
+
+sent = seen(agent_type="reviewer")  # a session started with --agent names its type, and no id
+check("seen-own-agent", [c["name"] for c in sent] == ["session_agent"] and sent[0]["arguments"] == {
+    "session_id": "s1", "event": "seen", "plugin_version": VERSION}, sent)
+check("seen-once-a-minute", seen() == [])
+os.utime(os.path.join(seen_data, "agents", "s1"), (1, 1))
+check("seen-again-after-a-minute", len(seen()) == 1)
+sent = seen(agent_id="a6fef1ed3ba23feb1", agent_type="Explore")
+check("seen-subagent", len(sent) == 1 and sent[0]["arguments"] == {
+    "session_id": "s1", "event": "seen", "agent_id": "a6fef1ed3ba23feb1", "agent_type": "Explore",
+    "plugin_version": VERSION}, sent)
+os.utime(os.path.join(seen_data, "agents", "s1"), (1, 1))
+check("seen-invalid-agent-nothing", seen(agent_id="../evil") == [])
 # S2: what the agent said of a subagent it starts (agent-said.py, PreToolUse) goes with that subagent's start, the
 # oldest of its type first, once, and never the prompt; a description nobody took in a minute is dropped (#2461)
 SAID = os.path.join(os.path.dirname(SCRIPT), "agent-said.py")
