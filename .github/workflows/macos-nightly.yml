@@ -1,0 +1,78 @@
+name: macos nightly
+
+# ci.yml's suites on macOS, once a night on main's head (Q94): pull requests run them on their author's Mac
+# (scripts/preflight.sh), and a macOS minute is billed 10x Linux. A red night opens or updates the issue
+# "claude-plugins macOS nightly is red"; the next green night closes it.
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macos-nightly
+
+jobs:
+  # A scheduled night skips a head this workflow already tested green; a manual run always tests.
+  head:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.seen.outputs.tested }}
+    steps:
+      - id: seen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          tested=false
+          if [ "$EVENT" = schedule ] && gh run list --repo "$GITHUB_REPOSITORY" --workflow macos-nightly.yml \
+            --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId -q '.[].databaseId' | grep -q .; then
+            tested=true
+            echo "$GITHUB_SHA was already tested green"
+          fi
+          echo "tested=$tested" >>"$GITHUB_OUTPUT"
+
+  suites:
+    needs: head
+    if: needs.head.outputs.tested != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # H2: no test reaches production. The scripts refuse it under ERGANA_AUTH_TEST=1; here, any call to it fails.
+      - name: Production unreachable
+        run: echo "127.0.0.1 app.ergana.ai" | sudo tee -a /etc/hosts
+      - name: Tests
+        run: sh scripts/suites.sh
+
+  issue:
+    needs: suites
+    # The issue is main's: a manual run on another branch leaves it alone.
+    if: always() && github.ref == 'refs/heads/main' && (needs.suites.result == 'success' || needs.suites.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: claude-plugins macOS nightly is red
+      RESULT: ${{ needs.suites.result }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            -q "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ "$RESULT" = success ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "Green again on $GITHUB_SHA: $RUN"
+          elif [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still red on $GITHUB_SHA: $RUN"
+          else
+            gh issue create --title "$TITLE" --body "ci.yml's suites failed on macOS on main's $GITHUB_SHA: $RUN"
+          fi
