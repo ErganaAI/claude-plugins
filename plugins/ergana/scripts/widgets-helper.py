@@ -42,6 +42,8 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl
 
 SELF = os.path.abspath(__file__)
+#: This Python itself, not the link of a project's virtual environment, which goes with the project.
+PYTHON = os.path.realpath(sys.executable)
 HERE = os.path.dirname(SELF)
 PROD_ORIGIN = "https://app.ergana.ai"
 ADDRESS = "127.0.0.1"
@@ -253,10 +255,12 @@ def forget(*whats):
                 pass  # none there
 
 
-def tell():
-    """`problem`: what was left, a line each, once."""
+def tell(found):
+    """`problem`: what was left, a line each, once. A port that is free since, or a helper's, is no problem any more."""
     lines = []
     for what, value in map(left, problem_files()):
+        if what == "port" and holder(found, helper_folder() or "") != "other":
+            continue
         if what == "port":
             lines.append(say("widgets.problem_port") % (int(value), int(value)))
         elif what == "folder":
@@ -286,9 +290,10 @@ def listen(port):
 
 
 def holder(found, folder):
-    """Who listens on the port: "helper", Ergana's (this computer's, or a container's whose port the editor forwards
-    here), "other", or None: nobody, or one that is just leaving. Asked /hello once, as the page does; this computer's
-    own, when it is too busy to answer in time, is known by its file."""
+    """Who listens on the port: "helper", the person's (this computer's own, or a container's whose port the editor
+    forwards here), "other", or None: nobody, or one that is just leaving. Asked /hello once, as the page does; this
+    computer's own is known by its file, also when it is too busy to answer in time. One that says it is this computer
+    without that file is another account's: it refuses this person every time."""
     until, got = time.monotonic() + found["hello"], b""
     try:
         with socket.create_connection((ADDRESS, found["port"]), timeout=found["hello"]) as s:
@@ -302,7 +307,8 @@ def holder(found, folder):
                 got += chunk
         head, _, body = got.partition(b"\r\n\r\n")
         says = json.loads(body.decode("utf-8"))
-        if head.startswith(b"HTTP/1.1 200 ") and RUN.fullmatch(says["run"]) and isinstance(says["machine"], str):
+        if head.startswith(b"HTTP/1.1 200 ") and RUN.fullmatch(says["run"]) and isinstance(says["machine"], str) \
+                and says["machine"] != machine():
             return "helper"
     except (ConnectionRefusedError, ConnectionResetError):
         return None
@@ -766,7 +772,7 @@ class Check:
     def child(self, command, given, ended):
         """Its next process, in a place, or None: it cannot be started."""
         try:
-            child = Child(self.loop, [sys.executable, "-I"] + command, given, 65536, ended)
+            child = Child(self.loop, [PYTHON, "-I"] + command, given, 65536, ended)
         except OSError:
             self.settle(None)
             return None
@@ -1029,10 +1035,10 @@ class Helper:
     # ---- the sessions, and the end
 
     def name_file(self):
-        """This helper's file, under the computer's name of now: a Mac changes it with its network. Whether it is
-        written."""
+        """This helper's file, under the computer's name of now: a Mac changes it with its network, and a person may
+        remove the folder. Whether it is there."""
         name = machine()
-        if name == self.name:
+        if name == self.name and read_helper_file(helper_file(self.folder, name))[0] == os.getpid():
             return True
         self.remove_file()
         self.names.add(file_name(name, ""))
@@ -1215,16 +1221,16 @@ def session(found, claude):
         else:
             leave("port", str(found["port"]))
         return 0
-    subprocess.Popen([sys.executable, "-I", SELF, "serve"], cwd="/", start_new_session=True,
+    subprocess.Popen([PYTHON, "-I", SELF, "serve"], cwd="/", start_new_session=True,
                      env=dict(os.environ, ERGANA_WIDGETS_NAMES=json.dumps(names)),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return 0
 
 
 def main(args):
-    if args == ["problem"]:
-        return tell()
     found = settings(os.environ)
+    if args == ["problem"]:
+        return tell(found)
     if args == ["check"]:
         return check_ticket(found)
     try:

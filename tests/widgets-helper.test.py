@@ -1428,6 +1428,30 @@ def another_name():
 
 
 @group
+def lasting():
+    """The helper outlives what started it: a project's Python, its own folder."""
+    w = World("lasting", tick=0.2)
+    w.script("cpu")
+    theirs = os.path.join(w.dir, "project", ".venv", "bin", "python3")
+    os.makedirs(os.path.dirname(theirs))
+    os.symlink(os.path.realpath(sys.executable), theirs)
+    one = claude()
+    try:
+        subprocess.run([theirs, "-I", w.helper, "session", str(one.pid)], env=w.env(), timeout=20)
+        w.run = wait_for(w.hello)
+        shutil.rmtree(os.path.join(w.dir, "project"))
+        got = w.figures(w.ticket())
+        check("the project whose Python started it is gone: it still answers", got.status == 200 and not counting(got), got)
+        pid = held(w).get("pid")
+        shutil.rmtree(w.folder)
+        again = wait_for(lambda: held(w)) or {}
+        check("its folder was removed: its file comes back, so that it can be found, stopped and replaced", again.get("pid") == pid, again)
+    finally:
+        stop_held(w)
+        ended(one)
+
+
+@group
 def stopping():
     w = World("stopping", kill=0.5)
     w.script("cpu", "import signal, subprocess\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsubprocess.Popen(['sleep', '55'])\ntime.sleep(30)")
@@ -1517,16 +1541,17 @@ def problems():
     check("for the person alone", os.path.exists(path) and os.stat(path).st_mode & 0o777 == 0o600)
     asked = [(c[1], c[2].get("Host"), c[2].get("Origin")) for c in stranger.calls]
     check("after asking /hello there once, as the page does", asked == [("/hello", "127.0.0.1:%d" % w.port, w.ergana.origin)], asked)
-    stranger.httpd.shutdown()
-    stranger.httpd.server_close()
     got, _ = run_hook(w, "session-context.sh")
     line = message(got) or ""
     check("the next session's start tells the person: the port and what to do", line.startswith("Ergana \u203a ") and str(w.port) in line
           and "new session" in line and len(line.splitlines()) == 1, got)
     check("and the agent gets its lines as always", line and json.loads(got.stdout)["hookSpecificOutput"]["additionalContext"] == silent.stdout, got)
-    check("once: it is gone, and the port is free now, so the helper runs", wait_for(w.hello) and left(w) == "", files(w))
+    check("that session met it too, and leaves the word for the one after", wait_for(lambda: left(w)) == "port %d\n" % w.port, files(w))
+    stranger.httpd.shutdown()
+    stranger.httpd.server_close()
     got, _ = run_hook(w, "session-context.sh")
-    check("the one after says nothing", got.stdout == silent.stdout, got)
+    check("the program was closed: the next session says nothing", got.stdout == silent.stdout, got)
+    check("and its helper runs, with no word left", wait_for(w.hello) and wait_for(lambda: left(w) == ""), files(w))
     stop_held(w)
 
     def tells(w, **extra):
@@ -1576,14 +1601,30 @@ def problems():
         p = session(w, os.getpid())
         check("a holder that %s is no helper" % name, left(w) == "port %d\n" % w.port and p.stdout + p.stderr == b"", (p, files(w)))
         check("a holder that %s: it is not waited for" % name, time.monotonic() - started < 3, time.monotonic() - started)
+        line = tells(w, LANG="fr_FR.UTF-8")
+        check("a holder that %s is told, in French too" % name, str(w.port) in line and "nouvelle session" in line, line)
         freed(s)
-    line = tells(w, LANG="fr_FR.UTF-8")
-    check("in French too", str(w.port) in line and "nouvelle session" in line, line)
     session(w, os.getpid())
     check("no holder at all: the port is free, nothing is said", wait_for(w.hello) and tells(w) == "", files(w))
     stop_held(w)
 
+    # Another account of this very computer: its helper refuses this person every time, so it is no helper of theirs.
+    w = World("problem-account")
+    w.script("cpu")
+    s = holds(ok + json.dumps({"run": "r" * 32, "machine": MACHINE}).encode())
+    w.port = s.getsockname()[1]
+    session(w, os.getpid())
+    check("another account's helper on this computer is a port taken", left(w) == "port %d\n" % w.port, files(w))
+    freed(s)
+    check("what is no longer so when the next session starts is not said, and is forgotten", tells(w) == "" and left(w) == "", files(w))
+    write(os.path.join(w.folder, "another-name.problem"), "port %d\n" % w.port)
+    got, _ = run_hook(w, "session-context.sh")
+    check("a word left under another name of the computer is not this session's", message(got) is None
+          and read(os.path.join(w.folder, "another-name.problem")) != "", got)
+    stop_held(w)
+
     mac, container = World("problem-mac"), World("problem-container")
+    container.helper = container.patched("0.35.0", "m.machine = lambda: 'a-container'")
     container.script("cpu")
     container.start()
     mac.script("cpu")
@@ -1668,10 +1709,10 @@ def problems():
     repo = os.path.join(w.dir, "repo")
     subprocess.run(["git", "init", "-q", repo], check=True, env=w.env())
     write(os.path.join(repo, ".ergana"), "workspace = acme\n")
-    write(os.path.join(w.folder, MACHINE + ".problem"), "port 47615\n")
+    write(os.path.join(w.folder, MACHINE + ".problem"), "error ValueError\n")
     got, _ = run_hook(w, "session-context.sh", cwd=repo)
     lines = (message(got) or "").splitlines()
-    check("two things to tell: a line each", len(lines) == 2 and "acme" in lines[0] and "47615" in lines[1], got)
+    check("two things to tell: a line each", len(lines) == 2 and "acme" in lines[0] and "ValueError" in lines[1], got)
     wait_for(w.hello)
     stop_held(w)
 

@@ -24,7 +24,8 @@ widgets_session() {
 # widgets_problem <this folder>: sets $widgets to what kept the helper from running, a line for the person, and forgets
 # it. The file is there only after that, beside the helper's own or in the plugin's data folder.
 widgets_problem() {
-  for w_file in "$HOME"/.ergana/helper/*.problem "${CLAUDE_PLUGIN_DATA:-/nonexistent}"/widgets-*.problem; do
+  w_name=$(uname -n | tr / _).problem
+  for w_file in "$HOME/.ergana/helper/$w_name" "${CLAUDE_PLUGIN_DATA:-/nonexistent}/widgets-$w_name"; do
     [ -e "$w_file" ] || continue
     widgets=$(python3 -I "$1/widgets-helper.py" problem 2>/dev/null)
     return 0
