@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -60,7 +61,10 @@ def wait_for(what, seconds=8.0):
 
 def runs(pid):
     """Whether a process runs; a zombie does not (a container's first process may never reap it)."""
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if os.path.exists("/proc/self/stat"):  # ps takes a second where there are many processes
+        state = read("/proc/%d/stat" % pid).rpartition(")")[2].strip()
+    else:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
 
 
@@ -81,7 +85,7 @@ def read(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # the second: a process that ends as its /proc file is read
         return ""
 
 
@@ -194,6 +198,9 @@ answer = {"machine": "here", "label": "FIGURES of " + asked["workspace"], "until
 %s
 print(json.dumps(answer))
 '''
+# What a script does when the test says how long it runs, with World.hold and World.release: a fixed time would be too
+# short for what must happen meanwhile on a computer that is busy.
+HELD = "while os.path.exists(os.path.join(home, 'hold')): time.sleep(0.01)"
 
 
 # The plugin's helper with a thing or two replaced, for what a test cannot bring about from outside.
@@ -303,6 +310,18 @@ class World:
         for t in threads:
             t.join()
         return got
+
+    def hold(self):
+        write(os.path.join(self.home, "hold"), "")
+
+    def release(self, once=None):
+        """Lets the held scripts end, half a second after `once` is true; then waits until the last one has."""
+        if once:
+            wait_for(once)
+        time.sleep(0.5)
+        os.remove(os.path.join(self.home, "hold"))
+        wait_for(lambda: not any(runs(entry["pid"]) for entry in self.log()[-2:]))
+        time.sleep(0.3)  # and until the helper has seen it
 
     def warm(self):
         """A ticket whose yes is held, whatever the time that took: for a world whose requests are short."""
@@ -1006,70 +1025,91 @@ def in_group(group_id):
 
 @group
 def sharing():
-    w = World("sharing")
-    w.script("cpu", "time.sleep(0.4)")
+    w = World("sharing", answer=14, sign_in=12)
+    w.script("cpu", HELD)
     w.start()
     good = w.ticket()
     w.figures(good, first="2026-12-01")  # the ticket's yes is held from here on
     later = {"until": "2026-12-17T10:00:09+01:00", "columns": [FIELDS[6][1], "2026-12-17T00:00:00+01:00/2026-12-17T10:00:09+01:00"]}
+
+    def held(started, *asks, calls=0):
+        """What `asks` gave, all running until `started` more scripts run and `calls` more tickets were checked."""
+        scripts, checks = len(w.log()) + started, len(w.ergana.calls) + calls
+        w.hold()
+        return w.together(*asks, lambda: w.release(lambda: len(w.log()) >= scripts and len(w.ergana.calls) >= checks))[:-1]
     before = len(w.log())
-    got = w.together(lambda: w.figures(good), lambda: w.figures(good), lambda: w.figures(good, **later), lambda: w.figures(w.ticket(), **later))
+    got = held(1, lambda: w.figures(good), lambda: w.figures(good), lambda: w.figures(good, **later), lambda: w.figures(w.ticket(), **later), calls=1)
     check("a running period's requests share a run, whatever its end: one script, one answer for all",
           len(w.log()) == before + 1 and [g.status for g in got] == [200] * 4 and len({g.body for g in got}) == 1, (got, w.did()))
     before = len(w.log())
     ended = dict(running="false")
-    got = w.together(lambda: w.figures(good, **ended), lambda: w.figures(good, **dict(later, **ended)), lambda: w.figures(good, **ended))
+    got = held(2, lambda: w.figures(good, **ended), lambda: w.figures(good, **dict(later, **ended)), lambda: w.figures(good, **ended))
     check("a period that ended is its end too: one script each, at the same time",
-          len(w.log()) == before + 2 and got[0].body == got[2].body != got[1].body and max(g.seconds for g in got) < 4, (got, w.did()))
+          len(w.log()) == before + 2 and [g.status for g in got] == [200] * 3 and got[0].body == got[2].body != got[1].body, (got, w.did()))
     for name, change in {"view": {"view": "shares"}, "zone": {"zone": "UTC"}, "first": {"first": "2026-12-15"}, "last": {"last": "2026-12-18"},
                          "a column": {"columns": FIELDS[7][1]}}.items():
         before = len(w.log())
-        w.together(lambda: w.figures(good), lambda: w.figures(good, **change))
-        check("another %s is another run" % name, len(w.log()) == before + 2, w.did())
+        got = held(2, lambda: w.figures(good), lambda: w.figures(good, **change))
+        check("another %s is another run" % name, len(w.log()) == before + 2 and [g.status for g in got] == [200] * 2, (got, w.did()))
     before = len(w.log())
     w.figures(good)
     w.figures(good)
     check("an answer given to who waited for it is not kept", len(w.log()) == before + 2, w.did())
 
-    w = World("kept", answer=0.8, kept=1.5)
-    slow = w.script("cpu", "time.sleep(1.2)")
+    w = World("kept", answer=0.8)
+    w.script("cpu", HELD)
     w.start()
     good = w.warm()
+    w.hold()
     got = w.figures(good)
     check("a script that takes longer: counting, at the latest at the request's time, with no share",
-          counting(got) and 0.5 < got.seconds < 1.2, got)
-    wait_for(lambda: len(w.log()) == 1)
-    time.sleep(1.4)
+          counting(got) and 0.5 < got.seconds < 3, got)
+    w.release()
+    w.hold()
     got = w.figures(good)
-    check("its answer is kept: the next request gets it at once", got.status == 200 and "label" in got.json and got.seconds < 0.7
+    check("its answer is kept: the next request gets it, and starts nothing", got.status == 200 and "label" in got.json
           and len(w.log()) == 1, (got, w.did()))
     got = w.figures(good)
     check("once only: the one after starts another run", counting(got) and len(w.log()) == 2, (got, w.did()))
-    time.sleep(0.8 + 1.5 + 0.4)
-    got = w.figures(good)
-    check("and it is dropped after its minute (1.5 s here)", counting(got) and len(w.log()) == 3, (got, w.did()))
-    time.sleep(1.4)
-    w.figures(good)
+    w.release()
 
-    write(slow, "import time\nopen('started', 'a').write('.')\ntime.sleep(1.2)\nraise SystemExit(1)\n")
+    w.script("cpu", HELD + "\nraise SystemExit(1)")
+    w.hold()
     check("a failing one: counting first", counting(w.figures(good, first="2026-12-02")))
-    time.sleep(1.4)
-    check("then its script_failed, kept too", w.figures(good, first="2026-12-02").is_(502, "script_failed"))
+    w.release()
+    got = w.figures(good, first="2026-12-02")
+    check("then its script_failed, kept too", got.is_(502, "script_failed") and len(w.log()) == 3, (got, w.did()))
+
+    w = World("dropped", answer=0.8, kept=0.5)
+    w.script("cpu", HELD)
+    w.start()
+    good = w.warm()
+    w.hold()
+    w.figures(good)
+    w.release()
+    time.sleep(0.5)
+    w.hold()
+    got = w.figures(good)
+    check("an answer is dropped after its minute (0.5 s here)", counting(got) and len(w.log()) == 2, (got, w.did()))
+    w.release()
 
     # A request whose connection is closed no longer waits: the answer is kept for the next.
     w = World("gone")
-    w.script("cpu", "time.sleep(0.8)")
+    w.script("cpu", HELD)
     w.start()
     good = w.ticket()
     w.figures(good, first="2026-12-01")
     before = len(w.log())
+    w.hold()
     with socket.create_connection(("127.0.0.1", w.port)) as s:
         s.sendall(("GET /widgets/cpu?%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: %s\r\nAuthorization: Bearer %s\r\n\r\n"
                    % (query(), w.port, w.ergana.origin, good)).encode())
         wait_for(lambda: len(w.log()) == before + 1)
-    time.sleep(1.1)
+    w.release()
+    w.hold()
     got = w.figures(good)
-    check("a page that left does not take the answer with it", got.status == 200 and got.seconds < 0.5 and len(w.log()) == before + 1, (got, w.did()))
+    check("a page that left does not take the answer with it", got.status == 200 and len(w.log()) == before + 1, (got, w.did()))
+    w.release()
 
 
 @group
@@ -1110,7 +1150,7 @@ def sixty_seconds():
     check("a script still running at 60 s (1.2 s here): script_failed", got.is_(502, "script_failed") and 1.0 < got.seconds < 2.4, got)
     got = w.figures(good)
     check("a request meanwhile shares its end, and starts nothing", got.is_(502, "script_failed") and len(w.log()) == 1, (got, w.did()))
-    check("it counted as running until it ended", in_group(pid), "")
+    check("it counted as running until it ended", runs(pid), "")
     check("SIGTERM was not enough: SIGKILL, to all it started", wait_for(lambda: not in_group(pid)), in_group(pid))
     w.script("cpu", "import signal\nsignal.signal(signal.SIGTERM, lambda *a: (print('{}'), sys.stdout.flush(), os._exit(0)))\ntime.sleep(30)")
     got = w.figures(good)
@@ -1378,7 +1418,13 @@ def reused_number():
     def no(*a, **k):
         raise OSError("no /proc")
     m.open = no
-    check("without /proc (macOS), ps says when a process started", abs(m.started(os.getpid()) - here) < 3, (m.started(os.getpid()), here))
+
+    def from_ps():  # None when ps took too long
+        asked = time.monotonic()
+        said = m.started(os.getpid())
+        return said and (abs(said - here) < 3 + time.monotonic() - asked, said)
+    said = wait_for(from_ps, 30) or (False, None)
+    check("without /proc (macOS), ps says when a process started", said[0], (said, here))
     for text, seconds in {"00:07": 7, "05:12": 312, "02:03:04": 7384, "1-02:03:04": 93784, "12-00:00:00": 1036800,
                           "": None, "-": None, "Thu Dec 17 11:26:19 2026": None}.items():
         check("ps's etime %r" % text, m.elapsed(text) == seconds, m.elapsed(text))
@@ -1454,17 +1500,20 @@ def lasting():
 @group
 def stopping():
     w = World("stopping", kill=0.5)
-    w.script("cpu", "import signal, subprocess\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsubprocess.Popen(['sleep', '55'])\ntime.sleep(30)")
+    w.script("cpu", "import signal, subprocess\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsubprocess.Popen(['sleep', '55'])\n"
+                    "open(os.path.join(home, 'ready'), 'w').close()\ntime.sleep(30)")
     w.start()
     cut = []
     asks = threading.Thread(target=lambda: cut.append(w.figures()))
     asks.start()
-    script = wait_for(w.log)[0]["pid"]
+    wait_for(lambda: os.path.exists(os.path.join(w.home, "ready")))  # it ignores SIGTERM from here on
+    script = w.log()[0]["pid"]
     started = time.monotonic()
     w.process.terminate()
     code = w.process.wait(10)
+    seconds = time.monotonic() - started
     check("stopped, it stops its running scripts first: SIGTERM, then SIGKILL", code == 0 and not in_group(script)
-          and 0.4 < time.monotonic() - started < 3, (code, in_group(script), time.monotonic() - started))
+          and 0.4 < seconds < 5, (code, in_group(script), seconds))
     asks.join()
     check("a request under way is cut, not answered: the page then asks the next helper", cut[0].raw == b"", cut)
     check("its file is gone", os.listdir(w.folder) == [], os.listdir(w.folder))
@@ -1559,9 +1608,13 @@ def problems():
         return p.stdout if (p.returncode, p.stderr) == (0, "") else repr(p)
 
     # What holds a port without being a helper, however it answers; and one that is.
+    holding = {}
+
     def holds(answer):
-        """A port whose holder sends `answer` (a list: piece by piece, without end) to who connects, and what it needs to stop."""
+        """A port whose holder sends `answer` (a list: piece by piece, without end) to who connects."""
         s = socket.create_server(("127.0.0.1", 0))
+        s.settimeout(0.05)  # accept() looks up between two connections: on a Mac nothing wakes it
+        stop = threading.Event()
 
         def one(c):
             try:
@@ -1575,19 +1628,22 @@ def problems():
                 pass
 
         def accept():
-            while True:
+            while not stop.is_set():
                 try:
                     c, _ = s.accept()
-                except OSError:
-                    return
+                except socket.timeout:
+                    continue
+                c.settimeout(None)
                 threading.Thread(target=one, args=(c,), daemon=True).start()
-        threading.Thread(target=accept, daemon=True).start()
+            s.close()
+        accepts = threading.Thread(target=accept, daemon=True)
+        accepts.start()
+        holding[s] = lambda: (stop.set(), accepts.join())
         return s
 
     def freed(s):
-        """Closed for real: the thread that waits in accept() holds the port until it is woken."""
-        s.shutdown(socket.SHUT_RDWR)
-        s.close()
+        """Closed for real, by the thread that accepts: one that waits in accept() would hold the port."""
+        holding.pop(s)()
     ok = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
     for name, answer in {"hangs up": b"", "speaks something else": b"SSH-2.0-x\r\n", "never ends": [ok, b"{"],
                          "gives no run": ok + b'{"machine": "x"}', "gives no machine": ok + b'{"run": "%s"}' % (b"r" * 32),
@@ -1819,7 +1875,10 @@ def nothing_written():
 try:
     for g in groups:
         if not sys.argv[1:] or g.__name__ in sys.argv[1:]:
-            g()
+            try:
+                g()
+            except Exception:  # the groups after it still run: a Mac's one run tells everything
+                check("%s ran to its end" % g.__name__, False, traceback.format_exc()[-900:])
     nothing_written()
 finally:
     for w in worlds:
