@@ -25,8 +25,13 @@ line=$(sed -n "${n}p" "$STUB/script")
 code=${line%% *}
 body=
 case $line in *' '*) body=${line#* } ;; esac
-out=
-while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; esac; shift; done
+out= head=
+while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; -D) head=$2; shift ;; esac; shift; done
+# A listen answered 200 gives the words of $STUB/words and the headers of $STUB/head, when there are some.
+if [ "$code" = 200 ] && [ -n "$head" ]; then
+  [ ! -f "$STUB/head" ] || cp "$STUB/head" "$head"
+  [ ! -f "$STUB/words" ] || { cp "$STUB/words" "$out"; out=; }
+fi
 [ -z "$out" ] || printf '%s' "$body" >"$out"
 [ "$code" = fail ] && exit 7
 printf '%s' "$code"
@@ -41,6 +46,8 @@ run() {
   runs=$((${runs:-0} + 1)); STUB="$tmp/stub.$runs"; export STUB
   mkdir -p "$STUB"; : >"$STUB/argv"
   printf '%s\n' "$@" >"$STUB/script"
+  [ -z "${HEAD:-}" ] || printf "$HEAD" >"$STUB/head"
+  [ -z "${WORDS:-}" ] || cp "$WORDS" "$STUB/words"
   out=$(printf '{"session_id":"%s"}' "$s" | sh "$script" 2>"$STUB/err"); rc=$?
   err=$(cat "$STUB/err")
 }
@@ -57,6 +64,87 @@ case $(cat "$STUB/argv") in *"--max-time 260"*) echo "ok   max-time" ;; *) echo 
 case $(cat "$STUB/argv") in *"$KEY"*) echo "FAIL key-in-argv"; failed=1 ;; *) echo "ok   key-not-in-argv" ;; esac
 case $(cat "$STUB/argv") in *" -H @"*"/s1.hdr "*) echo "ok   header-file" ;; *) echo "FAIL header-file: $(cat "$STUB/argv")"; failed=1 ;; esac
 case $err$out in *"$KEY"*) echo "FAIL key-printed"; failed=1 ;; *) echo "ok   key-not-printed" ;; esac
+
+case $(cat "$STUB/argv") in *"-H Ergana-Messages: text "*) echo "ok   asks-for-the-words" ;; *) echo "FAIL asks-for-the-words"; failed=1 ;; esac
+
+# The wake-up carries the messages: printed whole, then confirmed, the header's name in any case.
+A=01a285a5-c79e-715b-8bfc-d1bb4ae68775 B=01a285a6-4b52-76e3-830b-5b296b9fe967
+WORDS="$tmp/words"; { printf 'SECRET-WORDS one\ntwo %%s "quoted"\n'; head -c 60000 /dev/zero | tr '\0' x; printf ' LAST'; } >"$WORDS"
+HEAD="HTTP/1.1 200 Connection established\r\nergana-messages: proxy\r\n\r\nHTTP/2 200 \r\nergana-messages: $A,$B\r\n\r\n"
+run s1 '200' '204'
+expect words-exit-2 "$rc" 2
+expect words-whole "$err" "$(cat "$WORDS")"
+expect words-two-calls "$(wc -l <"$STUB/argv" | tr -d ' ')" 2
+case $(sed -n 2p "$STUB/argv") in
+  *"-H @"*"/s1.hdr "*"--data-raw $A,$B https://app.ergana.ai/v1/relay/given"*) echo "ok   words-confirmed" ;;
+  *) echo "FAIL words-confirmed: $(sed -n 2p "$STUB/argv")"; failed=1 ;;
+esac
+case $(cat "$STUB/argv") in *SECRET-WORDS* | *"$KEY"*) echo "FAIL words-or-key-in-argv"; failed=1 ;; *) echo "ok   words-and-key-not-in-argv" ;; esac
+expect words-no-file-left "$(ls "$dir" | grep -cE 'body|head|hdr|pid|owner')" 0
+
+# A confirmation that fails is tried once more; Claude is woken either way, and Ergana gives the messages again.
+run s1 '200' 'fail' '204'
+expect confirm-retried "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:3
+run s1 '200' '503'
+expect confirm-failed-still-wakes "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:3
+expect confirm-failed-words "$err" "$(cat "$WORDS")"
+run s1 '200' '410'
+expect confirm-refused-once "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:2
+
+# Ids that are no ids are never sent (a value that starts with @ would name a file), and the words are not cut.
+for h in @/etc/passwd "$A,@/etc/passwd" '$(id)' "$A $B"; do
+  HEAD="HTTP/2 200\r\nErgana-Messages: $h\r\n\r\n" run s1 '200' '204'
+  expect "bad-ids-not-sent $h" "$rc:$(wc -l <"$STUB/argv" | tr -d ' '):${#err}" "2:1:$(wc -c <"$WORDS" | tr -d ' ')"
+done
+
+# A server that sends no words: its fixed signal, nothing to confirm.
+HEAD='HTTP/2 200\r\ncontent-type: text/plain\r\n\r\n' run s1 '200' '204'
+expect old-server "$rc:$(wc -l <"$STUB/argv" | tr -d ' '):${#err}" 2:1:2000
+
+# Claude dies while the request is held: the messages are neither confirmed nor left on the disk.
+cp "$tmp/bin/curl" "$tmp/bin/curl.real"
+cat >"$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+case "$*" in *listen*) : >"$STUB/held"; while [ ! -e "$STUB/go" ]; do sleep 0.1; done ;; esac
+exec "$(dirname "$0")/curl.real" "$@"
+STUB
+chmod +x "$tmp/bin/curl"
+STUB="$tmp/stub.gone"; export STUB; mkdir -p "$STUB"; : >"$STUB/argv"; printf '200\n204\n' >"$STUB/script"
+printf "$HEAD" >"$STUB/head"; cp "$WORDS" "$STUB/words"
+python3 - "$script" <<'PY' &
+import subprocess, sys, time
+p = subprocess.Popen(["/bin/sh", "-c", '"$0"; :', sys.argv[1]], stdin=subprocess.PIPE, start_new_session=True)
+p.stdin.write(b'{"session_id":"s1"}'); p.stdin.close()
+time.sleep(60)
+PY
+claude=$!
+i=0; while [ ! -e "$STUB/held" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+kill -9 "$claude"; wait "$claude" 2>/dev/null
+: >"$STUB/go"
+i=0; while [ -e "$dir/s1.pid" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+expect claude-gone-not-confirmed "$(wc -l <"$STUB/argv" | tr -d ' ')" 1
+expect claude-gone-no-file-left "$(ls "$dir" | grep -cE 'body|head|hdr|pid')" 0
+
+# Told to stop during the confirmation: it finishes it, and still wakes Claude.
+cat >"$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+case "$*" in *given*) kill -TERM "$PPID"; kill -TERM "$(cat "$CLAUDE_PLUGIN_DATA/inbox/s1.pid")"; sleep 0.2 ;; esac
+exec "$(dirname "$0")/curl.real" "$@"
+STUB
+run s1 '200' '204'
+expect term-while-confirming "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:2
+mv "$tmp/bin/curl.real" "$tmp/bin/curl"
+HEAD= WORDS=
+
+# What a listener killed at once left (its words, its key) goes at the next start of any session's.
+(exit 0) & dead=$!; wait "$dead"
+for e in body head hdr; do printf 'SECRET-WORDS' >"$dir/other.$e"; done; echo "$dead" >"$dir/other.pid"
+sleep 60 & live=$!
+printf 'kept' >"$dir/busy.body"; echo "$live" >"$dir/busy.pid"
+run s1 '200 x'
+expect leftovers-removed "$(ls "$dir" | grep -cE '^other\.(body|head|hdr)')" 0
+expect live-listener-files-kept "$(cat "$dir/busy.body")" kept
+kill "$live"; wait "$live" 2>/dev/null; rm -f "$dir"/other.* "$dir"/busy.*
 
 # H2: a test never reaches production: ERGANA_AUTH_TEST=1 with no ERGANA_ORIGIN, or one on app.ergana.ai,
 # exits at once without calling curl; a test origin is the one called.
