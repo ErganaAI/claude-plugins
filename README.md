@@ -240,6 +240,30 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.26.0 a rule pack's check can be served as data with its pack (kind `pattern`, engine 1), so a new check reaches you at your next push with no plugin update. The plugin runs it with its own fixed engine: `scripts/pack-checks/pattern-engine.mjs` with the parser it embeds (`@babel/parser` 7.29.19 in `scripts/pack-checks/vendor/`, nothing installed or downloaded) on JavaScript and TypeScript, the standard library's `ast` on Python. The rule is a closed grammar the plugin checks in full before anything runs: it matches names in the code (calls, JSX tags and attributes, identifiers, imports, directives, file names), follows imports (relative and `tsconfig`/`jsconfig` `paths`) and importers up to four files deep, and compares sibling files; it never holds a regular expression, a module name, a path or a command, and never reads a string's value or a comment. The rule goes to the engine on stdin; the command line stays the plugin's own. A finding carries the check's id, the file and the line, never the code that matched. The engine reads only code files inside the checked folder (no dotfile or dot folder, no symlink out, at most 5 MB a file and 200 MB in all); past a limit, or on a changed file it cannot parse, the check is an error, never a pass or a refusal. At most 100 such checks run in a push. From 0.26.2 a rule of engine 2 may also read a JSX element's class tokens (DR-0462.D1): the class value split on white space, each token into its variants and its utility (a ':' inside `[]` or `()` stays put), compared only by exact equality with the rule's closed lists of at most 500 names, never a pattern, a prefix or a substring; and the same of the element's parent and of its earlier and later siblings, one level deep. Only class positions are read (the attribute's strings, the branches of `?:`, `cn`/`clsx`/`cva`/`tv` arguments), never a condition or a comparison, and a finding still carries only the check's id, the file and the line.
 - From 0.26.1 the Next.js pack's three coded checks (`nextjs-image-fill-sizes`, `nextjs-layout-shared-ui`, `nextjs-client-without-interactivity`) are no longer scripts of the plugin: the pack serves them as pattern checks, with the same findings, and they need no `typescript` in the folder.
 - From 0.27.0 a pattern check may be of engine 3 (JavaScript and TypeScript, engine 2 plus values): its rule may also compare a literal (a string, a number, a boolean or null) in a call argument (by position, or as a named option of an object argument), an object property's value or a JSX attribute's value, and an object key, only by exact equality with a closed list written in the rule: at most 20 entries in the whole rule, each string at most 200 characters (DR-0459.D1). A template with an expression, a concatenation or a comment is never compared: it has a kind (`template`, `concatenation`), never a value. A finding still carries the check's id, the file and the line, never the code that matched, but it does confirm that the file holds one of the rule's listed values at that line: at most 20 exact values a rule, 100 rules a push. What the engine cannot see (an argument after a spread, an object with a spread or a computed key) is never reported.
+- From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
+  `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
+  - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the
+    background, once per computer: a small web server on `127.0.0.1:47615`, which no other computer can reach. A session
+    already open when you install your first script joins at the end of its next turn. The helper stops 10 minutes after
+    the last Claude Code session of the computer ended; a session with a newer plugin replaces it.
+  - **What it answers, and to whom.** Only Ergana's page (`https://app.ergana.ai`) in your browser, and only you: the
+    page shows a ticket Ergana signed for you, your workspace and this run of the helper, valid for 10 minutes, and the
+    helper has Ergana check it with your own sign-in before any script runs, 4 such checks at once at most. Its answer is
+    the script's, to the page alone. No figure goes to Ergana, and nothing is logged: no ticket, no sign-in, no figure,
+    no request.
+  - **Which script runs.** A `read.py` that is yours, not a link, and writable by you alone, as are its folder,
+    `widgets` and `~/.ergana`. It runs as `python3 -I` with only `PATH`, `HOME`, `LANG` and `TZ`, 60 seconds at most,
+    4 at once.
+  - **When it cannot run.** Another program uses its port, the folder `~/.ergana/helper` cannot be used, or it met an
+    error nobody expected: the next session's start says it in one line, with what to do. Until then a `.problem` file
+    holds it, in that folder or, when it cannot be used, in the plugin's data folder: the port's number, the word
+    `folder` or the name of the error's type, nothing else. A port that another Ergana helper holds is no problem: an
+    editor forwards a dev container's that way.
+  - **To see it**: `cat ~/.ergana/helper/*.json` gives its process id, its version and the names the computer has had
+    while it ran, per computer (a container that shares your home folder has its own); the `.session` files beside are
+    the sessions that hold it.
+  - **To stop it**: `kill <its process id>`. The next session's start runs it again, as long as a script is installed:
+    remove the folders of `~/.ergana/widgets` to end it for good.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
@@ -398,6 +422,7 @@ sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
 python3 tests/self-update.test.py
+python3 tests/widgets-helper.test.py
 python3 tests/changelog.test.py
 python3 tests/pack-checks.test.py
 python3 tests/pattern-checks.test.py

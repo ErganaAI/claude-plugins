@@ -46,6 +46,15 @@ cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/texts.sh"
 
+# The Dashboard's widgets (widgets-session.sh): what kept their helper from running the last time is told to the person,
+# once, beside the line of a missing sign-in; then the session is registered and the helper started, in the background.
+. "$here/widgets-session.sh"
+widgets=
+if widgets_installed; then
+  widgets_problem "$here"
+  widgets_session "$here"
+fi
+
 # The repository's workspace and its source, and the sign-in offer.
 workspace_lines() {
   [ -n "$cwd" ] && [ -d "$cwd" ] || return 0
@@ -84,6 +93,8 @@ workspace_lines() {
   fi
 }
 workspace_lines
+[ -z "$widgets" ] || notice="${notice:+$notice
+}$widgets"
 [ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$pack_install" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,

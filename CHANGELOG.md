@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.35.0 (2026-12-17)
+
+- The Dashboard's widgets can show figures read on your own computer: with a widget's script installed, a small helper answers Ergana's page, for you alone, and no figure leaves the computer.
+- If that helper cannot run, your next session says why and what to do.
+
 ## 0.34.0 (2026-12-16)
 
 - Agent hours now keep the time an agent reads, searches or tests for more than 30 minutes without an edit.

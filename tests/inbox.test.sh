@@ -8,7 +8,8 @@ script="$here/plugins/ergana/scripts/inbox.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
-export CLAUDE_PLUGIN_DATA="$tmp/data" ERGANA_INBOX_PAUSE=0 ERGANA_INBOX_BACKOFF=0
+# A home of its own: the hook looks there for the widgets' scripts, and must never start the developer's own helper.
+export HOME="$tmp/home" CLAUDE_PLUGIN_DATA="$tmp/data" ERGANA_INBOX_PAUSE=0 ERGANA_INBOX_BACKOFF=0
 dir="$tmp/data/inbox"
 mkdir -p "$dir" "$tmp/bin"
 KEY=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ
