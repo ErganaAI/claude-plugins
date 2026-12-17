@@ -21,7 +21,13 @@ case "$1 $2" in
   "run view") [ -z "${GH_VIEW_FAILS:-}" ] || exit 1; echo "${GH_JOBS:-success success}" ;;
 esac
 EOF
-chmod +x "$tmp/bin/gh"
+# A version manager's shim, which finds node through the real home folder only.
+cat >"$tmp/bin/node" <<EOF
+#!/bin/sh
+[ "\$HOME" = "$HOME" ] || { echo "node is not a valid shim" >&2; exit 1; }
+exec "$(command -v node)" "\$@"
+EOF
+chmod +x "$tmp/bin/gh" "$tmp/bin/node"
 PATH="$tmp/bin:$PATH"
 
 git init -q --bare -b main "$tmp/origin.git"
@@ -34,6 +40,7 @@ cp "$here/scripts/suites.sh" scripts/
 echo '[ -z "${GH_LOG:-}" ] && [ "$HOME" != "'"$HOME"'" ]' >tests/home.test.sh
 echo '[ "$https_proxy" = http://127.0.0.1:9 ] && [ "$HTTPS_PROXY" = http://127.0.0.1:9 ] && [ "$CI" = true ]' >tests/env.test.sh
 echo 'print("ok")' >tests/a.test.py
+echo 'node -e 0' >tests/node.test.sh
 echo 'touch "$(git rev-parse --git-common-dir)/planted"' >tests/git.test.sh
 echo one >file
 git add . && git commit -qm main && git push -q origin HEAD:main 2>/dev/null
