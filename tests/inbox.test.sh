@@ -70,7 +70,9 @@ case $(cat "$STUB/argv") in *"-H Ergana-Messages: text "*) echo "ok   asks-for-t
 # The wake-up carries the messages: printed whole, then confirmed, the header's name in any case.
 A=01a285a5-c79e-715b-8bfc-d1bb4ae68775 B=01a285a6-4b52-76e3-830b-5b296b9fe967
 WORDS="$tmp/words"; { printf 'SECRET-WORDS one\ntwo %%s "quoted"\n'; head -c 60000 /dev/zero | tr '\0' x; printf ' LAST'; } >"$WORDS"
-HEAD="HTTP/1.1 200 Connection established\r\nergana-messages: proxy\r\n\r\nHTTP/2 200 \r\nergana-messages: $A,$B\r\n\r\n"
+# HEAD is set apart from a run, never as `HEAD=… run`: a Mac's sh (bash 3.2) keeps an assignment made for a function.
+LISTED="HTTP/1.1 200 Connection established\r\nergana-messages: proxy\r\n\r\nHTTP/2 200 \r\nergana-messages: $A,$B\r\n\r\n"
+HEAD=$LISTED
 run s1 '200' '204'
 expect words-exit-2 "$rc" 2
 expect words-whole "$err" "$(cat "$WORDS")"
@@ -93,13 +95,16 @@ expect confirm-refused-once "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:2
 
 # Ids that are no ids are never sent (a value that starts with @ would name a file), and the words are not cut.
 for h in @/etc/passwd "$A,@/etc/passwd" '$(id)' "$A $B"; do
-  HEAD="HTTP/2 200\r\nErgana-Messages: $h\r\n\r\n" run s1 '200' '204'
+  HEAD="HTTP/2 200\r\nErgana-Messages: $h\r\n\r\n"
+  run s1 '200' '204'
   expect "bad-ids-not-sent $h" "$rc:$(wc -l <"$STUB/argv" | tr -d ' '):${#err}" "2:1:$(wc -c <"$WORDS" | tr -d ' ')"
 done
 
 # A server that sends no words: its fixed signal, nothing to confirm.
-HEAD='HTTP/2 200\r\ncontent-type: text/plain\r\n\r\n' run s1 '200' '204'
+HEAD='HTTP/2 200\r\ncontent-type: text/plain\r\n\r\n'
+run s1 '200' '204'
 expect old-server "$rc:$(wc -l <"$STUB/argv" | tr -d ' '):${#err}" 2:1:2000
+HEAD=$LISTED
 
 # Claude dies while the request is held: the messages are neither confirmed nor left on the disk.
 cp "$tmp/bin/curl" "$tmp/bin/curl.real"
