@@ -70,13 +70,10 @@ rm -f "$pidfile"
 
 printf '%s\n' "$owner" >"$dir/$session.owner"
 
-# What a killed listener left: its messages' words and its key never stay on the disk.
-for f in "$dir"/*.body "$dir"/*.head "$dir"/*.hdr; do
-  [ -e "$f" ] || continue
-  p=$(cat "${f%.*}.pid" 2>/dev/null)
-  case $p in '' | *[!0-9]*) ;; *) [ "$p" != "$$" ] && runs "$p" && continue ;; esac
-  rm -f "$f" "${f%.*}.body.code"
-done
+# The words a killed listener left: this session's go before each call (below), another's after a day. Its pid says
+# nothing here: the folder may be shared with the host or another container, whose processes cannot be seen. A live
+# listener writes these files anew every few minutes. Never a .hdr, which a listener writes once.
+find "$dir" -type f \( -name '*.body' -o -name '*.head' \) -mtime +0 -exec rm -f {} + 2>/dev/null
 
 hdr=$dir/$session.hdr
 body=$dir/$session.body

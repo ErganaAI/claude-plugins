@@ -136,15 +136,16 @@ expect term-while-confirming "$rc:$(wc -l <"$STUB/argv" | tr -d ' ')" 2:2
 mv "$tmp/bin/curl.real" "$tmp/bin/curl"
 HEAD= WORDS=
 
-# What a listener killed at once left (its words, its key) goes at the next start of any session's.
-(exit 0) & dead=$!; wait "$dead"
-for e in body head hdr; do printf 'SECRET-WORDS' >"$dir/other.$e"; done; echo "$dead" >"$dir/other.pid"
-sleep 60 & live=$!
-printf 'kept' >"$dir/busy.body"; echo "$live" >"$dir/busy.pid"
+# The words a listener killed at once left go at this session's next start, and another session's after a day.
+for e in body head; do printf 'SECRET-WORDS' >"$dir/s1.$e"; printf 'SECRET-WORDS' >"$dir/old.$e"; touch -t 202601010000 "$dir/old.$e"; done
+# Another session's recent files stay, though its pid is not seen here (the host's, or another container's), and so
+# does its header file, whatever its age.
+(exit 0) & unseen=$!; wait "$unseen"; echo "$unseen" >"$dir/far.pid"
+for e in body head hdr; do printf 'kept' >"$dir/far.$e"; done; touch -t 202601010000 "$dir/far.hdr"
 run s1 '200 x'
-expect leftovers-removed "$(ls "$dir" | grep -cE '^other\.(body|head|hdr)')" 0
-expect live-listener-files-kept "$(cat "$dir/busy.body")" kept
-kill "$live"; wait "$live" 2>/dev/null; rm -f "$dir"/other.* "$dir"/busy.*
+expect leftovers-removed "$(grep -l SECRET-WORDS "$dir"/* | wc -l | tr -d ' ')" 0
+expect other-listener-files-kept "$(cat "$dir/far.body" "$dir/far.head" "$dir/far.hdr")" keptkeptkept
+rm -f "$dir"/far.*
 
 # H2: a test never reaches production: ERGANA_AUTH_TEST=1 with no ERGANA_ORIGIN, or one on app.ergana.ai,
 # exits at once without calling curl; a test origin is the one called.
