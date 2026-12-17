@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1559,9 +1560,13 @@ def problems():
         return p.stdout if (p.returncode, p.stderr) == (0, "") else repr(p)
 
     # What holds a port without being a helper, however it answers; and one that is.
+    holding = {}
+
     def holds(answer):
-        """A port whose holder sends `answer` (a list: piece by piece, without end) to who connects, and what it needs to stop."""
+        """A port whose holder sends `answer` (a list: piece by piece, without end) to who connects."""
         s = socket.create_server(("127.0.0.1", 0))
+        s.settimeout(0.05)  # accept() looks up between two connections: on a Mac nothing wakes it
+        stop = threading.Event()
 
         def one(c):
             try:
@@ -1575,19 +1580,22 @@ def problems():
                 pass
 
         def accept():
-            while True:
+            while not stop.is_set():
                 try:
                     c, _ = s.accept()
-                except OSError:
-                    return
+                except socket.timeout:
+                    continue
+                c.settimeout(None)
                 threading.Thread(target=one, args=(c,), daemon=True).start()
-        threading.Thread(target=accept, daemon=True).start()
+            s.close()
+        accepts = threading.Thread(target=accept, daemon=True)
+        accepts.start()
+        holding[s] = lambda: (stop.set(), accepts.join())
         return s
 
     def freed(s):
-        """Closed for real: the thread that waits in accept() holds the port until it is woken."""
-        s.shutdown(socket.SHUT_RDWR)
-        s.close()
+        """Closed for real, by the thread that accepts: one that waits in accept() would hold the port."""
+        holding.pop(s)()
     ok = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
     for name, answer in {"hangs up": b"", "speaks something else": b"SSH-2.0-x\r\n", "never ends": [ok, b"{"],
                          "gives no run": ok + b'{"machine": "x"}', "gives no machine": ok + b'{"run": "%s"}' % (b"r" * 32),
@@ -1819,7 +1827,10 @@ def nothing_written():
 try:
     for g in groups:
         if not sys.argv[1:] or g.__name__ in sys.argv[1:]:
-            g()
+            try:
+                g()
+            except Exception:  # the groups after it still run: a Mac's one run tells everything
+                check("%s ran to its end" % g.__name__, False, traceback.format_exc()[-900:])
     nothing_written()
 finally:
     for w in worlds:
