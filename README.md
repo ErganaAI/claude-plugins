@@ -130,6 +130,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   plugin's data folder, `agents/`). A permission prompt also names the subagent that asks, and a step a subagent
   reports names it. Never a prompt, a subagent's messages or its transcript. These hooks run in the background and
   never say a word, even before Ergana serves them.
+- From 0.34.0, the session's own agent also says that it still works when it uses a tool, at most once a minute
+  (`scripts/agent-seen.sh`), so agent hours keep the time it reads, searches or tests without an edit. The call holds
+  the session's id and the plugin's version, beside what every call carries (the repository and its branch): never the
+  tool, its input or a command. It runs in the background and adds nothing to the conversation.
 - From 0.20.0 a change belongs to a branch, not to a session: the rules before an edit come with the edited file's
   own checkout (its branch, its origin without credentials and the sha256 of its root, never the root) and the
   subagent's id, so each subagent working on its own branch is asked to record its change there. A subagent that
