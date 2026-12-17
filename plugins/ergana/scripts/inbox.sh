@@ -20,6 +20,11 @@
 # and no ERGANA_ORIGIN, or one on app.ergana.ai, the listener exits at once. ERGANA_INBOX_PAUSE and ERGANA_INBOX_BACKOFF (seconds)
 # are for the tests.
 input=$(cat)
+# First, whatever comes of the listener: a session open since before the first widget's script was installed is
+# registered for the widgets' helper, in the background (widgets-session.sh).
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/widgets-session.sh"
+! widgets_installed || widgets_session "$here" missing
 session=$(printf '%s' "$input" | sed -n 's/.*[{,]"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p' | head -n 1)
 [ -n "$session" ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
 dir=$CLAUDE_PLUGIN_DATA/inbox

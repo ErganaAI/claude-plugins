@@ -32,7 +32,8 @@ TOKEN = "SIGNIN-of-person-one"
 KEY = b"only Ergana holds it"
 failed, groups, worlds, tickets = [], [], [], []
 # The contract's times in seconds, shortened; a world changes the one it looks at.
-TIMES = {"headers": 0.6, "answer": 6, "sign_in": 5, "run": 20, "kill": 0.5, "kept": 20, "tick": 60, "idle": 600}
+TIMES = {"headers": 0.6, "answer": 6, "sign_in": 5, "run": 20, "kill": 0.5, "kept": 20, "tick": 60, "idle": 600,
+         "hello": 0.5}
 
 
 def check(name, cond, detail=""):
@@ -148,7 +149,7 @@ class Ergana:
 # ---- one computer: a home folder, the plugin's scripts, the helper
 
 # Stands for ergana-auth.py: what it was asked goes to `asked`; `mode` says how it answers.
-SIGN_IN = r'''import os, signal, sys, time
+SIGN_IN = r'''import os, signal, subprocess, sys, time
 home = os.environ["HOME"]
 with open(os.path.join(home, "asked"), "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")
@@ -159,10 +160,22 @@ except OSError:
 if mode == "slow":
     signal.signal(signal.SIGTERM, lambda *a: (open(os.path.join(home, "stopped"), "w").close(), sys.exit(1)))
     time.sleep(30)
-if mode == "renewing":  # as the real one between the renewal and its store: it ignores SIGTERM, and must end by itself
+if mode == "renewing":  # as the real one between the renewal and its store, which `security` writes: both ignore SIGTERM
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    time.sleep(1.5)
-    open(os.path.join(home, "stored"), "w").close()
+    subprocess.run(["/bin/sh", "-c", 'sleep 1.5; : >"$HOME/stored"'])
+if mode == "locked":  # as the real one on a locked keychain: it waits for a `security` that waits for the person
+    waits = subprocess.Popen(["sleep", "99"])
+    open(os.path.join(home, "security"), "w").write(str(waits.pid))
+    waits.wait()
+if mode in ("busy", "held"):  # says when it began and when it ended; a held one waits for the test's word
+    def span(change):
+        with open(os.path.join(home, "spans"), "a") as f:
+            f.write("{} {}\n".format(time.time(), change))
+    span(1)
+    while mode == "held" and not os.path.exists(os.path.join(home, "go")):
+        time.sleep(0.02)
+    time.sleep(0.4 if mode == "busy" else 0)
+    span(-1)
 if mode == "fails":
     sys.exit(1)
 if mode != "empty":
@@ -180,6 +193,18 @@ asked = json.loads(given)
 answer = {"machine": "here", "label": "FIGURES of " + asked["workspace"], "until": asked["until"]}
 %s
 print(json.dumps(answer))
+'''
+
+
+# The plugin's helper with a thing or two replaced, for what a test cannot bring about from outside.
+PATCHED = r'''import importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("h", %r)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.SELF = os.path.abspath(__file__)
+%s
+sys.exit(m.main(sys.argv[1:]))
 '''
 
 
@@ -209,6 +234,12 @@ class World:
             for name in ("widgets-helper.py", "texts.py"):
                 shutil.copy(os.path.join(SCRIPTS, name), os.path.join(at, "scripts"))
         return os.path.join(at, "scripts", "widgets-helper.py")
+
+    def patched(self, version, code):
+        """The same, through a file that changes the helper first: `code`, where it is `m`."""
+        at = os.path.join(self.dir, "patched-" + version, "widgets-helper.py")
+        write(at, PATCHED % (self.plugin(version), code))
+        return at
 
     def script(self, name, then="", body=None):
         path = os.path.join(self.widgets, name, "read.py")
@@ -617,10 +648,115 @@ def ticket_check():
     got = w.figures()
     check("a sign-in being renewed is never killed: it stores its new token",
           counting(got) and wait_for(lambda: os.path.exists(os.path.join(w.home, "stored"))), got)
+    w.sign_in_is("locked")
+    got = w.figures()
+    waits = int(read(os.path.join(w.home, "security")))
+    gone = wait_for(lambda: not runs(waits), 2)
+    check("a sign-in that waits for the Keychain is stopped with the `security` it started", counting(got) and gone, got)
+    if not gone:
+        os.kill(waits, signal.SIGKILL)
     check("Ergana was not called without a sign-in", len(w.ergana.calls) == calls, w.did())
     check("and no script ran in all this", len(w.log()) == scripts, w.did())
     w.sign_in_is("")
     check("then the same helper answers again", w.figures().status == 200, w.did())
+
+
+def most_at_once(spans):
+    """The most of them that ran at the same time: (when, +1 as one began or -1 as one ended)."""
+    now = most = 0
+    for _, change in sorted(spans):
+        now += change
+        most = max(most, now)
+    return most
+
+
+@group
+def asks_at_once():
+    """A forged ticket costs its sender nothing and this computer a sign-in, then a call: at most 4 at once."""
+    def spans(w):
+        return [(float(l.split()[0]), int(l.split()[1])) for l in read(os.path.join(w.home, "spans")).splitlines()]
+
+    def asks(w, value, name="cpu"):
+        return ("GET /widgets/%s?%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: %s\r\nAuthorization: Bearer %s\r\n\r\n"
+                % (name, query(), w.port, w.ergana.origin, value)).encode()
+
+    def send(w, value):
+        s = socket.create_connection(("127.0.0.1", w.port), timeout=15)
+        s.sendall(asks(w, value))
+        return s
+    w = World("asks", answer=15, sign_in=14)
+    w.script("cpu")
+    w.start()
+    w.sign_in_is("busy")
+    calls = []
+
+    def slowly(h, asked):
+        calls.append((time.time(), 1))
+        time.sleep(0.3)
+        calls.append((time.time(), -1))
+        h.as_the_server(asked)
+    w.ergana.how = slowly
+    slugs = ["acme%02d" % i for i in range(12)]
+    got = []
+    threads = [threading.Thread(target=lambda v=w.ticket(s=slug): got.append(w.figures(v))) for slug in slugs]
+    for t in threads:
+        t.start()
+        time.sleep(0.03)
+    for t in threads:
+        t.join()
+    most = most_at_once(spans(w) + calls)
+    check("twelve tickets at once: at most 4 sign-ins and calls at the same time", most == 4, most)
+    check("and all of them are answered, each in its turn", [g.status for g in got] == [200] * 12, got)
+    order = [line.split()[1] for line in w.asked()]
+    check("in the order of arrival", len(order) == 12 and all(abs(i - slugs.index(s)) < 4 for i, s in enumerate(order)), order)
+
+    # Four hold their place; ten come and leave at once; one stays.
+    w.ergana.how = None
+    w.sign_in_is("held")
+    before, calls = len(w.asked()), len(w.ergana.calls)
+    holding = [send(w, w.ticket()) for _ in range(4)]
+    wait_for(lambda: len(w.asked()) == before + 4)
+    for _ in range(10):
+        send(w, w.ticket()).close()
+    stays = send(w, w.ticket(s="stays"))
+    time.sleep(1)
+    check("the fifth waits its turn", len(w.asked()) == before + 4, w.asked()[before:])
+    write(os.path.join(w.home, "go"), "")
+    check("a page that stayed gets its answer", Answer(stays).status == 200, w.did())
+    check("and so do the four", [Answer(s).status for s in holding] == [200] * 4, w.did())
+    time.sleep(0.5)
+    check("a check nobody waits for any more is not started", [l.split()[1] for l in w.asked()[before + 4:]] == ["stays"]
+          and len(w.ergana.calls) == calls + 5, (w.asked()[before:], w.did()))
+
+    # One under way, whose page leaves.
+    os.remove(os.path.join(w.home, "go"))
+    before, calls, scripts, done = len(w.asked()), len(w.ergana.calls), len(w.log()), len(spans(w))
+    left = send(w, w.ticket())
+    wait_for(lambda: len(w.asked()) == before + 1)
+    left.close()
+    time.sleep(0.2)
+    write(os.path.join(w.home, "go"), "")
+    wait_for(lambda: len(spans(w)) == done + 2)
+    time.sleep(1)
+    check("a sign-in under way when its page leaves ends by itself, and nothing starts after it",
+          spans(w)[-1][1] == -1 and len(w.ergana.calls) == calls and len(w.log()) == scripts, (spans(w)[done:], w.did()))
+    check("its place is free again", [g.status for g in w.together(*[lambda v=w.ticket(): w.figures(v) for _ in range(5)])]
+          == [200] * 5, w.did())
+
+    # Its eight seconds go on while it waits.
+    w = World("asks-late", answer=1.2, sign_in=14)
+    w.script("cpu")
+    w.start()
+    w.sign_in_is("held")
+    holding = [send(w, w.ticket()) for _ in range(4)]
+    wait_for(lambda: len(w.asked()) == 4)
+    got = w.figures(w.ticket())
+    check("one still waiting its turn at its time: counting", counting(got) and 0.9 < got.seconds < 2, got)
+    write(os.path.join(w.home, "go"), "")
+    time.sleep(1)
+    check("and it is not started later", len(w.asked()) == 4 and w.ergana.calls == [], w.did())
+    for s in holding:
+        s.close()
 
 
 @group
@@ -963,7 +1099,7 @@ def places():
 
 @group
 def sixty_seconds():
-    w = World("sixty", run=1.2, kill=0.6, answer=3)
+    w = World("sixty", run=1.2, kill=2, answer=3)  # two seconds to look at it stopped: ps alone may take a third of one
     stubborn = ("import signal, subprocess\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                 "subprocess.Popen(['sleep', '88'])\ntime.sleep(30)")
     w.script("cpu", stubborn)
@@ -972,9 +1108,9 @@ def sixty_seconds():
     got = w.figures(good)
     pid = w.log()[0]["pid"]
     check("a script still running at 60 s (1.2 s here): script_failed", got.is_(502, "script_failed") and 1.0 < got.seconds < 2.4, got)
-    check("it counts as running until it ended", in_group(pid), "")
     got = w.figures(good)
     check("a request meanwhile shares its end, and starts nothing", got.is_(502, "script_failed") and len(w.log()) == 1, (got, w.did()))
+    check("it counted as running until it ended", in_group(pid), "")
     check("SIGTERM was not enough: SIGKILL, to all it started", wait_for(lambda: not in_group(pid)), in_group(pid))
     w.script("cpu", "import signal\nsignal.signal(signal.SIGTERM, lambda *a: (print('{}'), sys.stdout.flush(), os._exit(0)))\ntime.sleep(30)")
     got = w.figures(good)
@@ -987,6 +1123,42 @@ def sixty_seconds():
 
 
 # ---- section 1: where it listens, when it starts and stops
+
+def session(w, pid, version="0.35.0", helper=None, **extra):
+    return subprocess.run([sys.executable, "-I", helper or w.plugin(version), "session", str(pid)], env=w.env(**extra),
+                          capture_output=True, timeout=20)
+
+
+def held(w, name=MACHINE):
+    try:
+        return json.loads(read(os.path.join(w.folder, name + ".json")))
+    except ValueError:
+        return {}
+
+
+def files(w):
+    return sorted(os.listdir(w.folder)) if os.path.isdir(w.folder) else None
+
+
+def stop_held(w, name=MACHINE):
+    """Stops the helper a session started in this world."""
+    pid = held(w, name).get("pid")
+    if pid and runs(pid):
+        os.kill(pid, signal.SIGTERM)
+        wait_for(lambda: not runs(pid))
+
+
+def claude():
+    """A process that stands for a session's Claude."""
+    return subprocess.Popen(["sleep", "300"])
+
+
+def ended(*processes):
+    for p in processes:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+
 
 @group
 def listening():
@@ -1053,17 +1225,6 @@ def cpu_seconds(pid):
 
 @group
 def sessions():
-    def session(w, pid, version="0.35.0", **extra):
-        return subprocess.run([sys.executable, "-I", w.plugin(version), "session", str(pid)], env=w.env(**extra), capture_output=True, timeout=20)
-
-    def held(w):
-        try:
-            return json.loads(read(os.path.join(w.folder, MACHINE + ".json")))
-        except ValueError:
-            return {}
-
-    def files(w):
-        return sorted(os.listdir(w.folder)) if os.path.isdir(w.folder) else None
     claude = subprocess.Popen(["sleep", "300"])
     other = subprocess.Popen(["sleep", "300"])
     name = "%s.%d.session" % (MACHINE, claude.pid)
@@ -1080,8 +1241,8 @@ def sessions():
               (p.returncode, p.stdout + p.stderr) == (0, b"") and time.monotonic() - started < 5, p)
         w.run = wait_for(w.hello)
         first = wait_for(lambda: held(w))
-        check("the helper's file holds its process id and the plugin's version", sorted(first) == ["pid", "version"]
-              and first["version"] == "0.35.0" and runs(first["pid"]), first)
+        check("the helper's file holds its process id, the plugin's version and the computer's name", sorted(first) == ["names", "pid", "version"]
+              and first["names"] == [MACHINE] and first["version"] == "0.35.0" and runs(first["pid"]), first)
         check("the session's file is named by the computer and its Claude, and empty", name in files(w)
               and os.path.getsize(os.path.join(w.folder, name)) == 0, files(w))
         modes = [oct(os.stat(p).st_mode & 0o777) for p in [w.folder] + [os.path.join(w.folder, f) for f in files(w)]]
@@ -1178,6 +1339,95 @@ def sessions():
 
 
 @group
+def reused_number():
+    """A session's file names a process id, which another process may have since the computer started again."""
+    w = World("reused", tick=0.2, idle=1.0)
+    w.script("cpu")
+    another, mine = claude(), claude()
+
+    def registered(p, ago):
+        path = os.path.join(w.folder, "%s.%d.session" % (MACHINE, p.pid))
+        write(path, "")
+        os.utime(path, (time.time() - ago,) * 2)
+        return os.path.basename(path)
+    try:
+        os.makedirs(w.folder, mode=0o700)
+        old, new = registered(another, 3600), registered(mine, 2)
+        w.start()
+        check("a process that started after the file was written is not that session",
+              wait_for(lambda: old not in files(w), 2), files(w))
+        time.sleep(1.5)
+        check("one that started just before, give or take the clocks, is", new in files(w) and w.hello() == w.run, files(w))
+        old = registered(another, 3600)
+        ended(mine)
+        check("and the helper stops, 10 minutes after the last session (1 s here)", wait_for(lambda: not runs(w.process.pid) or
+              w.process.poll() is not None, 5) and old not in files(w), files(w))
+        # The number of a session long gone, and this time it is a session's Claude again.
+        old = registered(another, 3600)
+        session(w, another.pid)
+        wait_for(w.hello)
+        time.sleep(2)
+        check("a session that takes the number of one long gone is registered as of now", old in files(w) and w.hello(), files(w))
+    finally:
+        stop_held(w)
+        ended(another, mine)
+
+    m = module()
+    here = m.started(os.getpid())
+
+    def no(*a, **k):
+        raise OSError("no /proc")
+    m.open = no
+    check("without /proc (macOS), ps says when a process started", abs(m.started(os.getpid()) - here) < 3, (m.started(os.getpid()), here))
+    for text, seconds in {"00:07": 7, "05:12": 312, "02:03:04": 7384, "1-02:03:04": 93784, "12-00:00:00": 1036800,
+                          "": None, "-": None, "Thu Dec 17 11:26:19 2026": None}.items():
+        check("ps's etime %r" % text, m.elapsed(text) == seconds, m.elapsed(text))
+    m.subprocess = type("no ps", (), {"run": no, "SubprocessError": subprocess.SubprocessError, "DEVNULL": None})
+    check("where neither says it, it is not known", m.started(os.getpid()) is None, m.started(os.getpid()))
+    old = os.path.join(TMP, "old.session")
+    write(old, "")
+    os.utime(old, (1, 1))
+    check("and the process id alone tells, as before", m.is_session(old, os.getpid()) is True)
+
+
+@group
+def another_name():
+    """A Mac's name changes with its network, then a newer plugin's helper replaces the one that saw it change."""
+    w = World("another-name", tick=0.2, idle=1.0)
+    w.script("cpu")
+    name = os.path.join(w.dir, "name")
+    write(name, "studio.home")
+    named = "m.machine = lambda: open(%r).read()" % name
+    first, second = claude(), claude()
+    old = "studio.home.%d.session" % first.pid
+    try:
+        session(w, first.pid, helper=w.patched("0.35.0", named))
+        wait_for(lambda: held(w, "studio.home"))
+        write(name, "studio.office")
+        before = wait_for(lambda: held(w, "studio.office"))
+        check("the helper's file holds the names the computer has had", before.get("names") == ["studio.home", "studio.office"], before)
+        session(w, second.pid, helper=w.patched("0.35.10", named))
+        after = wait_for(lambda: held(w, "studio.office").get("version") == "0.35.10" and held(w, "studio.office")) or {}
+        check("the one that replaces it takes them over", after.get("names") == ["studio.home", "studio.office"], after)
+        ended(second)
+        time.sleep(2)
+        check("so a session registered under the former name holds it", w.hello() and old in files(w), files(w))
+        ended(first)
+        check("and its file goes when it ends", wait_for(lambda: old not in files(w), 2), files(w))
+        # One that was killed left its file, names and all.
+        write(os.path.join(w.folder, "studio.home.%d.session" % os.getpid()), "")
+        os.kill(after["pid"], signal.SIGKILL)
+        wait_for(lambda: not runs(after["pid"]))
+        session(w, os.getpid(), helper=w.patched("0.35.10", named))
+        again = wait_for(lambda: held(w, "studio.office").get("pid") != after["pid"] and held(w, "studio.office")) or {}
+        check("so does the one that comes after a killed one", again.get("names") == ["studio.home", "studio.office"], again)
+    finally:
+        stop_held(w, "studio.office")
+        stop_held(w, "studio.home")
+        ended(first, second)
+
+
+@group
 def stopping():
     w = World("stopping", kill=0.5)
     w.script("cpu", "import signal, subprocess\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsubprocess.Popen(['sleep', '55'])\ntime.sleep(30)")
@@ -1196,18 +1446,24 @@ def stopping():
     check("its file is gone", os.listdir(w.folder) == [], os.listdir(w.folder))
 
 
+def run_hook(w, name, shell=True, cwd="", **extra):
+    """(what came back, seconds) of one of the plugin's hooks, as Claude Code runs it: this test stands for Claude."""
+    write(os.path.join(w.bin, "gh"), "#!/bin/sh\nexit 1\n", 0o700)
+    env = w.env(**dict({"PATH": w.bin + ":/usr/bin:/bin:" + os.environ["PATH"], "DISABLE_UPDATES": "1",
+                        "GIT_CONFIG_GLOBAL": "/dev/null"}, **extra))
+    script = os.path.join(SCRIPTS, name)
+    argv = ["/bin/sh", "-c", '"$0"; exit $?', script] if shell else [script]
+    given = {"session_id": "abc-1", **({"cwd": cwd} if cwd else {})}
+    started = time.monotonic()
+    p = subprocess.run(argv, input=json.dumps(given, separators=(",", ":")), capture_output=True, text=True, env=env, timeout=30)
+    return p, time.monotonic() - started
+
+
 @group
 def hook():
     """session-context.sh, as Claude Code runs it: this test stands for Claude."""
-    session_context = os.path.join(SCRIPTS, "session-context.sh")
-
     def start(w, shell):
-        write(os.path.join(w.bin, "gh"), "#!/bin/sh\nexit 1\n", 0o700)
-        env = w.env(PATH=w.bin + ":/usr/bin:/bin:" + os.environ["PATH"], DISABLE_UPDATES="1", GIT_CONFIG_GLOBAL="/dev/null")
-        argv = ["/bin/sh", "-c", '"$0"; exit $?', session_context] if shell else [session_context]
-        started = time.monotonic()
-        p = subprocess.run(argv, input='{"session_id":"abc-1"}', capture_output=True, text=True, env=env, timeout=30)
-        return p, time.monotonic() - started
+        return run_hook(w, "session-context.sh", shell)
     plain = World("hook-plain", real=True)
     p, _ = start(plain, True)
     check("a session with no widget: no helper, no folder, no file", p.returncode == 0 and not plain.hello()
@@ -1232,6 +1488,241 @@ def hook():
     shutil.rmtree(w.widgets)  # it then finds nothing to start
 
 
+def message(got):
+    """The line a session's start shows to the person, or None."""
+    try:
+        said = json.loads(got.stdout)
+        return said["systemMessage"] if "GitHub: gh=" in said["hookSpecificOutput"]["additionalContext"] else None
+    except ValueError:
+        return None
+
+
+@group
+def problems():
+    """What keeps the helper from running is told to the person, once, at the next session's start."""
+    def left(w, at=None):
+        return read(os.path.join(at or w.folder, ("" if not at else "widgets-") + MACHINE + ".problem"))
+    plain = World("problem-none", real=True)
+    silent, _ = run_hook(plain, "session-context.sh")
+
+    # The port is another program's.
+    stranger = Ergana()
+    w = World("problem-port", real=True)
+    w.port = int(stranger.origin.rsplit(":", 1)[1])
+    w.script("cpu")
+    got, _ = run_hook(w, "session-context.sh")
+    check("the port is another program's: the session that meets it says nothing yet", got.stdout == silent.stdout, got)
+    check("it leaves a word beside the helper's file", wait_for(lambda: left(w)) == "port %d\n" % w.port, files(w))
+    path = os.path.join(w.folder, MACHINE + ".problem")
+    check("for the person alone", os.path.exists(path) and os.stat(path).st_mode & 0o777 == 0o600)
+    asked = [(c[1], c[2].get("Host"), c[2].get("Origin")) for c in stranger.calls]
+    check("after asking /hello there once, as the page does", asked == [("/hello", "127.0.0.1:%d" % w.port, w.ergana.origin)], asked)
+    stranger.httpd.shutdown()
+    stranger.httpd.server_close()
+    got, _ = run_hook(w, "session-context.sh")
+    line = message(got) or ""
+    check("the next session's start tells the person: the port and what to do", line.startswith("Ergana \u203a ") and str(w.port) in line
+          and "new session" in line and len(line.splitlines()) == 1, got)
+    check("and the agent gets its lines as always", line and json.loads(got.stdout)["hookSpecificOutput"]["additionalContext"] == silent.stdout, got)
+    check("once: it is gone, and the port is free now, so the helper runs", wait_for(w.hello) and left(w) == "", files(w))
+    got, _ = run_hook(w, "session-context.sh")
+    check("the one after says nothing", got.stdout == silent.stdout, got)
+    stop_held(w)
+
+    def tells(w, **extra):
+        p = subprocess.run([sys.executable, "-I", w.plugin("0.35.0"), "problem"], env=w.env(**extra), capture_output=True, text=True, timeout=10)
+        return p.stdout if (p.returncode, p.stderr) == (0, "") else repr(p)
+
+    # What holds a port without being a helper, however it answers; and one that is.
+    def holds(answer):
+        """A port whose holder sends `answer` (a list: piece by piece, without end) to who connects, and what it needs to stop."""
+        s = socket.create_server(("127.0.0.1", 0))
+
+        def one(c):
+            try:
+                c.recv(4096)
+                c.sendall(b"".join(answer) if isinstance(answer, list) else answer)
+                while isinstance(answer, list):
+                    time.sleep(0.1)
+                    c.sendall(b" ")
+                c.close()
+            except OSError:
+                pass
+
+        def accept():
+            while True:
+                try:
+                    c, _ = s.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(c,), daemon=True).start()
+        threading.Thread(target=accept, daemon=True).start()
+        return s
+
+    def freed(s):
+        """Closed for real: the thread that waits in accept() holds the port until it is woken."""
+        s.shutdown(socket.SHUT_RDWR)
+        s.close()
+    ok = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+    for name, answer in {"hangs up": b"", "speaks something else": b"SSH-2.0-x\r\n", "never ends": [ok, b"{"],
+                         "gives no run": ok + b'{"machine": "x"}', "gives no machine": ok + b'{"run": "%s"}' % (b"r" * 32),
+                         "gives a run that is no name": ok + b'{"run": 1, "machine": "x"}', "gives a list": ok + b"[]",
+                         "refuses": b'HTTP/1.1 403 No\r\n\r\n{"run": "%s", "machine": "x"}' % (b"r" * 32)}.items():
+        w = World("problem-" + name.replace(" ", "-"))
+        w.script("cpu")
+        s = holds(answer)
+        w.port = s.getsockname()[1]
+        started = time.monotonic()
+        p = session(w, os.getpid())
+        check("a holder that %s is no helper" % name, left(w) == "port %d\n" % w.port and p.stdout + p.stderr == b"", (p, files(w)))
+        check("a holder that %s: it is not waited for" % name, time.monotonic() - started < 3, time.monotonic() - started)
+        freed(s)
+    line = tells(w, LANG="fr_FR.UTF-8")
+    check("in French too", str(w.port) in line and "nouvelle session" in line, line)
+    session(w, os.getpid())
+    check("no holder at all: the port is free, nothing is said", wait_for(w.hello) and tells(w) == "", files(w))
+    stop_held(w)
+
+    mac, container = World("problem-mac"), World("problem-container")
+    container.script("cpu")
+    container.start()
+    mac.script("cpu")
+    mac.port, mac.ergana = container.port, container.ergana
+    write(os.path.join(mac.folder, MACHINE + ".problem"), "port %d\n" % mac.port)
+    session(mac, os.getpid())
+    check("a port another helper holds (a container's, forwarded) is no problem, and ends the one there was",
+          files(mac) == ["%s.%d.session" % (MACHINE, os.getpid())], files(mac))
+    p = subprocess.run([sys.executable, "-I", mac.helper, "serve"], env=mac.env(), capture_output=True, text=True, timeout=10)
+    check("not for a helper that meets it either", p.returncode == 1 and left(mac) == "", (p, files(mac)))
+
+    # The folder cannot be used: the word goes to the plugin's data folder.
+    def linked(w):
+        os.symlink(w.dir, w.folder)
+
+    def a_file(w):
+        write(w.folder, "")
+
+    def closed(w):
+        os.chmod(os.path.dirname(w.folder), 0o500)
+    for name, do in {"a link": linked, "a file": a_file, "not to be made": closed}.items():
+        if name == "not to be made" and os.getuid() == 0:
+            continue  # root writes anywhere
+        w = World("folder-" + name.replace(" ", "-"))
+        data = os.path.join(w.dir, "data")
+        w.script("cpu")
+        do(w)
+        there = sorted(os.listdir(w.dir))
+        p = session(w, os.getpid(), CLAUDE_PLUGIN_DATA=data)
+        check("~/.ergana/helper is %s: said in the plugin's data folder" % name, left(w, data) == "folder\n"
+              and p.stdout + p.stderr == b"", p)
+        check("~/.ergana/helper is %s: nothing is written there, and no helper runs" % name,
+              sorted(set(os.listdir(w.dir)) - {"data"}) == there and not w.hello(), os.listdir(w.dir))
+        p = session(w, os.getpid())
+        check("~/.ergana/helper is %s: without a data folder, no word and no error" % name, p.stdout + p.stderr == b"", p)
+        got, _ = run_hook(w, "session-context.sh", CLAUDE_PLUGIN_DATA=data)
+        line = message(got) or ""
+        check("~/.ergana/helper is %s: the next session's start tells the person" % name, "~/.ergana/helper" in line
+              and "new session" in line and len(line.splitlines()) == 1, got)
+        wait_for(lambda: left(w, data))  # the same session met it again
+        os.chmod(os.path.dirname(w.folder), 0o700)
+        line = tells(w, CLAUDE_PLUGIN_DATA=data, LANG="fr_FR.UTF-8")
+        check("~/.ergana/helper is %s: in French too, once" % name, "~/.ergana/helper" in line and "nouvelle session" in line
+              and tells(w, CLAUDE_PLUGIN_DATA=data) == "" and left(w, data) == "", line)
+
+    # What nobody expected: its type's name, never its text.
+    secret = "raise type('Odd', (ValueError,), {})('THE-TEXT of an error')"
+    for name, code in {"as it starts": "def no(*a): %s\nm.version = no" % secret,
+                       "as it answers": "def no(*a): %s\nm.Helper.serve = no" % secret}.items():
+        w = World("error-" + name.replace(" ", "-"))
+        w.script("cpu")
+        session(w, os.getpid(), helper=w.patched("0.35.0", code))
+        if "answers" in name:
+            def asks():
+                try:
+                    return w.ask("/hello", timeout=1)
+                except OSError:
+                    return None
+            wait_for(lambda: held(w))
+            wait_for(lambda: asks() or left(w))
+        check("an error nobody expected, %s: its type's name alone is left" % name, wait_for(lambda: left(w)) == "error Odd\n", (left(w), files(w)))
+        if "answers" in name:
+            session(w, os.getpid())
+            check("a session that finds that helper running leaves the word where it is", left(w) == "error Odd\n", files(w))
+        line = tells(w)
+        check("an error nobody expected, %s: the person is told its name alone" % name, "Odd" in line and "THE-TEXT" not in line, line)
+        stop_held(w)
+    w = World("error-then-runs")
+    w.script("cpu")
+    for text in ("error Odd\n", "port 1\n", "folder\n"):
+        write(os.path.join(w.folder, MACHINE + ".problem"), text)
+        w.start()
+        check("a helper that runs ends the word %r" % text, wait_for(lambda: left(w) == ""), files(w))
+        w.stop()
+    for text in ("", "nonsense", "port x; rm\n", "error a b\n", "error %s\n" % ("x" * 100), "folder\nfolder\n"):
+        write(os.path.join(w.folder, MACHINE + ".problem"), text)
+        check("a word that is none of these (%r) is dropped and not shown" % text[:12], tells(w) == "" and left(w) == "", files(w))
+
+    # Beside the line of a repository that is not signed in.
+    w = World("problem-two", real=True)
+    w.script("cpu")
+    repo = os.path.join(w.dir, "repo")
+    subprocess.run(["git", "init", "-q", repo], check=True, env=w.env())
+    write(os.path.join(repo, ".ergana"), "workspace = acme\n")
+    write(os.path.join(w.folder, MACHINE + ".problem"), "port 47615\n")
+    got, _ = run_hook(w, "session-context.sh", cwd=repo)
+    lines = (message(got) or "").splitlines()
+    check("two things to tell: a line each", len(lines) == 2 and "acme" in lines[0] and "47615" in lines[1], got)
+    wait_for(w.hello)
+    stop_held(w)
+
+
+@group
+def turn_end():
+    """inbox.sh, at the end of a turn: a session open before the first widget was installed is registered then."""
+    def counted(w):
+        """Python runs of the helper from here on, one line each in `python`."""
+        python = os.path.join(w.bin, "python3")
+        os.remove(python)
+        write(python, '#!/bin/sh\ncase "$*" in *widgets-helper.py*) echo "$*" >>"$HOME/python" ;; esac\n'
+              'case "$*" in *"widgets-helper.py session"*) sleep "${SLOWLY:-0}" ;; esac\nexec "%s" "$@"\n'
+              % os.path.realpath(sys.executable), 0o700)
+        return lambda: [l for l in read(os.path.join(w.home, "python")).splitlines() if " session " in l]
+    name = "%s.%d.session" % (MACHINE, os.getpid())
+    w = World("turn", real=True)
+    ran = counted(w)
+    got, _ = run_hook(w, "inbox.sh")
+    time.sleep(0.5)
+    check("with no widget: nothing runs, no folder, no file", (got.returncode, got.stdout, got.stderr, ran()) == (0, "", "", [])
+          and not os.path.exists(os.path.join(w.home, ".ergana")), (got, ran()))
+    w.script("cpu")  # installed while the session is open
+    got, seconds = run_hook(w, "inbox.sh", SLOWLY="4")
+    check("a widget installed since: the turn's end registers the session and starts the helper", wait_for(w.hello)
+          and name in files(w), files(w))
+    check("the hook does not wait for it, says nothing and wakes nobody", (got.returncode, got.stdout, got.stderr) == (0, "", "")
+          and seconds < 3, (got, seconds))
+    for _ in range(2):
+        run_hook(w, "inbox.sh")
+    time.sleep(0.5)
+    check("a session that has its file: the next turns run nothing", len(ran()) == 1, ran())
+    run_hook(w, "session-context.sh")
+    check("a session's start registers it whatever is there: it may bring a newer plugin", wait_for(lambda: len(ran()) == 2), ran())
+    stop_held(w)
+
+    # A session whose listener already runs, as most do, is registered all the same.
+    w = World("turn-listens", real=True)
+    w.script("cpu")
+    data, listener = os.path.join(w.dir, "data"), claude()
+    try:
+        write(os.path.join(data, "inbox", "abc-1.key"), "k" * 43 + "\n")
+        write(os.path.join(data, "inbox", "abc-1.pid"), "%d\n" % listener.pid)
+        got, _ = run_hook(w, "inbox.sh", CLAUDE_PLUGIN_DATA=data)
+        check("so is one whose listener runs already", got.returncode == 0 and wait_for(w.hello) and name in files(w), (got, files(w)))
+        check("and that listener is left alone", listener.poll() is None and read(os.path.join(data, "inbox", "abc-1.pid")) == "%d\n" % listener.pid)
+    finally:
+        stop_held(w)
+        ended(listener)
+
+
 # ---- what no test above can see from outside
 
 def module():
@@ -1247,7 +1738,7 @@ def constants():
     auth = read(os.path.join(SCRIPTS, "ergana-auth.py"))
     check("the port, the origin and the times of the contract", m.settings({}) == {
         "origin": "https://app.ergana.ai", "port": 47615, "headers": 5, "answer": 8, "sign_in": 6, "run": 60, "kill": 2,
-        "kept": 60, "tick": 60, "idle": 600}, m.settings({}))
+        "kept": 60, "tick": 60, "idle": 600, "hello": 2}, m.settings({}))
     check("the origin is ergana-auth.py's", 'PROD_ORIGIN = "%s"' % m.settings({})["origin"] in auth)
     set_outside = {"ERGANA_ORIGIN": "http://127.0.0.1:1", "ERGANA_WIDGETS_TEST": '{"port": 1, "answer": 1}'}
     check("no setting changes them outside the tests", m.settings(set_outside) == m.settings({}), m.settings(set_outside))
@@ -1277,6 +1768,9 @@ def nothing_written():
                 if "FIGURES" in text and name not in ("read.py",):
                     found.append(path)
     check("no file holds a ticket, a run id, a sign-in or a figure", found == [], found)
+    errors = [os.path.basename(w.dir) for w in worlds if os.path.isdir(w.folder) and not os.path.basename(w.dir).startswith("error-")
+              and any(read(os.path.join(w.folder, name)).startswith("error") for name in os.listdir(w.folder) if name.endswith(".problem"))]
+    check("no helper met an error nobody expected", errors == [], errors)
     said = {w.dir: read(os.path.join(w.dir, "out")) + read(os.path.join(w.dir, "err")) for w in worlds}
     check("no helper ever wrote a word", not any(said.values()), {k: v[-600:] for k, v in said.items() if v})
 

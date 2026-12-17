@@ -3,23 +3,26 @@
 scripts they installed (~/.ergana/widgets/<read>/read.py) and answers Ergana's page alone, for that person alone.
 Its contract is the server's docs/widgets.md, part two; "section" below means that part's.
 
-    widgets-helper.py session <pid>   a session's side (session-context.sh, in the background): registers the session
+    widgets-helper.py session <pid>   a session's side (widgets-session.sh, in the background): registers the session
                                       of the Claude whose process id is <pid>, starts the helper when the port is
                                       free, replaces one of an older plugin
+    widgets-helper.py problem         prints what kept the helper from running, a line for the person, and forgets it
+                                      (session-context.sh, at the next session's start)
     widgets-helper.py serve           the helper itself, on 127.0.0.1:47615
     widgets-helper.py check           the helper's own: asks Ergana whether a ticket is the person's. The ticket and
                                       the sign-in come on standard input, never on a command line
 
 No figure leaves the computer. A script runs only for a request that passed, in this order, the Host, the Origin, the
-read, the query and the ticket, and only from a file nobody else can write. Nothing is logged, but for one line on
-standard error when the port is taken.
+read, the query and the ticket, and only from a file nobody else can write. Nothing is logged. What keeps the helper
+from running is left for the person (`leave`): the port's number, the folder, or the name of an error's type, never its
+text.
 
 One thread sleeps until a connection, a process or a time: at rest the helper wakes once a minute. The call to Ergana
 is a process of its own, so that the helper never holds a TLS library and a call that hangs is simply stopped.
 
 Python 3.9, standard library only, run as `python3 -I`. The origin, the port and the times are fixed; ERGANA_ORIGIN and
 ERGANA_WIDGETS_TEST (a JSON object: `port`, and the times of TIMES) are read only with ERGANA_AUTH_TEST=1, which never
-reaches production.
+reaches production. ERGANA_WIDGETS_NAMES is how `session` gives `serve` the names the computer has had.
 """
 import base64
 import errno
@@ -45,15 +48,18 @@ ADDRESS = "127.0.0.1"
 PORT = 47615
 CHECK_PATH = "/v1/dashboard/own/ticket/check"
 #: Seconds (section 1 and 6): headers complete, a request answered, a sign-in taken, a script stopped, SIGKILL after
-#: SIGTERM, an answer kept, the sessions looked at, and the helper stopped after the last session.
-TIMES = {"headers": 5, "answer": 8, "sign_in": 6, "run": 60, "kill": 2, "kept": 60, "tick": 60, "idle": 600}
+#: SIGTERM, an answer kept, the sessions looked at, the helper stopped after the last session, and what holds the port
+#: asked who it is.
+TIMES = {"headers": 5, "answer": 8, "sign_in": 6, "run": 60, "kill": 2, "kept": 60, "tick": 60, "idle": 600, "hello": 2}
 #: The second argument of `ergana-auth.py header`: its own budget.
 SIGN_IN_BUDGET = "6"
 #: An answer leaves this long before its time is up, so that it is there in time.
 EARLY = 0.05
 #: A page that does not take its answer is let go after this many seconds.
 SEND = 10
+#: Scripts at once; and sign-ins and calls to Ergana at once, which a forged ticket costs too: only Ergana can tell.
 PLACES = 4
+ASKS = 4
 MAX_HEAD = 16 * 1024
 MAX_ANSWER = 1024 * 1024
 MAX_TICKET = 2048
@@ -75,6 +81,11 @@ MOMENT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0
 #: Where a computer keeps its time zone database.
 ZONES = ("/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo")
 SESSION_FILE = re.compile(r"(.+)\.([1-9][0-9]*)\.session", re.S)
+#: A process that started this long after its session's file was written is another one: the two clocks' difference.
+CLOCKS = 5
+ETIME = re.compile(r"(?:(?:([0-9]+)-)?([0-9]{1,2}):)?([0-9]{1,2}):([0-9]{1,2})")
+RUN = re.compile(r"[A-Za-z0-9_-]{16,64}")
+PROBLEM = re.compile(r"(?:port [0-9]{1,5}|folder|error [A-Za-z0-9_]{1,64})\n")
 HELPER_LINE = re.compile(r"(^|[ /])widgets-helper\.py serve$")
 REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
            421: "Misdirected Request", 431: "Request Header Fields Too Large", 500: "Internal Server Error",
@@ -155,36 +166,110 @@ def file_problem(widgets, read):
 
 
 def helper_folder():
-    """~/.ergana/helper, 0700, made when it is missing; never through a link, never another person's."""
+    """~/.ergana/helper, 0700, made when it is missing; None when it cannot be used: a link, another person's, a folder
+    that cannot be made."""
     path = os.path.join(ergana_folder(), "helper")
     try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    found = os.lstat(path)
-    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
-        raise OSError(errno.EPERM, "not the person's own folder")
-    if stat.S_IMODE(found.st_mode) != 0o700:
-        os.chmod(path, 0o700)
-    return path
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        found = os.lstat(path)
+        if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+            return None
+        if stat.S_IMODE(found.st_mode) != 0o700:
+            os.chmod(path, 0o700)
+        return path
+    except OSError:
+        return None
+
+
+def put(path, text):
+    """Writes a file, 0600, whole or not at all, never through a link. Whether it is written."""
+    new = "%s.%d" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as f:
+            f.write(text)
+        os.replace(new, path)
+        return True
+    except OSError:
+        return False
 
 
 def helper_file(folder, name):
-    """The file of the helper of the computer `name`: its process id and its plugin's version."""
+    """The file of the helper of the computer `name`: its process id, its plugin's version and the names the computer
+    has had, `name` included: the sessions registered under each are its own."""
     return os.path.join(folder, file_name(name, ".json"))
 
 
 def read_helper_file(path):
-    """(process id, version) of a helper's file, or (None, None)."""
+    """(process id, version, names) of a helper's file, or (None, None, [])."""
     try:
         with open(path, encoding="utf-8") as f:
             held = json.load(f)
         if type(held["pid"]) is int and held["pid"] > 1 and isinstance(held["version"], str):
-            return held["pid"], held["version"]
+            return held["pid"], held["version"], [name for name in held.get("names", []) if isinstance(name, str)]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return None, None
+    return None, None, []
 
+
+# ---- what keeps the helper from running, for the person
+
+def problem_files():
+    """Where it is left, for this computer: beside the helper's file and, when that folder cannot be used, in the
+    plugin's data folder."""
+    name = file_name(machine(), ".problem")
+    folder, data = helper_folder(), os.environ.get("CLAUDE_PLUGIN_DATA")
+    return ([os.path.join(folder, name)] if folder else []) + ([os.path.join(data, "widgets-" + name)] if data else [])
+
+
+def leave(*words):
+    """Leaves one of PROBLEM for the next session's start to show. With neither folder, there is nowhere to say it."""
+    for path in problem_files():
+        if put(path, " ".join(words) + "\n"):
+            return
+
+
+def left(path):
+    """(what, its value) of a file `leave` wrote, or (None, "")."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(100)
+    except (OSError, ValueError):
+        return None, ""
+    what, _, value = text.strip().partition(" ")
+    return (what, value) if PROBLEM.fullmatch(text) else (None, "")
+
+
+def forget(*whats):
+    """Drops what was left: these, or anything."""
+    for path in problem_files():
+        if not whats or left(path)[0] in whats:
+            try:
+                os.remove(path)
+            except OSError:
+                pass  # none there
+
+
+def tell():
+    """`problem`: what was left, a line each, once."""
+    lines = []
+    for what, value in map(left, problem_files()):
+        if what == "port":
+            lines.append(say("widgets.problem_port") % (int(value), int(value)))
+        elif what == "folder":
+            lines.append(say("widgets.problem_folder"))
+        elif what == "error":
+            lines.append(say("widgets.problem_error") % value)
+    sys.stdout.buffer.write("".join(line + "\n" for line in lines).encode("utf-8"))
+    sys.stdout.flush()
+    forget()
+    return 0
+
+
+# ---- the port and the processes
 
 def listen(port):
     """A socket that listens on the port, or OSError (EADDRINUSE: it is taken)."""
@@ -200,6 +285,32 @@ def listen(port):
     return s
 
 
+def holder(found, folder):
+    """Who listens on the port: "helper", Ergana's (this computer's, or a container's whose port the editor forwards
+    here), "other", or None: nobody, or one that is just leaving. Asked /hello once, as the page does; this computer's
+    own, when it is too busy to answer in time, is known by its file."""
+    until, got = time.monotonic() + found["hello"], b""
+    try:
+        with socket.create_connection((ADDRESS, found["port"]), timeout=found["hello"]) as s:
+            s.sendall(("GET /hello HTTP/1.1\r\nHost: %s:%d\r\nOrigin: %s\r\n\r\n"
+                       % (ADDRESS, found["port"], found["origin"])).encode("ascii"))
+            while len(got) <= MAX_HEAD:
+                s.settimeout(max(until - time.monotonic(), 0.001))
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+        head, _, body = got.partition(b"\r\n\r\n")
+        says = json.loads(body.decode("utf-8"))
+        if head.startswith(b"HTTP/1.1 200 ") and RUN.fullmatch(says["run"]) and isinstance(says["machine"], str):
+            return "helper"
+    except (ConnectionRefusedError, ConnectionResetError):
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return "helper" if is_helper(read_helper_file(helper_file(folder, machine()))[0]) else "other"
+
+
 def lives(pid):
     """Whether a process of this person runs. A zombie does not (a container's first process may never reap it), nor
     does another person's process that took the number since."""
@@ -212,6 +323,41 @@ def lives(pid):
             return f.read().rsplit(b")", 1)[1].split()[0] not in (b"Z", b"X")
     except (OSError, IndexError):
         return True  # no /proc (macOS): a zombie counts until its parent reaps it
+
+
+def ps(column, pid):
+    """One column of ps for a process, or an empty text."""
+    try:
+        return subprocess.run(["ps", "-ww", "-o", column, "-p", str(pid)], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=5).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def elapsed(text):
+    """The seconds of ps's `etime`, [[days-]hours:]minutes:seconds, or None."""
+    m = ETIME.fullmatch(text)
+    return m and sum(int(n or 0) * seconds for n, seconds in zip(m.groups(), (86400, 3600, 60, 1)))
+
+
+def started(pid):
+    """When a process started, by this computer's clock, or None where it cannot be read."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            ticks = int(f.read().rsplit(b")", 1)[1].split()[19])
+        return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, AttributeError):
+        since = elapsed(ps("etime=", pid))  # no /proc (macOS)
+        return None if since is None else time.time() - since
+
+
+def is_session(path, pid):
+    """Whether the process is the session that wrote the file `path`. One that started after it took the number since:
+    the computer or the container started again. Where its start cannot be read, the number alone tells."""
+    if not lives(pid):
+        return False
+    start = started(pid)
+    return start is None or start <= os.stat(path).st_mtime + CLOCKS
 
 
 # ---- what a request says (sections 2, 3 and 5)
@@ -376,11 +522,13 @@ class Loop:
 
     @staticmethod
     def call(callback):
-        """Calls it; whether it went well. A failure is said nowhere: its text could hold what is never logged."""
+        """Calls it; whether it went well. The person is told an error's type, never its text: it could hold what is
+        never logged."""
         try:
             callback()
             return True
-        except Exception:
+        except Exception as e:
+            leave("error", type(e).__name__)
             return False
 
     def turn(self):
@@ -491,7 +639,7 @@ class Connection:
     def __init__(self, helper, sock):
         sock.setblocking(False)
         self.helper, self.loop, self.sock = helper, helper.loop, sock
-        self.data, self.bodyless = b"", False
+        self.data, self.bodyless, self.until = b"", False, None
         self.timer = self.loop.at(helper.times["headers"], self.close)
         helper.connections.add(self)
         self.loop.watch(sock, READ, self.read)
@@ -514,6 +662,7 @@ class Connection:
             self.data = b""  # anything after the head, a body or another request, is never looked at
             self.bodyless = asked[0] == "HEAD"
             self.loop.drop(self.timer)
+            self.until = time.monotonic() + self.helper.times["answer"]
             self.timer = self.loop.at(self.helper.times["answer"] - EARLY, self.late)
             self.loop.watch(self.sock, READ, self.left)
             self.helper.serve(self, *asked)
@@ -597,44 +746,58 @@ class Request:
 
 
 class Check:
-    """The sign-in and Ergana's check of one ticket, shared by the requests that carry it while it runs (section 5,
-    step 4). Its verdict: True, a Refused, or None when nobody can say now."""
+    """The sign-in and Ergana's check of one ticket, shared by the requests that carry it while it waits its turn and
+    runs (section 5, step 4). Its verdict: True, a Refused, or None when nobody can say now. Its place, one of ASKS, is
+    its process's: the sign-in, then the call."""
 
     def __init__(self, helper, key, ticket, says):
         self.helper, self.loop, self.key, self.ticket, self.says = helper, helper.loop, key, ticket, says
-        self.waiting, self.settled, self.call = [], False, None
-        self.until = time.monotonic() + helper.times["answer"]  # the eight seconds of the request that began it
-        self.timer = self.loop.at(helper.times["sign_in"], self.slow)
+        self.waiting, self.settled, self.call, self.timer = [], False, None, None
+
+    def wanted(self):
+        """Whether a page still waits for it."""
+        return any(not request.connection.gone() for request in self.waiting)
 
     def start(self):
+        self.timer = self.loop.at(self.helper.times["sign_in"], self.slow)
+        self.sign_in = self.child([os.path.join(HERE, "ergana-auth.py"), "header", self.says["s"], SIGN_IN_BUDGET],
+                                  b"", self.signed_in)
+
+    def child(self, command, given, ended):
+        """Its next process, in a place, or None: it cannot be started."""
         try:
-            self.sign_in = Child(self.loop, [sys.executable, "-I", os.path.join(HERE, "ergana-auth.py"), "header",
-                                             self.says["s"], SIGN_IN_BUDGET], b"", 65536, self.signed_in)
+            child = Child(self.loop, [sys.executable, "-I"] + command, given, 65536, ended)
         except OSError:
             self.settle(None)
+            return None
+        self.helper.asking += 1
+        return child
 
     def slow(self):
-        # SIGTERM to that process alone, never SIGKILL: between the renewal of a sign-in and its store it ignores
-        # SIGTERM, and stopping it, or the `security` it runs, would lose the new one. It then ends by itself.
-        self.sign_in.process.send_signal(signal.SIGTERM)
+        # SIGTERM to all of it, the `security` that waits for a locked Keychain included, never SIGKILL: between the
+        # renewal of a sign-in and its store both ignore SIGTERM (ergana-auth.py), for stopping either would lose the
+        # new one. They then end by themselves.
+        signal_group(self.sign_in.pid, signal.SIGTERM)
         self.settle(None)
 
     def signed_in(self, code, output):
-        if self.settled:
-            return
-        self.loop.drop(self.timer)
-        token = output.strip()
+        self.helper.asking -= 1
+        if not self.settled:
+            self.loop.drop(self.timer)
+            self.ask(code, output.strip())  # before the next one has the place
+        self.helper.next_checks()
+
+    def ask(self, code, token):
         if code != 0 or not token:
             self.settle(Refused(401, "not_signed_in"))
             return
-        left = self.until - time.monotonic()
+        if not self.wanted():
+            self.settle(None)
+            return
+        left = max(request.connection.until for request in self.waiting) - time.monotonic()
         self.timer = self.loop.at(left, self.late)
         given = {"ticket": self.ticket, "helper": self.helper.run, "sign_in": token.decode("latin-1"), "seconds": left}
-        try:
-            self.call = Child(self.loop, [sys.executable, "-I", SELF, "check"],
-                              json.dumps(given).encode("ascii"), 65536, self.answered)
-        except OSError:
-            self.settle(None)
+        self.call = self.child([SELF, "check"], json.dumps(given).encode("ascii"), self.answered)
 
     def late(self):
         self.stop()
@@ -645,6 +808,11 @@ class Check:
             self.call.process.kill()
 
     def answered(self, code, output):
+        self.helper.asking -= 1
+        self.judge(code, output)
+        self.helper.next_checks()
+
+    def judge(self, code, output):
         try:
             status, yes = json.loads(output) if code == 0 else (None, None)
         except (ValueError, TypeError):
@@ -708,7 +876,7 @@ class Run:
 
 
 class Helper:
-    def __init__(self, found, listener):
+    def __init__(self, found, listener, folder, names):
         self.origin, self.times, self.listener = found["origin"], found, listener
         self.host = "%s:%d" % (ADDRESS, found["port"])
         self.widgets = os.path.join(ergana_folder(), "widgets")
@@ -716,17 +884,21 @@ class Helper:
         self.loop = Loop(found["kill"])
         self.loop.on_stop = self.stop
         self.connections, self.stopping = set(), False
-        self.checks, self.held = {}, {}
+        self.checks, self.turns, self.asking, self.held = {}, deque(), 0, {}
         self.runs, self.queue, self.running, self.kept = {}, deque(), 0, {}
-        self.folder, self.version = helper_folder(), version()
-        self.name, self.names, self.alone = None, set(), None
-        self.name_file()
-        self.tick()
-        self.welcome()
+        self.folder, self.version = folder, version()
+        self.name, self.names, self.known, self.alone = None, set(names), set(), None
 
     def work(self):
+        """Answers until it is stopped. Whether it could: not when its own file cannot be written."""
+        if not self.name_file():
+            return False
+        forget()
+        self.tick()
+        self.welcome()
         while not self.stopping or self.running or self.loop.groups:
             self.loop.turn()
+        return True
 
     # ---- connections and routes
 
@@ -778,12 +950,20 @@ class Helper:
         if key in self.held:  # its expiry was looked at: it is the ticket's own
             self.passed(request)
             return
-        if key in self.checks:
-            self.checks[key].waiting.append(request)
-            return
-        check = self.checks[key] = Check(self, key, ticket, says)
+        check = self.checks.get(key)
+        if not check:
+            check = self.checks[key] = Check(self, key, ticket, says)
+            self.turns.append(check)
         check.waiting.append(request)
-        check.start()
+        self.next_checks()
+
+    def next_checks(self):
+        """Starts the checks whose turn it is, in the order of arrival; one no page waits for any more is dropped."""
+        for check in [c for c in self.turns if not c.wanted()]:
+            self.turns.remove(check)
+            check.settle(None)
+        while self.turns and self.asking < ASKS and not self.stopping:
+            self.turns.popleft().start()
 
     def checked(self, check, verdict):
         del self.checks[check.key]
@@ -849,18 +1029,16 @@ class Helper:
     # ---- the sessions, and the end
 
     def name_file(self):
-        """This helper's file, under the computer's name of now: a Mac changes it with its network."""
+        """This helper's file, under the computer's name of now: a Mac changes it with its network. Whether it is
+        written."""
         name = machine()
         if name == self.name:
-            return
+            return True
         self.remove_file()
-        self.name = name
         self.names.add(file_name(name, ""))
-        path = helper_file(self.folder, name)
-        new = "%s.%d" % (path, os.getpid())
-        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as f:
-            json.dump({"pid": os.getpid(), "version": self.version}, f)
-        os.replace(new, path)
+        says = {"pid": os.getpid(), "version": self.version, "names": sorted(self.names)}
+        self.name = name if put(helper_file(self.folder, name), json.dumps(says)) else None
+        return self.name is not None
 
     def remove_file(self):
         if self.name and read_helper_file(helper_file(self.folder, self.name))[0] == os.getpid():
@@ -878,24 +1056,28 @@ class Helper:
         elif time.monotonic() - self.alone >= self.times["idle"]:
             self.stop()
             return
-        self.name_file()
+        if not self.name_file():
+            leave("folder")
 
     def sessions(self):
         """Whether a session of this computer runs; the files of those that ended are removed, never another
-        computer's (the folder may be shared with a container)."""
-        running = False
+        computer's (the folder may be shared with a container). A process's start is looked at once, the first time: a
+        number is not given again within a minute, and a laptop that slept may have moved a container's clock."""
+        running = set()
         try:
             for name in os.listdir(self.folder):
                 m = SESSION_FILE.fullmatch(name)
                 if not m or m.group(1) not in self.names:
                     continue
-                if lives(int(m.group(2))):
-                    running = True
+                path, pid = os.path.join(self.folder, name), int(m.group(2))
+                if lives(pid) if name in self.known else is_session(path, pid):
+                    running.add(name)
                 else:
-                    os.remove(os.path.join(self.folder, name))
+                    os.remove(path)
         except OSError:
             pass  # the folder is gone: no session in it
-        return running
+        self.known = running
+        return bool(running)
 
     def stop(self):
         """Nothing more is taken; the running scripts are stopped as at sixty seconds. A page whose request is cut
@@ -915,21 +1097,30 @@ class Helper:
         self.remove_file()
 
 
-# ---- the three commands
+# ---- the commands
 
 def serve(found):
     os.umask(0o077)
     if not installed(os.path.join(ergana_folder(), "widgets")):
         return 0
+    folder = helper_folder()
+    if not folder:
+        leave("folder")
+        return 1
     try:
         listener = listen(found["port"])
     except OSError as e:
-        if e.errno == errno.EADDRINUSE:
-            sys.stderr.write(say("widgets.port_taken") % found["port"] + "\n")
+        if e.errno != errno.EADDRINUSE:
+            raise
+        sys.stderr.write(say("widgets.port_taken") % found["port"] + "\n")
+        if holder(found, folder) != "helper":
+            leave("port", str(found["port"]))
         return 1
     os.chdir("/")  # the folder it was started from is not its own to hold
-    Helper(found, listener).work()
-    return 0
+    if Helper(found, listener, folder, json.loads(os.environ.get("ERGANA_WIDGETS_NAMES") or "[]")).work():
+        return 0
+    leave("folder")
+    return 1
 
 
 def say(key):
@@ -975,20 +1166,12 @@ def command_line(pid):
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             return f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
     except OSError:
-        pass
-    try:
-        return subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=5).stdout.decode("utf-8", "replace").strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+        return ps("command=", pid)
 
 
-def is_free(port):
-    try:
-        listen(port).close()
-        return True
-    except OSError:
-        return False
+def is_helper(pid):
+    """Whether a helper's file names a process that is one, and not what has the number since."""
+    return bool(pid and HELPER_LINE.search(command_line(pid)))
 
 
 def older(theirs, ours):
@@ -999,14 +1182,16 @@ def older(theirs, ours):
     return bool(a and b and a < b)
 
 
-def replace(found, folder):
+def replace(found, folder, pid, theirs):
     """Stops this computer's helper when it is an older plugin's; whether the port is free then."""
-    pid, theirs = read_helper_file(helper_file(folder, machine()))
-    if not pid or not older(theirs, version()) or not HELPER_LINE.search(command_line(pid)):
+    if not pid or not older(theirs, version()) or not is_helper(pid):
         return False
-    os.kill(pid, signal.SIGTERM)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # it has just ended by itself
     until = time.monotonic() + found["kill"] + 3
-    while not is_free(found["port"]):
+    while holder(found, folder):
         if time.monotonic() > until:
             return False
         time.sleep(0.05)
@@ -1018,22 +1203,39 @@ def session(found, claude):
     if claude <= 1 or not installed(os.path.join(ergana_folder(), "widgets")):
         return 0
     folder = helper_folder()
-    mine = os.path.join(folder, file_name(machine(), ".%d.session" % claude))
-    os.close(os.open(mine, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
-    if is_free(found["port"]) or replace(found, folder):
-        subprocess.Popen([sys.executable, "-I", SELF, "serve"], cwd="/", start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Written again when it is there: its date is this session's, not that of one long gone with the same number.
+    if not folder or not put(os.path.join(folder, file_name(machine(), ".%d.session" % claude)), ""):
+        leave("folder")
+        return 1
+    pid, theirs, names = read_helper_file(helper_file(folder, machine()))
+    who = holder(found, folder)
+    if who and not replace(found, folder, pid, theirs):
+        if who == "helper":
+            forget("port", "folder")
+        else:
+            leave("port", str(found["port"]))
+        return 0
+    subprocess.Popen([sys.executable, "-I", SELF, "serve"], cwd="/", start_new_session=True,
+                     env=dict(os.environ, ERGANA_WIDGETS_NAMES=json.dumps(names)),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return 0
 
 
 def main(args):
-    if args == ["serve"]:
-        return serve(settings(os.environ))
+    if args == ["problem"]:
+        return tell()
+    found = settings(os.environ)
     if args == ["check"]:
-        return check_ticket(settings(os.environ))
-    if len(args) == 2 and args[0] == "session" and re.fullmatch("[0-9]{1,10}", args[1]):
-        return session(settings(os.environ), int(args[1]))
-    sys.stderr.write("usage: widgets-helper.py <serve | session <pid>>\n")
+        return check_ticket(found)
+    try:
+        if args == ["serve"]:
+            return serve(found)
+        if len(args) == 2 and args[0] == "session" and re.fullmatch("[0-9]{1,10}", args[1]):
+            return session(found, int(args[1]))
+    except Exception as e:
+        leave("error", type(e).__name__)
+        return 1
+    sys.stderr.write("usage: widgets-helper.py <serve | session <pid> | problem>\n")
     return 2
 
 

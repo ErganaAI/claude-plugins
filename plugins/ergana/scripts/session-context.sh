@@ -46,17 +46,14 @@ cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/texts.sh"
 
-# The Dashboard's widgets (widgets-helper.py): with one widget's script at least installed on this computer, the session
-# is registered and the helper that answers Ergana's page is started, in the background, detached (3>&-: the hook's own
-# standard output, kept above, is not its to hold). Without one, nothing runs.
-for script in "${HOME:-/nonexistent}"/.ergana/widgets/*/read.py; do
-  [ -e "$script" ] || continue
-  . "$here/claude-process.sh"
-  claude_process
-  [ -z "$owner" ] ||
-    (nohup python3 -I "$here/widgets-helper.py" session "$owner" </dev/null >/dev/null 2>&1 3>&- &) >/dev/null 2>&1
-  break
-done
+# The Dashboard's widgets (widgets-session.sh): what kept their helper from running the last time is told to the person,
+# once, beside the line of a missing sign-in; then the session is registered and the helper started, in the background.
+. "$here/widgets-session.sh"
+widgets=
+if widgets_installed; then
+  widgets_problem "$here"
+  widgets_session "$here"
+fi
 
 # The repository's workspace and its source, and the sign-in offer.
 workspace_lines() {
@@ -96,6 +93,8 @@ workspace_lines() {
   fi
 }
 workspace_lines
+[ -z "$widgets" ] || notice="${notice:+$notice
+}$widgets"
 [ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$pack_install" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,

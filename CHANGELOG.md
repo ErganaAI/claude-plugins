@@ -4,7 +4,8 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.35.0 (2026-12-17)
 
-- The Dashboard's widgets can show figures read on your own computer: with a widget's script installed, a small helper answers Ergana's page, for you alone. No figure leaves the computer.
+- The Dashboard's widgets can show figures read on your own computer: with a widget's script installed, a small helper answers Ergana's page, for you alone, and no figure leaves the computer.
+- If that helper cannot run, your next session says why and what to do.
 
 ## 0.33.0 (2026-12-16)
 

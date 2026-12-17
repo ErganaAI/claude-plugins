@@ -257,6 +257,18 @@ MESSAGES = {
         "en": 'Ergana › port %d on 127.0.0.1 is taken: the widgets helper did not start',
         "fr": "Ergana › le port %d de 127.0.0.1 est pris : l'assistant des widgets n'a pas démarré",
     },
+    'widgets.problem_error': {
+        "en": 'Ergana › The helper of the Dashboard widgets met an unexpected error (%s). Starting a new session is enough in most cases; if this line comes back, report it to Ergana.',
+        "fr": "Ergana › L'assistant des widgets de Dashboard a rencontré une erreur inattendue (%s). Ouvrir une nouvelle session suffit dans la plupart des cas ; si cette ligne revient, la signaler à Ergana.",
+    },
+    'widgets.problem_folder': {
+        "en": 'Ergana › Dashboard cannot read the widgets of this computer: their helper cannot use the folder ~/.ergana/helper. It has to be a real folder (not a link) that belongs to this account and can be written in: correct it or remove it, then start a new session.',
+        "fr": "Ergana › Dashboard ne peut pas lire les widgets de cet ordinateur : leur assistant ne peut pas utiliser le dossier ~/.ergana/helper. Ce doit être un vrai dossier (pas un lien), qui appartient à ce compte et ouvert en écriture : le corriger ou le supprimer, puis ouvrir une nouvelle session.",
+    },
+    'widgets.problem_port': {
+        "en": 'Ergana › Dashboard cannot read the widgets of this computer: another program uses port %d, so their helper did not start. Close that program (lsof -i :%d names it), then start a new session.',
+        "fr": "Ergana › Dashboard ne peut pas lire les widgets de cet ordinateur : un autre programme utilise le port %d, leur assistant n'a donc pas démarré. Fermer ce programme (lsof -i :%d le nomme), puis ouvrir une nouvelle session.",
+    },
 }
 
 

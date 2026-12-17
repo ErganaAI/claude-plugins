@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sourced by inbox.sh (the session's listener) and session-context.sh (the widgets' helper): the Claude a hook works
+# Sourced by inbox.sh (the session's listener) and widgets-session.sh (the widgets' helper): the Claude a hook works
 # for, never found by a process name, and whether a process runs.
 
 # process <pid>: sets $p_state, $p_parent and $p_command, all empty when there is no such process or it cannot be
