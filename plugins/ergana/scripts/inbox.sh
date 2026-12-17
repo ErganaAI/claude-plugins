@@ -36,23 +36,9 @@ pause=${ERGANA_INBOX_PAUSE:-2}
 backoff=${ERGANA_INBOX_BACKOFF:-5}
 cap=300
 
-# Whether a process runs: a zombie does not (kill -0 says it does, and a container's first process may never
-# reap it). Where ps is missing or does not take these options (busybox, Git Bash), kill -0 alone.
-[ -n "$(ps -o stat= -p "$$" 2>/dev/null)" ] && looks=1 || looks=
-runs() {
-  kill -0 "$1" 2>/dev/null || return 1
-  [ -n "$looks" ] || return 0
-  case $(ps -o stat= -p "$1" 2>/dev/null) in '' | Z*) return 1 ;; esac
-}
-# The Claude this listener works for: its parent, or the parent of the shell that runs the hook's command;
-# empty when it cannot be known, and then never checked.
-owner=$PPID
-case $(ps -o comm= -p "$owner" 2>/dev/null) in
-  sh | -sh | */sh | bash | -bash | */bash | dash | */dash | zsh | -zsh | */zsh)
-    up=$(ps -o ppid= -p "$owner" 2>/dev/null | tr -d ' ')
-    [ "${up:-0}" -le 1 ] || owner=$up ;;
-esac
-{ [ -n "$looks" ] && [ "$owner" -gt 1 ] && runs "$owner"; } || owner=
+# runs, and the Claude this listener works for ($owner): empty when it cannot be known, and then never checked.
+. "$(cd "$(dirname "$0")" && pwd)/claude-process.sh"
+claude_process
 
 pidfile=$dir/$session.pid
 old=$(cat "$pidfile" 2>/dev/null)

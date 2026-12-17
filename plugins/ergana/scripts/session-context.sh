@@ -46,6 +46,18 @@ cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/texts.sh"
 
+# The Dashboard's widgets (widgets-helper.py): with one widget's script at least installed on this computer, the session
+# is registered and the helper that answers Ergana's page is started, in the background, detached (3>&-: the hook's own
+# standard output, kept above, is not its to hold). Without one, nothing runs.
+for script in "${HOME:-/nonexistent}"/.ergana/widgets/*/read.py; do
+  [ -e "$script" ] || continue
+  . "$here/claude-process.sh"
+  claude_process
+  [ -z "$owner" ] ||
+    (nohup python3 -I "$here/widgets-helper.py" session "$owner" </dev/null >/dev/null 2>&1 3>&- &) >/dev/null 2>&1
+  break
+done
+
 # The repository's workspace and its source, and the sign-in offer.
 workspace_lines() {
   [ -n "$cwd" ] && [ -d "$cwd" ] || return 0

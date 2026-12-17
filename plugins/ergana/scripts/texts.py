@@ -253,6 +253,10 @@ MESSAGES = {
         "en": 'Stop the ones no longer needed with TaskStop, or say in the final report why each kept one stays, for example "Storybook on :6012 kept for the mock-up pick".',
         "fr": "Arrêter ceux qui ne servent plus avec TaskStop, ou dire dans le rapport final pourquoi chacun reste, par exemple « Storybook sur :6012 gardé pour le choix de la maquette ».",
     },
+    'widgets.port_taken': {
+        "en": 'Ergana › port %d on 127.0.0.1 is taken: the widgets helper did not start',
+        "fr": "Ergana › le port %d de 127.0.0.1 est pris : l'assistant des widgets n'a pas démarré",
+    },
 }
 
 
