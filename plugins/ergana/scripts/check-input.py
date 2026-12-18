@@ -158,6 +158,17 @@ def judge_tokens(path, session, agent_id):
     return total
 
 
+def existing_units(folder, cwd):
+    """How many of the check's files got existing code (existing-code.py writes it beside their prepared diffs)."""
+    argv = [sys.executable, "-I", os.path.join(HERE, "existing-code.py"), "--cwd", cwd, "--folder", folder]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        units = json.loads(done.stdout).get("units")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return 0
+    return units if is_int(units) and units > 0 else 0
+
+
 def read(folder, name):
     try:
         with open(os.path.join(folder, name), encoding="utf-8") as handle:
@@ -235,6 +246,12 @@ def main(argv):
         except OSError:
             pass
         new["files"] = prepared["files"]
+        # Existing code is shown to the judge on this machine (check-work.py); Ergana is only told that it was, and
+        # only when it lists the field.
+        if "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", []) and existing_units(
+            folder, args.cwd
+        ):
+            new["existing_code"] = True
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -264,6 +281,18 @@ def main(argv):
                     " begin_check again."
                 )
         new.pop("code_nonce", None)
+        if os.path.exists(os.path.join(folder, "existing", "handed")):
+            # The judge was shown existing code, which never goes to Ergana: a verdict names one of the check's own
+            # files or none (the code could come back in the file of a verdict).
+            held = {f.get("path") for f in files if isinstance(f, dict)}
+            for verdict in new.get("verdicts") or []:
+                named = verdict.get("file") if isinstance(verdict, dict) else None
+                if isinstance(named, str) and named.removeprefix("./") not in held:
+                    return deny(
+                        f"Ergana's plugin refuses a verdict on {named[:200]}: it is not one of the files of this"
+                        " check. Existing code you were shown is never judged nor reported; name the changed file"
+                        " that repeats it or goes around it, and record the verdicts again."
+                    )
         new["files"] = files
         if "tokens" in server_fields(data, args.session, args.cwd).get("record_check", []):
             tokens = judge_tokens(args.transcript, args.session, args.agent_id)
