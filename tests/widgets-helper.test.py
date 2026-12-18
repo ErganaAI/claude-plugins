@@ -31,6 +31,8 @@ TMP = os.path.realpath(tempfile.mkdtemp())
 MACHINE = socket.gethostname()
 TOKEN = "SIGNIN-of-person-one"
 KEY = b"only Ergana holds it"
+#: The port of the plugin up to 0.36.0: a ticket for it names no port (`p`), and a helper that names none is on it.
+LEGACY_PORT = 47615
 failed, groups, worlds, tickets = [], [], [], []
 # The contract's times in seconds, shortened; a world changes the one it looks at.
 TIMES = {"headers": 0.6, "answer": 6, "sign_in": 5, "run": 20, "kill": 0.5, "kept": 20, "tick": 60, "idle": 600,
@@ -139,8 +141,10 @@ class Ergana:
                 head, payload, mac = asked["ticket"].split(".")
                 right = b64(hmac.new(KEY, (head + "." + payload).encode(), hashlib.sha256).digest())
                 says = json.loads(base64.urlsafe_b64decode(payload + "=="))
+                port = says.get("p", LEGACY_PORT)
                 if (self.headers["Authorization"] != "Bearer " + TOKEN or mac != right or says["u"] != "person-one"
-                        or says["t"] != "workspace-acme" or says["h"] != asked["helper"] or says["e"] <= time.time()):
+                        or says["t"] != "workspace-acme" or says["h"] != asked["helper"] or says["e"] <= time.time()
+                        or says.get("p") == LEGACY_PORT or port != asked.get("port", LEGACY_PORT)):
                     return self.reply(403, {"error": "ticket_refused"})
                 self.reply(200, {"expires_at": "x", "person": says["u"], "workspace": says["t"], "helper": says["h"]})
 
@@ -276,9 +280,13 @@ class World:
             return None
 
     def ticket(self, key=KEY, **change):
-        """A ticket no other test has: two of the same second are the same ticket."""
+        """A ticket no other test has, for this helper's port: two of the same second are the same ticket."""
+        return sign(dict(self.claims(), **change), key)
+
+    def claims(self, **change):
+        """What Ergana's ticket for this helper says: its port too, but LEGACY_PORT's, which a ticket never names."""
         body = {"u": "person-one", "t": "workspace-acme", "s": "acme", "h": self.run, "e": int(time.time()) + 600 + len(tickets)}
-        return sign(dict(body, **change), key)
+        return dict(body, **(dict(p=self.port) if self.port != LEGACY_PORT else {}), **change)
 
     def ask(self, target, ticket=None, method="GET", drop=(), timeout=15, **headers):
         """One request with the page's headers, changed by `headers` (None: left out)."""
@@ -445,7 +453,7 @@ def ticket():
     w = World("ticket")
     w.script("cpu")
     w.start()
-    body = {"u": "person-one", "t": "workspace-acme", "s": "acme", "h": w.run, "e": int(time.time()) + 600}
+    body = w.claims()
     good = sign(body)
     head, payload, mac = good.split(".")
     for name, value in {
@@ -464,6 +472,9 @@ def ticket():
         "another helper's run": "Bearer " + w.ticket(h="another-run-of-a-helper"),
         "a slug with a path": "Bearer " + w.ticket(s="../acme"), "a slug that is an option": "Bearer " + w.ticket(s="--acme"),
         "a slug and a new line": "Bearer " + w.ticket(s="acme\n"), "a short slug": "Bearer " + w.ticket(s="ac"),
+        "another port's": "Bearer " + w.ticket(p=w.port + 1), "a port that is text": "Bearer " + w.ticket(p=str(w.port)),
+        "a port that is true": "Bearer " + w.ticket(p=True), "the old port's, named": "Bearer " + w.ticket(p=LEGACY_PORT),
+        "the old port's, which names none": "Bearer " + sign({k: v for k, v in body.items() if k != "p"}),
     }.items():
         got = w.ask("/widgets/cpu?" + query(), Authorization=value)
         check("ticket, %s: 403" % name, got.is_(403, "ticket_refused"), got)
@@ -485,8 +496,9 @@ def ticket():
     check("the person's own: the script's answer", got.status == 200 and "label" in (got.json or {}), got)
     check("with one sign-in for the ticket's workspace, of 6 seconds", w.asked()[asked:] == ["header acme 6"], w.asked()[asked:])
     method, path, headers, sent = w.ergana.calls[-1]
-    check("and one check: the ticket and the run id, nothing else", len(w.ergana.calls) == calls + 1 and
-          (method, path, sent) == ("POST", "/v1/dashboard/own/ticket/check", {"ticket": good, "helper": w.run}), (path, list(sent)))
+    check("and one check: the ticket, the run id and the port it listens on, nothing else", len(w.ergana.calls) == calls + 1 and
+          (method, path, sent) == ("POST", "/v1/dashboard/own/ticket/check", {"ticket": good, "helper": w.run, "port": w.port}),
+          (path, list(sent)))
     check("carrying that sign-in", headers.get("Authorization") == "Bearer " + TOKEN, sorted(headers))
     given = json.loads(w.log()[-1]["given"])
     check("the workspace is the ticket's", given["workspace"] == "acme", given)
@@ -1281,7 +1293,8 @@ def sessions():
               (p.returncode, p.stdout + p.stderr) == (0, b"") and time.monotonic() - started < 5, p)
         w.run = wait_for(w.hello)
         first = wait_for(lambda: held(w))
-        check("the helper's file holds its process id, the plugin's version and the computer's name", sorted(first) == ["names", "pid", "version"]
+        check("the helper's file holds its process id, the plugin's version, the computer's name and its port",
+              sorted(first) == ["names", "pid", "port", "version"] and first["port"] == w.port
               and first["names"] == [MACHINE] and first["version"] == "0.35.0" and runs(first["pid"]), first)
         check("the session's file is named by the computer and its Claude, and empty", name in files(w)
               and os.path.getsize(os.path.join(w.folder, name)) == 0, files(w))
@@ -1497,6 +1510,46 @@ def moving():
         for pid in (old.get("pid"),):
             if pid and runs(pid):
                 os.kill(pid, signal.SIGKILL)
+        ended(one)
+
+
+@group
+def moving_unreleased():
+    """The port moved before the version did (main between two releases): the same version on another port gives way too,
+    and a helper an older session starts beside this one is stopped at this one's next tick."""
+    w = World("moving-same", tick=0.2)
+    w.script("cpu")
+    one = claude()
+    others = []
+    try:
+        old_port = free_port()
+        before = dict(w.times, port=old_port)
+        session(w, one.pid, "0.36.0", ERGANA_WIDGETS_TEST=json.dumps(before))
+        old = wait_for(lambda: held(w).get("port") == old_port and held(w)) or {}
+        session(w, one.pid, "0.36.0")
+        new = wait_for(lambda: held(w).get("port") == w.port and held(w)) or held(w)
+        check("the same version on another port: the one on the old port is stopped first", bool(old.get("pid"))
+              and wait_for(lambda: not runs(old["pid"]), 5) and new.get("pid") not in (None, old.get("pid")), (old, new))
+        # An older plugin's session starts its helper on the old port again, beside this one, and takes the file.
+        with open(os.path.join(w.dir, "again-err"), "ab") as err:
+            again = subprocess.Popen([sys.executable, "-I", w.plugin("0.35.0"), "serve"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=err, env=w.env(ERGANA_WIDGETS_TEST=json.dumps(before)))
+        others.append(again)
+        check("an older one started beside it is stopped at its next tick", wait_for(lambda: again.poll() is not None, 5),
+              again.poll())
+        check("and the file is this one's again", wait_for(lambda: held(w).get("pid") == new.get("pid"), 3), held(w))
+        newer = subprocess.Popen([sys.executable, "-I", w.plugin("0.37.0"), "serve"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=w.env(ERGANA_WIDGETS_TEST=json.dumps(before)))
+        others.append(newer)
+        wait_for(lambda: held(w).get("pid") == newer.pid, 3)
+        time.sleep(1)
+        check("a newer one on another port is never stopped by it", newer.poll() is None, newer.poll())
+    finally:
+        for p in others:
+            if p.poll() is None:
+                p.terminate()
+            p.wait(10)
+        stop_held(w)
         ended(one)
 
 
