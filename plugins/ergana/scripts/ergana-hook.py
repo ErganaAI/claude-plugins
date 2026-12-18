@@ -29,6 +29,12 @@ the token never follows a Location. Python 3.9, standard library only. The origi
 ERGANA_ORIGIN is read only with ERGANA_AUTH_TEST=1, which never reaches production: without a test
 ERGANA_ORIGIN (none, invalid, or on app.ergana.ai) the hook fails before anything is sent.
 
+Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
+Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
+{"through": <bool>} from the answer's structuredContent, and fails (exit 1, nothing on stdout) on anything else, so stop.sh
+falls back to its local refusal. `tools_list` (server-fields.py) prints which of the fields the plugin adds only for a newer
+Ergana each tool's schema lists, as {"<tool>": ["<field>", ...]}.
+
 Exit 0 with the text on stdout, or exit 1 with one line on stderr (at most 300 characters): the tool's own
 error text, the error_description of a JSON error body, or a fixed line saying the cause (English, or French
 when LANG starts with fr). No response content other than those is ever echoed. session_agent (a subagent's
@@ -494,6 +500,27 @@ def origin():
     return o
 
 
+#: The fields the plugin adds to the check's tools only for a server that lists them (server-fields.py).
+NEW_FIELDS = {"begin_check": ("existing_code",), "record_check": ("tokens",)}
+
+
+def stop_facts(arguments, hook, until):
+    """check_done's at_stop question: the hook's checkout's origin (whether it has one), branch and origin URL,
+    credentials dropped. Never a local path."""
+    arguments["at_stop"] = True
+    for key in [k for k in ("fingerprint", "start_fingerprint") if k in arguments]:
+        if not re.fullmatch(r"[0-9a-f]{64}" if key == "start_fingerprint" else r"[0-9a-f]{64}|unknown", str(arguments[key])):
+            del arguments[key]
+    cwd = hook.get("cwd")
+    found = checkout_of(cwd, until) if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    arguments["origin"] = bool(found and found[2])
+    # the same plain values as ergana-tools.sh gives the agent's own check_done
+    if found and found[1] and re.fullmatch(r"[A-Za-z0-9._/+@-]{1,255}", found[1]):
+        arguments["branch"] = found[1]
+    if found and found[2] and len(found[2]) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", found[2]):
+        arguments["repo"] = found[2]
+
+
 def dig(obj, path):
     for k in path.split("."):
         if not isinstance(obj, dict) or k not in obj:
@@ -598,6 +625,8 @@ def main():
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
     shell = pushed = None
+    stop_ask = tool == "check_done" and arguments.get("at_stop") == "true"
+    listing = tool == "tools_list"
     if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
         if arguments.get("agent_type") == "ergana:check":
             return 0  # the check agent's Bash is read-only already
@@ -641,6 +670,8 @@ def main():
             return 0
     elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
+    elif stop_ask:
+        stop_facts(arguments, hook, min(deadline, start + 3))
     elif tool == "subagent_stop":
         checkouts = finished_checkouts(arguments, sid, here, min(deadline, start + 15))
         if checkouts is None:
@@ -698,8 +729,9 @@ def main():
     left = deadline - time.monotonic()
     if left < MIN_LEFT:
         fail(say("hook.server_too_slow"))
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": tool, "arguments": arguments}}).encode()
+    call = {"method": "tools/list", "params": {}} if listing else \
+        {"method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    body = json.dumps(dict({"jsonrpc": "2.0", "id": 1}, **call)).encode()
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     del headers
     signal.signal(signal.SIGALRM, on_alarm)
@@ -746,6 +778,17 @@ def main():
     err = data.get("error") if isinstance(data, dict) else None
     if res is None and isinstance(err, dict) and isinstance(err.get("message"), str) and err["message"].strip():
         fail("Ergana › " + err["message"])  # a JSON-RPC error: the server's own message
+    if listing:
+        tools = res.get("tools") if isinstance(res, dict) else None
+        if not isinstance(tools, list):
+            fail(unreadable)
+        listed = {}
+        for t in tools:
+            props = ((t.get("inputSchema") or {}).get("properties") if isinstance(t, dict) else None)
+            if isinstance(t, dict) and t.get("name") in NEW_FIELDS and isinstance(props, dict):
+                listed[t["name"]] = [f for f in NEW_FIELDS[t["name"]] if f in props]
+        sys.stdout.write(json.dumps(listed))
+        return 0
     items = res.get("content") if isinstance(res, dict) else None
     # isError is optional in MCP, false by default
     if not isinstance(items, list) or not isinstance(res.get("isError", False), bool):
@@ -754,6 +797,13 @@ def main():
                      and isinstance(i.get("text"), str))
     if res.get("isError", False):
         fail(text or unreadable)
+    if stop_ask:  # the answer's own field: a "through" quoted in free text never counts
+        answered = res.get("structuredContent")
+        through = answered.get("through") if isinstance(answered, dict) else None
+        if not isinstance(through, bool):
+            fail(unreadable)
+        sys.stdout.write(json.dumps({"through": through}, separators=(",", ":")))
+        return 0
     if shell is not None and shell[0] == "push":
         text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"), start)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
