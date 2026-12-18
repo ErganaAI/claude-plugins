@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.37.0 (2026-12-18)
+
+- Ergana asks for the rules check once, when a change lands (its pull request is ready, or the work is finished without one): a stop while you work no longer costs your agent a turn.
+- The check no longer loads your CLAUDE.md. It is shown the closest existing code, found on your computer, which never leaves it.
+- Each check reports its tokens, four numbers and nothing else. An older Ergana keeps working.
+
 ## 0.36.0 (2026-12-17)
 
 - A message that wakes your agent now comes with its text: the agent no longer reads its whole conversation a second time to fetch it.
