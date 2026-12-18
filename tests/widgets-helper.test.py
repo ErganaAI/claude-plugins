@@ -1474,6 +1474,33 @@ def another_name():
 
 
 @group
+def moving():
+    """A newer plugin's helper that listens on another port (47615 to 3742): the older one is stopped first, wherever it
+    listens, so that there are never two, each writing the helper's file as its own."""
+    w = World("moving", tick=0.2)
+    w.script("cpu")
+    one = claude()
+    try:
+        session(w, one.pid, "0.36.0")
+        w.run = wait_for(w.hello)
+        old = wait_for(lambda: held(w)) or {}
+        w.port = free_port()
+        session(w, one.pid, "0.37.0", ERGANA_WIDGETS_TEST=json.dumps(dict(w.times, port=w.port)))
+        new = wait_for(lambda: held(w).get("version") == "0.37.0" and held(w)) or held(w)
+        check("a newer version on another port stops the older one first", bool(old.get("pid"))
+              and wait_for(lambda: not runs(old["pid"]), 5) and new.get("pid") not in (None, old.get("pid")), (old, new))
+        check("and answers on its own port", wait_for(w.hello) not in (None, w.run))
+        time.sleep(1)  # a few of its ticks: the file stays the new one's
+        check("one helper, one file: the new one's", held(w).get("pid") == new.get("pid") and runs(new["pid"]), (held(w), new))
+    finally:
+        stop_held(w)
+        for pid in (old.get("pid"),):
+            if pid and runs(pid):
+                os.kill(pid, signal.SIGKILL)
+        ended(one)
+
+
+@group
 def lasting():
     """The helper outlives what started it: a project's Python, its own folder."""
     w = World("lasting", tick=0.2)
@@ -1834,7 +1861,7 @@ def constants():
     m = module()
     auth = read(os.path.join(SCRIPTS, "ergana-auth.py"))
     check("the port, the origin and the times of the contract", m.settings({}) == {
-        "origin": "https://app.ergana.ai", "port": 47615, "headers": 5, "answer": 8, "sign_in": 6, "run": 60, "kill": 2,
+        "origin": "https://app.ergana.ai", "port": 3742, "headers": 5, "answer": 8, "sign_in": 6, "run": 60, "kill": 2,
         "kept": 60, "tick": 60, "idle": 600, "hello": 2}, m.settings({}))
     check("the origin is ergana-auth.py's", 'PROD_ORIGIN = "%s"' % m.settings({})["origin"] in auth)
     set_outside = {"ERGANA_ORIGIN": "http://127.0.0.1:1", "ERGANA_WIDGETS_TEST": '{"port": 1, "answer": 1}'}

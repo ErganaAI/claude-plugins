@@ -8,7 +8,7 @@ Its contract is the server's docs/widgets.md, part two; "section" below means th
                                       free, replaces one of an older plugin
     widgets-helper.py problem         prints what kept the helper from running, a line for the person, and forgets it
                                       (session-context.sh, at the next session's start)
-    widgets-helper.py serve           the helper itself, on 127.0.0.1:47615
+    widgets-helper.py serve           the helper itself, on 127.0.0.1:3742
     widgets-helper.py check           the helper's own: asks Ergana whether a ticket is the person's. The ticket and
                                       the sign-in come on standard input, never on a command line
 
@@ -47,7 +47,9 @@ PYTHON = os.path.realpath(sys.executable)
 HERE = os.path.dirname(SELF)
 PROD_ORIGIN = "https://app.ergana.ai"
 ADDRESS = "127.0.0.1"
-PORT = 47615
+#: ERGA on a phone's keypad; outside the ports a system hands out at random (Linux's 32768 to 60999, macOS's 49152 to
+#: 65535). Up to 0.36.0 it was 47615, in Linux's range: Ergana's page asks both during the switch.
+PORT = 3742
 CHECK_PATH = "/v1/dashboard/own/ticket/check"
 #: Seconds (section 1 and 6): headers complete, a request answered, a sign-in taken, a script stopped, SIGKILL after
 #: SIGTERM, an answer kept, the sessions looked at, the helper stopped after the last session, and what holds the port
@@ -1189,7 +1191,8 @@ def older(theirs, ours):
 
 
 def replace(found, folder, pid, theirs):
-    """Stops this computer's helper when it is an older plugin's; whether the port is free then."""
+    """Stops this computer's helper when it is an older plugin's, wherever it listens (an older one may use another
+    port); whether it has ended and the port is free then."""
     if not pid or not older(theirs, version()) or not is_helper(pid):
         return False
     try:
@@ -1197,7 +1200,7 @@ def replace(found, folder, pid, theirs):
     except ProcessLookupError:
         pass  # it has just ended by itself
     until = time.monotonic() + found["kill"] + 3
-    while holder(found, folder):
+    while lives(pid) or holder(found, folder):
         if time.monotonic() > until:
             return False
         time.sleep(0.05)
@@ -1215,7 +1218,8 @@ def session(found, claude):
         return 1
     pid, theirs, names = read_helper_file(helper_file(folder, machine()))
     who = holder(found, folder)
-    if who and not replace(found, folder, pid, theirs):
+    # An older helper is stopped first, even one that listens on another port: never two, each taking the file.
+    if not replace(found, folder, pid, theirs) and who:
         if who == "helper":
             forget("port", "folder")
         else:
