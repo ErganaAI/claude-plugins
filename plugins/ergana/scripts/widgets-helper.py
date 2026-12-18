@@ -8,7 +8,7 @@ Its contract is the server's docs/widgets.md, part two; "section" below means th
                                       free, replaces one of an older plugin
     widgets-helper.py problem         prints what kept the helper from running, a line for the person, and forgets it
                                       (session-context.sh, at the next session's start)
-    widgets-helper.py serve           the helper itself, on 127.0.0.1:47615
+    widgets-helper.py serve           the helper itself, on 127.0.0.1:3742
     widgets-helper.py check           the helper's own: asks Ergana whether a ticket is the person's. The ticket and
                                       the sign-in come on standard input, never on a command line
 
@@ -47,7 +47,11 @@ PYTHON = os.path.realpath(sys.executable)
 HERE = os.path.dirname(SELF)
 PROD_ORIGIN = "https://app.ergana.ai"
 ADDRESS = "127.0.0.1"
-PORT = 47615
+#: ERGA on a phone's keypad; outside the ports a system hands out at random (Linux's 32768 to 60999, macOS's 49152 to
+#: 65535). Up to 0.36.0 it was 47615, in Linux's range: Ergana's page asks both during the switch.
+PORT = 3742
+#: The port of the plugin up to 0.36.0. A ticket for it names no port, and a helper's file that names none is of it.
+LEGACY_PORT = 47615
 CHECK_PATH = "/v1/dashboard/own/ticket/check"
 #: Seconds (section 1 and 6): headers complete, a request answered, a sign-in taken, a script stopped, SIGKILL after
 #: SIGTERM, an answer kept, the sessions looked at, the helper stopped after the last session, and what holds the port
@@ -206,15 +210,17 @@ def helper_file(folder, name):
 
 
 def read_helper_file(path):
-    """(process id, version, names) of a helper's file, or (None, None, [])."""
+    """(process id, version, names, port) of a helper's file, or (None, None, [], None). A file of the plugin up to
+    0.36.0 names no port: it is LEGACY_PORT's."""
     try:
         with open(path, encoding="utf-8") as f:
             held = json.load(f)
-        if type(held["pid"]) is int and held["pid"] > 1 and isinstance(held["version"], str):
-            return held["pid"], held["version"], [name for name in held.get("names", []) if isinstance(name, str)]
-    except (OSError, ValueError, KeyError, TypeError):
+        port = held.get("port", LEGACY_PORT)
+        if type(held["pid"]) is int and held["pid"] > 1 and isinstance(held["version"], str) and type(port) is int:
+            return held["pid"], held["version"], [name for name in held.get("names", []) if isinstance(name, str)], port
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    return None, None, []
+    return None, None, [], None
 
 
 # ---- what keeps the helper from running, for the person
@@ -453,16 +459,18 @@ def read_query(read, query):
         raise Refused(400, "bad_query")
 
 
-def read_ticket(authorization, run):
-    """(the ticket, what it says) when it is one, for this helper's run and not expired by this computer's clock.
-    Whether it is genuine is Ergana's to say."""
+def read_ticket(authorization, run, port):
+    """(the ticket, what it says) when it is one, for this helper's run and port and not expired by this computer's
+    clock. A ticket names the port it was given for (`p`), but for LEGACY_PORT, whose tickets name none: one caught on
+    another port is no use here. Whether it is genuine is Ergana's to say."""
     scheme, _, ticket = authorization.partition(" ")
     m = TICKET.fullmatch(ticket) if scheme == "Bearer" and len(ticket) <= MAX_TICKET else None
     try:
         says = json.loads(base64.urlsafe_b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)).decode("utf-8"))
-        if set(says) == {"u", "t", "s", "h", "e"} and all(isinstance(says[k], str) and says[k] for k in "utsh") \
+        names = {"u", "t", "s", "h", "e"} | ({"p"} if port != LEGACY_PORT else set())
+        if set(says) == names and all(isinstance(says[k], str) and says[k] for k in "utsh") \
                 and type(says["e"]) is int and says["e"] > time.time() and says["h"] == run \
-                and WORKSPACE.fullmatch(says["s"]):
+                and WORKSPACE.fullmatch(says["s"]) and (port == LEGACY_PORT or type(says["p"]) is int and says["p"] == port):
             return ticket, says
     except (AttributeError, TypeError, ValueError, RecursionError):
         pass
@@ -884,6 +892,7 @@ class Run:
 class Helper:
     def __init__(self, found, listener, folder, names):
         self.origin, self.times, self.listener = found["origin"], found, listener
+        self.port = found["port"]
         self.host = "%s:%d" % (ADDRESS, found["port"])
         self.widgets = os.path.join(ergana_folder(), "widgets")
         self.run = base64.urlsafe_b64encode(os.urandom(24)).decode("ascii")  # never written anywhere
@@ -945,7 +954,7 @@ class Helper:
         if not READ_NAME.fullmatch(read) or not os.path.isdir(os.path.join(self.widgets, read)):
             raise Refused(404, "unknown_read")
         asked = read_query(read, query)
-        ticket, says = read_ticket(headers.get("authorization", ""), self.run)
+        ticket, says = read_ticket(headers.get("authorization", ""), self.run, self.port)
         self.check(ticket, says, Request(connection, asked, says))
 
     # ---- the ticket
@@ -1038,11 +1047,19 @@ class Helper:
         """This helper's file, under the computer's name of now: a Mac changes it with its network, and a person may
         remove the folder. Whether it is there."""
         name = machine()
-        if name == self.name and read_helper_file(helper_file(self.folder, name))[0] == os.getpid():
+        pid, theirs, _, port = read_helper_file(helper_file(self.folder, name))
+        if name == self.name and pid == os.getpid():
             return True
+        # Another helper took the file: an older one, or one on another port (a session of the plugin up to 0.36.0
+        # started it on 47615 beside this one) is stopped; a newer one stops this one in its turn.
+        if pid and pid != os.getpid() and outdated(theirs, port, self.version, self.port) and is_helper(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass  # it has just ended by itself
         self.remove_file()
         self.names.add(file_name(name, ""))
-        says = {"pid": os.getpid(), "version": self.version, "names": sorted(self.names)}
+        says = {"pid": os.getpid(), "version": self.version, "names": sorted(self.names), "port": self.port}
         self.name = name if put(helper_file(self.folder, name), json.dumps(says)) else None
         return self.name is not None
 
@@ -1148,7 +1165,8 @@ def check_ticket(found):
             return None
     given = json.load(sys.stdin)
     request = urllib.request.Request(
-        found["origin"] + CHECK_PATH, data=json.dumps({"ticket": given["ticket"], "helper": given["helper"]}).encode(),
+        found["origin"] + CHECK_PATH,
+        data=json.dumps({"ticket": given["ticket"], "helper": given["helper"], "port": found["port"]}).encode(),
         headers={"Authorization": "Bearer " + given["sign_in"], "Content-Type": "application/json",
                  "Accept": "application/json"})
     try:
@@ -1188,16 +1206,23 @@ def older(theirs, ours):
     return bool(a and b and a < b)
 
 
-def replace(found, folder, pid, theirs):
-    """Stops this computer's helper when it is an older plugin's; whether the port is free then."""
-    if not pid or not older(theirs, version()) or not is_helper(pid):
+def outdated(theirs, their_port, ours, our_port):
+    """Whether a helper of version `theirs` on `their_port` gives way to one of `ours` on `our_port`: it is older, or
+    it is not newer and listens on another port (the plugin moved it)."""
+    return older(theirs, ours) or (their_port != our_port and not older(ours, theirs))
+
+
+def replace(found, folder, pid, theirs, port):
+    """Stops this computer's helper when it gives way to this plugin's (`outdated`), wherever it listens; whether it
+    has ended and the port is free then."""
+    if not pid or not outdated(theirs, port, version(), found["port"]) or not is_helper(pid):
         return False
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pass  # it has just ended by itself
     until = time.monotonic() + found["kill"] + 3
-    while holder(found, folder):
+    while lives(pid) or holder(found, folder):
         if time.monotonic() > until:
             return False
         time.sleep(0.05)
@@ -1213,9 +1238,10 @@ def session(found, claude):
     if not folder or not put(os.path.join(folder, file_name(machine(), ".%d.session" % claude)), ""):
         leave("folder")
         return 1
-    pid, theirs, names = read_helper_file(helper_file(folder, machine()))
+    pid, theirs, names, port = read_helper_file(helper_file(folder, machine()))
     who = holder(found, folder)
-    if who and not replace(found, folder, pid, theirs):
+    # An older helper is stopped first, even one that listens on another port: never two, each taking the file.
+    if not replace(found, folder, pid, theirs, port) and who:
         if who == "helper":
             forget("port", "folder")
         else:

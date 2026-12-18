@@ -244,11 +244,12 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
   `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
   - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the
-    background, once per computer: a small web server on `127.0.0.1:47615`, which no other computer can reach. A session
-    already open when you install your first script joins at the end of its next turn. The helper stops 10 minutes after
-    the last Claude Code session of the computer ended; a session with a newer plugin replaces it.
+    background, once per computer: a small web server on `127.0.0.1:3742` (`47615` up to 0.36.0), which no other
+    computer can reach. A session already open when you install your first script joins at the end of its next turn. The
+    helper stops 10 minutes after the last Claude Code session of the computer ended; a session with a newer plugin
+    replaces it, whichever port the older one listens on.
   - **What it answers, and to whom.** Only Ergana's page (`https://app.ergana.ai`) in your browser, and only you: the
-    page shows a ticket Ergana signed for you, your workspace and this run of the helper, valid for 10 minutes, and the
+    page shows a ticket Ergana signed for you, your workspace, this run of the helper and its port, valid for 10 minutes, and the
     helper has Ergana check it with your own sign-in before any script runs, 4 such checks at once at most. Its answer is
     the script's, to the page alone. No figure goes to Ergana, and nothing is logged: no ticket, no sign-in, no figure,
     no request.
