@@ -185,6 +185,13 @@ bad["verdicts"][0]["file"] = "pkg/filler1.py"
 out, raw = check_input("record_check", bad)
 check("a verdict naming a file the check does not hold is refused, with its reason", out.get("permissionDecision") == "deny"
       and "not one of the files of this check" in out.get("permissionDecisionReason", ""), raw[:300])
+quote = json.loads(json.dumps(record))
+quote["verdicts"][0]["reason"] = "repeats def compute_invoice_total(items, tax_rate): from pricing"
+out, raw = check_input("record_check", quote)
+check("a reason quoting existing code is refused", out.get("permissionDecision") == "deny" and "quotes existing code" in out.get("permissionDecisionReason", ""), raw[:300])
+quote["verdicts"][0]["reason"] = "see [pkg/pricing.py:1]"
+out, raw = check_input("record_check", quote)
+check("a reason naming an existing-code header is refused", out.get("permissionDecision") == "deny", raw[:300])
 os.remove(os.path.join(folder, "existing", "handed"))
 out, raw = check_input("record_check", bad)
 check("without existing code handed, verdicts pass as before", "updatedInput" in out, raw[:300])

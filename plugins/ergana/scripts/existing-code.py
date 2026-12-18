@@ -93,6 +93,7 @@ def units_of(path, source):
 
 
 def git(top, args, data=None, timeout=20):
+    timeout = max(1.0, timeout)
     try:
         done = subprocess.run(["git", "-C", top] + args, input=data, capture_output=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
@@ -122,7 +123,7 @@ class Index:
     """The units of the base commit's code, found by their words."""
 
     def __init__(self, top, base, until):
-        listing = git(top, ["ls-tree", "-r", "-z", "--long", base])
+        listing = git(top, ["ls-tree", "-r", "-z", "--long", base], timeout=until - time.monotonic())
         chosen = []
         for entry in listing.split(b"\0"):
             head, _, raw = entry.partition(b"\t")
@@ -141,7 +142,8 @@ class Index:
                 break
             total += item[2]
             kept.append(item)
-        blobs = git(top, ["cat-file", "--batch"], b"".join(sha.encode() + b"\n" for _, sha, _ in kept), timeout=60)
+        blobs = git(top, ["cat-file", "--batch"], b"".join(sha.encode() + b"\n" for _, sha, _ in kept),
+                     timeout=until - time.monotonic())
         self.units = []  # (path, line, text, words)
         offset = 0
         for path, sha, _size in kept:
@@ -223,7 +225,7 @@ def read_text(path):
 
 def run(cwd, folder, seconds):
     until = time.monotonic() + seconds
-    top = git(cwd, ["rev-parse", "--show-toplevel"]).decode().strip()
+    top = git(cwd, ["rev-parse", "--show-toplevel"], timeout=until - time.monotonic()).decode().strip()
     base = base_of(top)
     stored = read_text(os.path.join(folder, "files.json"))
     try:

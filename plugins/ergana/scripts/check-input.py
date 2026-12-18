@@ -30,9 +30,11 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 LIMIT_BYTES = 240_000
 HERE = os.path.dirname(os.path.abspath(__file__))
+HOOK_SECONDS = 50  # the PreToolUse hook's 60 s, less what ergana-tools.sh itself takes
 TRANSCRIPT_MAX_BYTES = 32_000_000
 USAGE_MAX = 10**9
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -158,15 +160,39 @@ def judge_tokens(path, session, agent_id):
     return total
 
 
-def existing_units(folder, cwd):
-    """How many of the check's files got existing code (existing-code.py writes it beside their prepared diffs)."""
-    argv = [sys.executable, "-I", os.path.join(HERE, "existing-code.py"), "--cwd", cwd, "--folder", folder]
+def existing_units(folder, cwd, seconds):
+    """How many of the check's files got existing code (existing-code.py writes it beside their prepared diffs), in
+    at most `seconds`: it stops itself 3 s before, and one that has to be killed is remembered as failed for its base."""
+    argv = [sys.executable, "-I", os.path.join(HERE, "existing-code.py"), "--cwd", cwd, "--folder", folder,
+            "--seconds", str(max(seconds - 3, 1))]
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=seconds)
         units = json.loads(done.stdout).get("units")
+    except subprocess.TimeoutExpired:
+        try:
+            with open(os.path.join(folder, "existing", "failed"), "w", encoding="utf-8"):
+                pass
+        except OSError:
+            pass
+        return 0
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return 0
     return units if is_int(units) and units > 0 else 0
+
+
+def existing_lines(folder):
+    """The lines (30 characters or more) of the existing code handed to the judge: none may come back in a reason."""
+    out = set()
+    base = os.path.join(folder, "existing")
+    try:
+        names = [n for n in os.listdir(base) if n.endswith(".txt")]
+    except OSError:
+        return out
+    for name in names:
+        for line in (read(base, name) or "").split("\n"):
+            if len(line.strip()) >= 30:
+                out.add(line.strip())
+    return out
 
 
 def read(folder, name):
@@ -212,6 +238,7 @@ def prepare(session, cwd, fingerprint):
 
 
 def main(argv):
+    started = time.monotonic()
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=("begin_check", "record_check"))
     parser.add_argument("--session", required=True)
@@ -248,10 +275,12 @@ def main(argv):
         new["files"] = prepared["files"]
         # Existing code is shown to the judge on this machine (check-work.py); Ergana is only told that it was, and
         # only when it lists the field.
-        if "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", []) and existing_units(
-            folder, args.cwd
-        ):
-            new["existing_code"] = True
+        # Both steps share the hook's 60 s with the preparation above: what is left, less a margin, or none.
+        left = HOOK_SECONDS - (time.monotonic() - started)
+        if left >= 8 and "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", []):
+            left = HOOK_SECONDS - (time.monotonic() - started)
+            if left >= 8 and existing_units(folder, args.cwd, min(20, left)):
+                new["existing_code"] = True
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -285,7 +314,17 @@ def main(argv):
             # The judge was shown existing code, which never goes to Ergana: a verdict names one of the check's own
             # files or none (the code could come back in the file of a verdict).
             held = {f.get("path") for f in files if isinstance(f, dict)}
+            quoted = existing_lines(folder)
             for verdict in new.get("verdicts") or []:
+                said = verdict.get("reason") if isinstance(verdict, dict) else None
+                if isinstance(said, str) and (
+                    any(line in said for line in quoted) or re.search(r"\[[^\]\s]+:\d+\]", said)
+                ):
+                    return deny(
+                        "Ergana's plugin refuses a verdict whose reason quotes existing code you were shown or"
+                        " names one of its [path:line] headers: that code never goes to Ergana. Say in your own"
+                        " words what the changed file repeats or goes around, and record the verdicts again."
+                    )
                 named = verdict.get("file") if isinstance(verdict, dict) else None
                 if isinstance(named, str) and named.removeprefix("./") not in held:
                     return deny(
