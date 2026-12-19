@@ -30,13 +30,16 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 7): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 8): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
-pack-checks/vendor), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
+pack-checks/vendor), pack-checks/vue.mjs on .vue and .html files (language vue, engine 8: with the embedded
+@vue/compiler-dom it reads templates as JSX-shaped elements, scripts as statements and style blocks' element
+selectors, DR-0459.D1), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
 module name or a path: such a check runs nothing (not_run). The rule goes to the engine on stdin, never in the command
 line, which stays a template with `--` before the files. A rule of engine 1 compares names of the code only
-(identifiers, callees, JSX names, import sources, directives, file names), never a literal's value or a comment. From
+(identifiers, callees, JSX and template names, CSS element selectors, import sources, directives, file names), never a
+literal's value or a comment. From
 engine 2 (JavaScript and TypeScript) a rule may also compare a JSX element's class tokens and its parent's and
 siblings', each only by exact equality with a closed list of at most MAX_TOKEN_NAMES names (DR-0462.D1). From engine 3
 it may also compare a literal or an object key by exact equality with a closed list of at most 20 entries a rule, never
@@ -139,7 +142,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: .less files and the <style> blocks of .vue files.
 #: Engine 7 is engine 5 plus children and attr_value on a JSX element: what it holds between its tags and whether it
 #: is an attribute's value (pattern-engine.mjs's childrenAre() and attrValues()).
-ENGINES = (1, 2, 3, 4, 5, 6, 7)
+#: Engine 8 is the one engine of language "vue": a .vue single-file component or .html in-DOM template read as
+#: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
+#: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -151,8 +157,7 @@ CSS_LISTS = ("names", "modules")
 UNITS = ("px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin", "vmax", "dvh", "dvw",
          "svh", "svw", "lvh", "lvw", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pt", "pc", "deg",
          "rad", "grad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr")
-CLIENT_PROP = ("unread", "few_fields")
-#: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
+CLIENT_PROP = ("unread", "few_fields")#: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
 MAX_RULE_CHARS = 32768
 MAX_RULE_DEPTH = 12
@@ -161,13 +166,16 @@ MAX_LIST = 200
 MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
 MAX_SAFE = 2 ** 53 - 1
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
-             "css": (".css", ".scss", ".less", ".vue")}
+             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html")}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
          "python": ("none", "true", "false", "string")}
 VALUE_KINDS = ("string", "number", "boolean", "null", "template", "concatenation", "object", "array", "function",
                "identifier", "member", "call")
+#: A template's scope (v-for aliases, slot props, the instance's members) is not tracked: no local_function_or_import
+#: on vue.
+KINDS["vue"] = ("none", "true", "false", "string", "function")
 PAIR_DIRS = ("parent_children", "parent", "children")
 #: Engine 2's class tokens: names a token condition may list at most, and its variant forms.
 MAX_TOKEN_NAMES = 500
@@ -360,14 +368,20 @@ def _node_ok(q, lang, d, eng):
             key = "from" if op == "import" else "name"
             return _shape(a, (key,)) and s(a[key])
         return False
-    kinds = KINDS["js"]
+    kinds = KINDS[lang]
+    vue = lang == "vue"
+    if op == "selector":
+        return vue and _shape(a, ("element",), ("scoped",)) and s(a["element"]) and _flag(a.get("scoped", False))
     if op == "call":
         return _shape(a, ("callee",), ("args",)) and s(a["callee"]) and ("args" not in a or _args(a["args"]))
     if op == "property":
         return VALUES is not None and _shape(a, ("name",), ("is",)) and _value_names(a["name"]) and ("is" not in a or _value(a["is"], 1))
     if op == "jsx":
-        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (CLASS_KEYS if eng >= 2 else ())
-                      + (("ancestor",) if eng >= 5 else ()) + (("children", "attr_value") if eng >= 7 else ())):
+        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (("self_closing",) if vue else ())
+                      + (CLASS_KEYS if lang == "js" and eng >= 2 else ())
+                      + (("ancestor",) if lang == "js" and eng >= 5 else ())
+                      + (("children", "attr_value") if lang == "js" and eng >= 7 else ())) \
+                or not _flag(a.get("self_closing", False)):
             return False
         if a.get("children", "none") not in CHILDREN or not _flag(a.get("attr_value", True)):
             return False
@@ -375,7 +389,7 @@ def _node_ok(q, lang, d, eng):
                 or not all(_relation_ok(a[k], eng) for k in ("parent", "earlier", "later") if k in a) \
                 or ("ancestor" in a and not _relation_ok(a["ancestor"], eng, stop=True)):
             return False
-        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if eng >= 4 else ())) \
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if lang == "js" and eng >= 4 else ())) \
             and s(x["name"]) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
             and x.get("value_not", "none") in kinds and ("is" not in x or _value(x["is"], 1)) \
             and x.get("client_prop", "unread") in CLIENT_PROP  # noqa: E731
@@ -386,13 +400,14 @@ def _node_ok(q, lang, d, eng):
     if op in ("fragment", "export_from", "heritage"):
         return a == {}
     if op == "attr":
-        return _shape(a, (), ("name", "tag", "value", "is") + (("classes",) if eng >= 5 else ())) \
+        return _shape(a, (), ("name", "tag", "value", "is") + (("classes",) if lang == "js" and eng >= 5 else ())) \
             and all(s(a[k]) for k in ("name", "tag") if k in a) and a.get("value", "none") in kinds \
             and ("is" not in a or _value(a["is"], 1)) and ("classes" not in a or _classes_ok(a["classes"], eng))
     if op == "child":
         return _shape(a, ("value",)) and a["value"] in kinds
     if op == "identifier":
-        return _shape(a, ("name",), ("free",)) and s(a["name"]) and _flag(a.get("free", False))
+        # A template's scope (v-for aliases, slot props, the instance's members) is not tracked: no free name on vue.
+        return _shape(a, ("name",), () if vue else ("free",)) and s(a["name"]) and _flag(a.get("free", False))
     if op == "import":
         return _shape(a, ("from",), ("bindings",)) and s(a["from"]) and _flag(a.get("bindings", False))
     if op == "directive":
@@ -447,6 +462,8 @@ def pattern_ok(rule):
     lang = rule["language"]
     eng = rule["engine"]
     if (lang == "css") != (eng == 6):  # engine 6 is the css engine, and the only one
+        return False
+    if (lang == "vue") != (eng == 8):  # engine 8 is the vue engine, and the only one
         return False
     if eng >= 2 and lang == "python":  # class tokens are JSX's
         return False

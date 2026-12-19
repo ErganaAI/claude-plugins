@@ -1,26 +1,31 @@
 // The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
-// of a closed grammar, on the JavaScript and TypeScript files a push changes and, from engine 6 (language "css"), on
-// its stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1).
+// of a closed grammar, on the JavaScript and TypeScript files a push changes, from engine 6 (language "css") on its
+// stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1), and
+// from engine 8 (language "vue") on its .vue single-file components and .html in-DOM templates (vue.mjs reads them
+// as JSX-shaped templates, Babel-parsed scripts and expressions, and style-block element selectors, DR-0459.D1).
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
-// is never an argument. It names no module, no path and no regular expression: the engine loads one module (the
-// parser it embeds, vendor/babel-parser.cjs), and every string it compares is a name of the code (an identifier, a
-// callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
-// template or a comment, except, from engine 2, a JSX element's class tokens compared by exact equality with the
+// is never an argument. It names no module, no path and no regular expression: the engine loads the parsers it
+// embeds (vendor/babel-parser.cjs, and vendor/vue-compiler-dom.mjs through vue.mjs), and every string it compares
+// is a name of the code (an identifier, a callee, a JSX or template tag or attribute name, a CSS element selector,
+// an import source, a directive, a file name), never a literal's value, a template or a comment, except, from
+// engine 2, a JSX element's class tokens compared by exact equality with the
 // rule's closed lists (class-tokens.mjs) and, from engine 5, only the fixed facts class-tokens.mjs computes of a
 // utility's bracketed value (a yes or a no each, DR-0464.D1), and, from engine 3, a value the rule lists (pattern-values.mjs: a literal of
 // the code compared by exact equality, at most 20 in the whole rule), never a template's text, an expression or a
 // concatenation. A finding carries the check's id, the file and the line, never what matched: a rule cannot read a
 // value back out of the code. An engine 3 finding does confirm that the file holds one of the rule's listed values at
-// that line. It reads only files with a code (or, for a css rule, a stylesheet) extension inside the folder (real
+// that line. It reads only files with a code (or, for a vue rule, .vue/.html; for a css rule, a stylesheet) extension
+// inside the folder (real
 // path), no dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
 // it is given (the push's); other files are read only to decide about those.
 //
 // The grammar (pack-checks.py's valid() refuses anything else; engine 6's, language "css", is in stylesheets.mjs's header):
 //   rule    {engine: 1-5 or 7, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//           | {engine: 8, language: "vue", files: {extensions: [".vue"|".html"...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
@@ -32,6 +37,8 @@
 //            {attr: {name?: S, tag?: S, value?: K, is?: V, classes?: [C] (engine 5)}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
+//           | {selector: {element: S, scoped?: bool}}                                  (vue only, engine 8)
+//           jsx's self_closing?: bool (vue only, engine 8): the tag written <x/> (true) or not (false)
 //   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V, client_prop?: "unread"|"few_fields" (engine 4,
 //           clientProp())}
 //   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
@@ -50,13 +57,18 @@
 // 0 with none, 2 on an error (a limit hit, a rule past a limit of pattern-values.mjs, a pushed file the parser cannot
 // read and no finding). Engine 7 adds to a jsx node what the element holds between its tags (children: "none", only
 // white space; "text", only text) and whether it is an attribute's value, a render prop (attr_value; childrenAre() and
-// attrValues()): both read the tree's shape, never a text or a value.
+// attrValues()): both read the tree's shape, never a text or a value. For vue (engine 8): a template element is a
+// jsx node (tag as written), `:x` the attribute x, `v-bind="o"` a spread, any other directive the attribute
+// v-<name>[:<arg>] (@click is v-on:click, a dynamic argument is []), `{{ e }}` an expression child; scripts are the
+// program's statements; modules, importers, pairs, identifier free and the local_function_or_import kind are refused.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
+
+import { vueProgram } from "./vue.mjs";
 
 // The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
 const tally = values.tally();
@@ -69,6 +81,7 @@ const MAX_READ_BYTES = 200 * 1024 * 1024;
 const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
+const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
 const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
@@ -119,17 +132,21 @@ function decode(bytes) {
   return bytes.toString("utf8").replace(/^\uFEFF/, "");
 }
 
+let language = "js";
 const parsed = new Map();
 // The file's syntax tree and what the matchers need of it, or null when it cannot be read or parsed.
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  const text = readCode(file);
+  // Only a vue rule reads .vue and .html files (a js rule's pairs or modules never do).
+  const vue = language === "vue" && VUE.test(file);
+  const text = readCode(file, vue ? VUE : CODE);
   if (text !== null) {
     try {
       const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
-      const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
-        allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins });
+      const ast = vue ? { program: vueProgram(text, file, babel) } : babel.parse(text, { sourceType: "module",
+        errorRecovery: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowUndeclaredExports: true,
+        plugins });
       found = facts(ast, text, file);
     } catch (error) {
       if (error instanceof Limit) throw error;
@@ -380,6 +397,7 @@ function query(q) {
           if (!i || i.typeOnly || !from(i.from) || !imported(i.imported)) return false;
         }
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
+        if (arg.self_closing !== undefined && Boolean(o.selfClosing) !== arg.self_closing) return false;
         for (const a of attrs) {
           const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not) &&
@@ -438,6 +456,10 @@ function query(q) {
     case "directive": {
       const value = str(arg);
       return (n, p) => n.type === "Directive" && p && p.type === "Program" && value(n.value.value);
+    }
+    case "selector": {
+      const element = str(arg.element);
+      return (n) => n.type === "CSSSelector" && element(n.element) && (arg.scoped === undefined || n.scoped === arg.scoped);
     }
     case "heritage":
       return (n) => ((n.type === "ClassDeclaration" || n.type === "ClassExpression") && (Boolean(n.superClass) ||
@@ -979,6 +1001,7 @@ function chosen(rule, files) {
 }
 
 function run(rule, files) {
+  language = rule.language;
   const reals = chosen(rule, files);
   if (rule.language === "css") return stylesheets.run(rule, reals, { read: readCode, segments, str, tick });
   const where = (rule.where || []).map(predicate);
