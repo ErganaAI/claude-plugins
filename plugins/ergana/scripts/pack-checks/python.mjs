@@ -29,13 +29,19 @@ function load() {
   parser = createRequire(import.meta.url)("./vendor/node_modules/@lezer/python/dist/index.cjs").parser;
 }
 
-// A coding declaration (PEP 263) on the first two lines whose codec reads ASCII bytes as UTF-8 does.
+// A coding declaration (PEP 263) on line 1, or on line 2 below a blank or comment line 1, whose
+// codec is not ASCII-compatible: single-byte codecs keep every ASCII byte, so tokens read the same.
 const CODING = /^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)/;
-const SAME_AS_UTF8 = /^(utf-?8(-sig)?|u8|utf|ascii|us-ascii|646|latin-?1|iso-?8859-?1|l1|cp1252|windows-1252)$/;
-const foreignCoding = (text) => text.split(/\r\n?|\n/, 2).some((line) => {
-  const m = CODING.exec(line);
-  return Boolean(m) && !SAME_AS_UTF8.test(m[1].toLowerCase().replace(/_/g, "-"));
-});
+const SAME_AS_UTF8 =
+  /^(utf-?8(-sig|-unix|-dos|-mac)?|u8|utf|ascii|us-ascii|646|latin-?\d+|iso-?8859-?\d+|l\d|(cp|windows-)125\d|koi8-\w+)$/;
+const foreignCoding = (text) => {
+  const [first = "", second = ""] = text.split(/\r\n?|\n/, 2);
+  const lines = /^[ \t\f]*(#.*)?$/.test(first) ? [first, second] : [first];
+  return lines.some((line) => {
+    const m = CODING.exec(line);
+    return Boolean(m) && !SAME_AS_UTF8.test(m[1].toLowerCase().replace(/_/g, "-"));
+  });
+};
 
 // Line starts after \n, \r\n or a lone \r, as Python counts lines.
 function lineStarts(text) {

@@ -368,6 +368,13 @@ for codec, text in (("shift_jis", '# -*- coding: shift_jis -*-\nx = ["\u8868", "
 write(os.path.join(folder, "enc.py"), "# -*- coding: utf-8 -*-\nsk_live_57 = 1\n")
 p = engine(folder, dict(py({"node": SECRET}), engine=10), ["enc.py"])
 check("python: a file declaring utf-8 is read", p.returncode == 1, (p.returncode, p.stderr))
+# single-byte codecs keep every ASCII byte; a coding line 2 below code is not a declaration (PEP 263)
+for codec, text in (("cp1251", '# coding: cp1251\nx = "\u0436"\nsk_live_58 = 1\n'),
+                    ("shift_jis below code", 'import os\n# coding: shift_jis\nsk_live_59 = 1\n')):
+    with open(os.path.join(folder, "enc.py"), "wb") as f:
+        f.write(text.encode("cp1251"))
+    p = engine(folder, dict(py({"node": SECRET}), engine=10), ["enc.py"])
+    check("python: a file with %s is read" % codec, p.returncode == 1, (p.returncode, p.stderr))
 # names as Python reads them: NFKC (a fullwidth eval is eval)
 write(os.path.join(folder, "nfkc.py"), "\uff45\uff56\uff41\uff4c('1')\nimport \uff53\uff55\uff42\n")
 p = engine(folder, dict(py({"node": {"any": [{"call": {"callee": {"equals": "eval"}}}, {"import": {"from": {"equals": "sub"}}}]}}),
