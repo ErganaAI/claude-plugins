@@ -7,17 +7,19 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
 import json, shlex, sys
 allowed = {"agent_type", "file_path", "state", "name", "background_tasks", "questions", "event", "agent_id",
-           "description", "background", "reason", "command"}
+           "description", "background", "reason", "command", "compacted", "quota_resets_at"}
 tools = {"before_edit", "session_state", "check_done", "session_agent", "subagent_stop"}
 # today's calls: (event, matcher, tool) -> (tool, timeout, {field: literal, or a dotted path into the hook input})
 expected = {
     ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", "before_edit"): ("before_edit", 30, {"agent_type": ".agent_type", "agent_id": ".agent_id", "file_path": ".tool_input.file_path"}),
+    ("SessionStart", "compact", "session_state"): ("session_state", 10, {"state": "working", "compacted": "true"}),
     ("PreToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "waiting", "questions": ".tool_input.questions"}),
     ("Stop", None, "check_done"): ("check_done", 30, {"background_tasks": ".background_tasks"}),
     ("PostToolUse", "AskUserQuestion", "session_state"): ("session_state", 10, {"state": "working"}),
     ("Notification", "permission_prompt", "session_state"): ("session_state", 10, {"state": "waiting", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
     ("UserPromptSubmit", None, "session_state"): ("session_state", 10, {"state": "working", "name": ".session_title"}),
     # Every end, with Claude Code's reason (0.21.7): an exit or a logout with an empty checkout closes a change with no PR.
+    ("StopFailure", "rate_limit", "session_state"): ("session_state", 10, {"state": "stopped", "quota_resets_at": "@transcript"}),
     ("SessionEnd", None, "session_state"): ("session_state", 10, {"state": "stopped", "reason": ".reason"}),
     # A session's subagents (0.19.17): never a prompt or a subagent's message, only its id, type and description.
     ("SubagentStart", None, "session_agent"): ("session_agent", 10, {"event": "start", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
@@ -252,4 +254,14 @@ want read-no-path-denied "$(printf '{"session_id":"s1","agent_type":"ergana:chec
 want read-other-agents-untouched "$(read_hook general-purpose /etc/passwd)" silent
 want read-main-conversation-untouched "$(read_hook "" /etc/passwd)" silent
 want read-garbage-input-silent "$(printf 'nope' | CLAUDE_PLUGIN_DATA="$data" sh "$here/plugins/ergana/scripts/check-read.sh")" silent
+# The listener's hook lasts: Claude Code ends an asyncRewake hook after 600 s when it names no timeout, and an
+# idle session could then not be woken; its timer holds at most 2^31 ms.
+python3 - "$here/plugins/ergana/hooks/hooks.json" <<'PY'
+import json, sys
+found = [h for g in json.load(open(sys.argv[1]))["hooks"]["Stop"] for h in g["hooks"] if h["command"].endswith("/inbox.sh")]
+if len(found) != 1 or not found[0].get("asyncRewake") or not 7 * 86400 <= found[0].get("timeout", 0) < 2**31 / 1000:
+    sys.exit("FAIL the listener's Stop hook needs asyncRewake and a timeout of a week to 24 days")
+print("ok   the listener's hook lasts more than a week")
+PY
+[ $? -eq 0 ] || failed=1
 [ $failed -eq 0 ]

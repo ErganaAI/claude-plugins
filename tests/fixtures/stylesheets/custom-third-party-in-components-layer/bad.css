@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+.select2-dropdown {
+  border-radius: 0.5rem;
+  border-color: #d4d4d8;
+}
+
+.select2-results__option--highlighted {
+  background-color: #4f46e5;
+}

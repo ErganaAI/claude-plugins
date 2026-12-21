@@ -1,0 +1,5 @@
+.badge {
+  color: theme(colors.red.500);
+  border: 1px solid theme(colors.red.200);
+  background: theme(colors.red.50);
+}

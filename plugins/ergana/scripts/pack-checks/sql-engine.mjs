@@ -1,0 +1,617 @@
+// The pattern engine's SQL language (DR-0456.D1, DR-0459.D1): it runs a check the server serves as data, a rule of a
+// closed grammar, on the .sql files a push changes, with PostgreSQL's own parser (libpg_query 18, vendored as
+// vendor/libpg-query.cjs and .wasm, run by Node's WebAssembly: nothing installed, nothing fetched).
+//
+//   node sql-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
+//
+// stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's _sql_node_ok()>}. The
+// rule is never an argument. A finding carries the check's id, the file and the line, never what matched, and an error
+// line is one of a few fixed texts: a rule cannot read a value back out of the code. It reads only .sql files inside
+// the folder (lib/files.mjs: real path, no dot segment, at most 5 MB each, 5000 files and 50 MB in all, function
+// bodies parsed again counted too) and visits at most MAX_NODES nodes; past a limit the run is an error, never a pass.
+//
+// The tree is libpg_query's JSON parse tree: a node is an object {Type: {field: value}}, Type a PostgreSQL parse node
+// (CreateStmt, ColumnDef, Constraint, FuncCall, A_Const...); a field holding its default (false, 0, "", an empty list)
+// is left out of it. The engine adds one field: on CREATE FUNCTION and DO whose language is sql or plpgsql, `body` =
+// {Body: {quote: "dollar"|"single", parsed: bool, stmts: [...]}}: the body's SQL statements, or libpg_query's
+// PLpgSQL_function tree, each of whose PLpgSQL_expr gets `stmts`, its SQL parsed. `parsed` is false when a part of the
+// body could not be parsed or bodies nest deeper than MAX_BODY_DEPTH.
+//
+// The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
+//   rule  {engine: 9, language: "sql", files: {extensions: [".sql"], name?: S}, where?: [P...], report: R}
+//   R     {node: Q, outermost?: bool, once?: bool}
+//   P     {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
+//   Q     {node: N} | {any: [Q]}
+//   N     {type: T, fields?: [F], has?: [H], lacks?: [H], also?: [J], unless?: [J]}
+//   F     {path: K, in: [scalar]}          a value at the path equals one of the list (exact equality, DR-0459.D1); an
+//                                         absent value equals false, 0 and ""
+//       | {path: K, name: S}              only on a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
+//       | {path: K, present: bool}        a value is there (an empty list is not)
+//       | {path: K, count: {min?, max?}}  the number of items of the lists there
+//   H     {match: Q, same?: [[K, K]]}     a node inside this one (has: one at least; lacks: none) that matches and, for
+//                                         each pair, holds at its path a value this node holds at its own
+//   J     {match: Q, scope: "file"|"folder", same: [[K, K]]}   another node of the file, or of any .sql file of the
+//                                         folder, the same way (also: one at least; unless: none)
+//   K     [key...]: field names and node types walked into, a list on the way walked item by item
+//   S     lib/strings.mjs's matcher, on names only
+// A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
+// inside it; else its statement's first line after blanks and comments. Exit 1 with findings (ESLint's JSON shape), 0
+// with none, 2 on an error (a limit hit, the parser failing, a pushed file it cannot read and no finding).
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { str } from "./lib/strings.mjs";
+import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader } from "./lib/files.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const MAX_BODY_DEPTH = 2;
+const reads = reader({ fileBytes: 5 * 1024 * 1024, files: 5000, bytes: 50 * 1024 * 1024 });
+
+let visited = 0;
+const spend = () => {
+  if (++visited > MAX_NODES) throw new Limit("node budget");
+};
+
+// ---- the parser: libpg_query's WebAssembly build, instantiated synchronously from its compiled module ----
+let pg = null;
+function parser() {
+  if (pg) return pg;
+  const factory = createRequire(import.meta.url)("./vendor/libpg-query.cjs");
+  const m = { compiledWasm: new WebAssembly.Module(fs.readFileSync(path.join(here, "vendor", "libpg-query.wasm"))) };
+  factory(m).catch(() => {});
+  if (!m.readySync) throw new Error("parser start");
+  pg = m;
+  return pg;
+}
+
+// Runs `call` on the text as a C string; `again` counts its bytes against the read budget (a file's own text is counted
+// once, when it is read). A value thrown inside the parser (a trap, its heap limit) is not caught here: it ends the run
+// as an error, and the instance is never used again.
+function withText(text, call, again = true) {
+  if (again) reads.count(Buffer.byteLength(text));
+  parser();
+  const size = pg.lengthBytesUTF8(text) + 1;
+  const ptr = pg._malloc(size);
+  if (!ptr) throw new Error("parser memory");
+  pg.stringToUTF8(text, ptr, size);
+  try {
+    return call(ptr);
+  } finally {
+    pg._free(ptr);
+  }
+}
+
+// The statements of an SQL text, or null when PostgreSQL's grammar refuses it; `again` as in withText().
+function parseSql(text, again = true) {
+  if (text.includes("\0")) return null;
+  return withText(text, (ptr) => {
+    const result = pg._wasm_parse_query_raw(ptr);
+    if (!result) throw new Error("parser memory");
+    try {
+      if (pg.getValue(result + 8, "i32")) return null;
+      const tree = pg.getValue(result, "i32");
+      if (!tree) throw new Error("parser memory");
+      return JSON.parse(pg.UTF8ToString(tree)).stmts || [];
+    } finally {
+      pg._wasm_free_parse_result(result);
+    }
+  }, again);
+}
+
+// The PL/pgSQL functions of one CREATE FUNCTION or DO statement's text, or null.
+function parsePlpgsql(text) {
+  if (text.includes("\0")) return null;
+  return withText(text, (ptr) => {
+    const result = pg._wasm_parse_plpgsql(ptr);
+    if (!result) throw new Error("parser memory");
+    try {
+      const out = pg.UTF8ToString(result);
+      return out.startsWith("{") ? JSON.parse(out).plpgsql_funcs || null : null;
+    } finally {
+      pg._wasm_free_string(result);
+    }
+  });
+}
+
+// ---- the tree ----
+const own = (v, key) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.hasOwn(v, key);
+
+// [Type, object] of a node {Type: {...}}, or null.
+function wrapper(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const keys = Object.keys(v);
+  if (keys.length !== 1 || !/^[A-Z]/.test(keys[0])) return null;
+  const inner = v[keys[0]];
+  return inner && typeof inner === "object" && !Array.isArray(inner) ? [keys[0], inner] : null;
+}
+
+// Every node [Type, object] inside `value` (itself included), in source order; with `inline`, every other object
+// too (a field's struct written without its type, such as a statement's `relation`), as ["", object].
+function* nodes(value, inline = false) {
+  const stack = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (!v || typeof v !== "object") continue;
+    spend();
+    if (Array.isArray(v)) {
+      for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
+      continue;
+    }
+    const w = wrapper(v);
+    const obj = w ? w[1] : v;
+    if (w) yield w;
+    else if (inline) yield ["", obj];
+    const keys = Object.keys(obj);
+    for (let i = keys.length - 1; i >= 0; i--) stack.push(obj[keys[i]]);
+  }
+}
+
+const parsed = new Map();
+// A file's statements and the line of its nodes, or null when it cannot be read or parsed.
+function info(real) {
+  if (parsed.has(real)) return parsed.get(real);
+  let found = null;
+  const text = reads.read(real, (p) => p.endsWith(".sql"));
+  if (text !== null) {
+    const stmts = parseSql(text, false);
+    if (stmts) found = facts(Buffer.from(text, "utf8"), stmts);
+  }
+  parsed.set(real, found);
+  return found;
+}
+
+function facts(bytes, stmts) {
+  const breaks = [];
+  for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, i + 1)) breaks.push(i);
+  const lineAt = (offset) => {
+    let lo = 0;
+    let hi = breaks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (breaks[mid] < offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo + 1;
+  };
+  const lines = new Map();
+  for (const raw of stmts) {
+    lines.set(raw, lineAt(skipBlank(bytes, raw.stmt_location || 0)));
+    place(raw.stmt, (o) => o, 0, lines, lineAt);
+    attachBody(raw, bytes, (o) => o, lines, lineAt, 0);
+  }
+  return { roots: stmts, lines };
+}
+
+// The first byte at or after `at` that is not white space or a comment.
+function skipBlank(bytes, at) {
+  for (;;) {
+    while (at < bytes.length && (bytes[at] === 32 || (bytes[at] >= 9 && bytes[at] <= 13))) at++;
+    if (bytes[at] === 45 && bytes[at + 1] === 45) {
+      while (at < bytes.length && bytes[at] !== 10) at++;
+    } else if (bytes[at] === 47 && bytes[at + 1] === 42) {
+      const close = bytes.indexOf("*/", at + 2);
+      at = close === -1 ? bytes.length : close + 2;
+    } else {
+      return at;
+    }
+  }
+}
+
+// The line of each node of `value` that has a location (its byte offset, `toFile` giving the file's byte offset), or
+// every node's line `fixed`.
+function place(value, toFile, fixed, lines, lineAt) {
+  for (const [, obj] of nodes(value, true)) {
+    if (fixed) lines.set(obj, fixed);
+    else if (typeof obj.location === "number" && obj.location >= 0) lines.set(obj, lineAt(toFile(obj.location)));
+  }
+}
+
+const hex = (b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+// The source offset (in `unit`) of each byte of a quoted body's value, from `start` (just after the opening quote) on:
+// '' is one quote; in an E'' string, PostgreSQL's backslash escapes; a string continued on another line ('a'\n'b') goes
+// on after its next quote. The value's bytes are checked against `value`; null when they differ.
+function sourceOffsets(unit, start, escapes, value) {
+  const out = [];
+  const bytes = [];
+  const emit = (from, chunk) => {
+    for (const b of chunk) {
+      out.push(from);
+      bytes.push(b);
+    }
+  };
+  let i = start;
+  while (i < unit.length) {
+    const b = unit[i];
+    if (b === 39) {
+      if (unit[i + 1] === 39) {
+        emit(i, [39]);
+        i += 2;
+        continue;
+      }
+      // A continuation: white space holding a newline (and -- comments), then a quote.
+      let j = i + 1;
+      let newline = false;
+      for (;;) {
+        if (unit[j] === 10 || unit[j] === 13) newline = true;
+        if (unit[j] === 32 || (unit[j] >= 9 && unit[j] <= 13)) j++;
+        else if (newline && unit[j] === 45 && unit[j + 1] === 45) while (j < unit.length && unit[j] !== 10) j++;
+        else break;
+      }
+      if (newline && unit[j] === 39) {
+        i = j + 1;
+        continue;
+      }
+      out.push(i);
+      break;
+    }
+    if (escapes && b === 92 && i + 1 < unit.length) {
+      const c = unit[i + 1];
+      const simple = { 98: 8, 102: 12, 110: 10, 114: 13, 116: 9 }[c];
+      if (simple !== undefined) {
+        emit(i, [simple]);
+        i += 2;
+      } else if (c >= 48 && c <= 55) {
+        let j = i + 1;
+        let n = 0;
+        while (j < i + 4 && unit[j] >= 48 && unit[j] <= 55) n = n * 8 + unit[j++] - 48;
+        emit(i, [n & 255]);
+        i = j;
+      } else if (c === 120 && hex(unit[i + 2])) {
+        const j = hex(unit[i + 3]) ? i + 4 : i + 3;
+        emit(i, [parseInt(unit.subarray(i + 2, j).toString("latin1"), 16)]);
+        i = j;
+      } else if ((c === 117 || c === 85) && unit.subarray(i + 2, i + (c === 117 ? 6 : 10)).every(hex)
+                 && i + (c === 117 ? 6 : 10) <= unit.length) {
+        const j = i + (c === 117 ? 6 : 10);
+        let cp = parseInt(unit.subarray(i + 2, j).toString("latin1"), 16);
+        let end = j;
+        if (cp >= 0xd800 && cp <= 0xdbff && unit[j] === 92 && unit[j + 1] === 117 && unit.subarray(j + 2, j + 6).every(hex)) {
+          const low = parseInt(unit.subarray(j + 2, j + 6).toString("latin1"), 16);
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+            end = j + 6;
+          }
+        }
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+        emit(i, Buffer.from(String.fromCodePoint(cp), "utf8"));
+        i = end;
+      } else {
+        // Any other escaped character stands for itself (one character, its UTF-8 bytes).
+        let j = i + 2;
+        while (j < unit.length && (unit[j] & 0xc0) === 0x80) j++;
+        emit(i, unit.subarray(i + 1, j));
+        i = j;
+      }
+      continue;
+    }
+    emit(i, [b]);
+    i += 1;
+  }
+  return Buffer.from(bytes).equals(value) ? out : null;
+}
+
+const BODY_LANGUAGES = new Set(["sql", "plpgsql"]);
+
+// When `raw` (a statement of the text `unit`, whose byte offsets `toFile` turns into the file's) is a CREATE FUNCTION or
+// DO statement in SQL or PL/pgSQL, parses its body into its `body` field.
+function attachBody(raw, unit, toFile, lines, lineAt, depth) {
+  const w = wrapper(raw.stmt);
+  if (!w || (w[0] !== "CreateFunctionStmt" && w[0] !== "DoStmt")) return;
+  const [type, obj] = w;
+  const options = ((type === "DoStmt" ? obj.args : obj.options) || []).map((o) => o && o.DefElem).filter(Boolean);
+  const option = (name) => options.find((d) => d.defname === name);
+  const as = option("as");
+  const lang = option("language");
+  const language = lang ? String((lang.arg && lang.arg.String && lang.arg.String.sval) || "").toLowerCase()
+    : type === "DoStmt" ? "plpgsql" : "";
+  const items = as && as.arg ? (as.arg.List ? as.arg.List.items || [] : [as.arg]) : [];
+  if (!BODY_LANGUAGES.has(language) || items.length !== 1 || !items[0].String) return;
+  const source = items[0].String.sval || "";
+  const at = typeof as.arg_location === "number" ? as.arg_location : -1;
+  if (at < 0 || at >= unit.length) return;
+  const quote = unit[at] === 36 ? "dollar" : "single";
+  const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
+  const body = { quote, parsed: false, stmts: [] };
+  obj.body = { Body: body };
+  if (depth >= MAX_BODY_DEPTH) return;
+  if (language === "sql") {
+    const inner = source.trim() ? parseSql(source) : [];
+    if (!inner) return;
+    const text = Buffer.from(source, "utf8");
+    // A dollar-quoted body is the source as is; a quoted one maps each of its value's bytes back to the source, or
+    // (escapes it cannot follow) to its opening quote.
+    const offsets = quote === "dollar" ? null : sourceOffsets(unit, start, unit[at] !== 39, text);
+    const inBody = quote === "dollar" ? (o) => toFile(start + o)
+      : offsets ? (o) => toFile(offsets[Math.min(o, offsets.length - 1)]) : () => toFile(at);
+    for (const r of inner) {
+      place(r.stmt, inBody, 0, lines, lineAt);
+      attachBody(r, text, inBody, lines, lineAt, depth + 1);
+    }
+    body.stmts = inner;
+    body.parsed = true;
+    return;
+  }
+  const from = raw.stmt_location || 0;
+  const funcs = parsePlpgsql(unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length).toString("utf8"));
+  if (!funcs || funcs.length !== 1) return;
+  body.stmts = funcs;
+  body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines);
+}
+
+// Places the PL/pgSQL tree's lines (the body's first line plus a statement's lineno minus one) and parses each of its
+// SQL expressions into the expression's `stmts`; false when one cannot be parsed.
+function plpgsql(func, first, lines) {
+  let ok = true;
+  const stack = [[func, first]];
+  while (stack.length) {
+    const [v, line] = stack.pop();
+    if (!v || typeof v !== "object") continue;
+    spend();
+    if (Array.isArray(v)) {
+      for (const item of v) stack.push([item, line]);
+      continue;
+    }
+    const w = wrapper(v);
+    if (!w) {
+      for (const item of Object.values(v)) stack.push([item, line]);
+      continue;
+    }
+    const [type, obj] = w;
+    const at = typeof obj.lineno === "number" && obj.lineno > 0 ? first + obj.lineno - 1 : line;
+    lines.set(obj, at);
+    if (type === "PLpgSQL_expr" && typeof obj.query === "string") {
+      const stmts = expression(obj.query, obj.parseMode);
+      if (!stmts) ok = false;
+      else {
+        obj.stmts = stmts;
+        for (const r of stmts) place(r.stmt, 0, at, lines, null);
+      }
+      continue;
+    }
+    for (const item of Object.values(obj)) stack.push([item, at]);
+  }
+  return ok;
+}
+
+// A PL/pgSQL expression as SQL: a whole statement (mode 0), an expression (2), an assignment's value (3 to 5).
+function expression(query, mode) {
+  if (!mode) return parseSql(query);
+  if (mode === 2) return parseSql("SELECT " + query);
+  const assign = /^[^:=]*?(:=|=)/.exec(query);
+  return assign ? parseSql("SELECT " + query.slice(assign[0].length)) : null;
+}
+
+// ---- matchers ----
+// The values at a path: a list on the way is walked item by item; only own fields are read.
+function at(obj, keys) {
+  let level = [obj];
+  for (const key of keys) {
+    const next = [];
+    for (const v of level) {
+      spend();
+      if (Array.isArray(v)) {
+        for (const item of v) if (own(item, key)) next.push(item[key]);
+      } else if (own(v, key)) {
+        next.push(v[key]);
+      }
+    }
+    level = next;
+  }
+  return level;
+}
+const scalars = (values) => values.flat(Infinity).filter((v) => v === null || typeof v !== "object");
+const DEFAULTS = [false, 0, ""];
+
+function field(f) {
+  if ("in" in f) {
+    const wanted = f.in;
+    const absent = wanted.some((v) => DEFAULTS.includes(v));
+    return (obj) => {
+      const values = scalars(at(obj, f.path));
+      return values.length ? values.some((v) => wanted.includes(v)) : absent;
+    };
+  }
+  if ("name" in f) {
+    const m = str(f.name);
+    return (obj) => scalars(at(obj, f.path)).some((v) => typeof v === "string" && m(v));
+  }
+  if ("present" in f) return (obj) => at(obj, f.path).some((v) => v !== null && !(Array.isArray(v) && !v.length)) === f.present;
+  const { min = 0, max = Infinity } = f.count;
+  return (obj) => {
+    const n = at(obj, f.path).reduce((sum, v) => sum + (Array.isArray(v) ? v.length : 0), 0);
+    return n >= min && n <= max;
+  };
+}
+
+// True when, for each pair of paths, the other node holds at its path a value this one holds at its own.
+function shares(pairs, mine, other) {
+  return pairs.every(([a, b]) => {
+    const left = new Set(scalars(at(mine, a)));
+    return scalars(at(other, b)).some((v) => {
+      spend();
+      return left.has(v);
+    });
+  });
+}
+
+// A compiled query: (type, object, file) -> bool; every matcher it calls gets the file too.
+function query(q) {
+  if (q.any) {
+    const parts = q.any.map(query);
+    return (t, o, f) => parts.some((p) => p(t, o, f));
+  }
+  const n = q.node;
+  const fields = (n.fields || []).map(field);
+  const inside = (list, want) => (list || []).map((h) => {
+    const match = query(h.match);
+    const same = h.same || [];
+    return (obj, f) => {
+      for (const [t, o] of nodes(obj)) if (o !== obj && match(t, o, f) && shares(same, obj, o)) return want;
+      return !want;
+    };
+  });
+  const tests = [...inside(n.has, true), ...inside(n.lacks, false), ...joins(n.also, true), ...joins(n.unless, false)];
+  return (type, obj, f) => type === n.type && fields.every((t) => t(obj)) && tests.every((t) => t(obj, f));
+}
+
+// The nodes of a file or of the folder another node is compared with, matched once per (join, file).
+function joins(list, want) {
+  return (list || []).map((j) => {
+    const match = query(j.match);
+    const cache = new Map();
+    const hits = (f) => {
+      if (!cache.has(f)) {
+        const found = [];
+        for (const raw of f.roots) for (const [t, o] of nodes(raw.stmt)) if (match(t, o, f)) found.push(o);
+        cache.set(f, found);
+      }
+      return cache.get(f);
+    };
+    return (obj, f) => {
+      for (const other of j.scope === "file" ? [f] : folderFiles()) {
+        for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o)) return want;
+      }
+      return !want;
+    };
+  });
+}
+
+let all = null;
+// Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order.
+function folderFiles() {
+  if (all) return all;
+  all = [];
+  const scan = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!SKIP.has(e.name)) scan(full);
+      } else if (e.name.endsWith(".sql")) {
+        const real = realOrNull(full);
+        const f = real && info(real);
+        if (f) all.push(f);
+      }
+    }
+  };
+  scan(folder);
+  return all;
+}
+
+// ---- file predicates ----
+function segments(file) {
+  const rel = path.relative(folder, path.dirname(file));
+  return rel ? rel.split(path.sep) : [];
+}
+
+function predicate(p) {
+  const [op, arg] = Object.entries(p)[0];
+  switch (op) {
+    case "name": {
+      const m = str(arg);
+      return (file) => m(path.basename(file));
+    }
+    case "segment": {
+      const m = str(arg);
+      return (file) => segments(file).some(m);
+    }
+    case "has":
+    case "lacks": {
+      const match = query(arg);
+      return (file) => {
+        const f = info(file);
+        return Boolean(f) && (matches(f, match, false).length > 0) === (op === "has");
+      };
+    }
+    case "not": {
+      const inner = predicate(arg);
+      return (file) => !inner(file);
+    }
+    case "all": {
+      const parts = arg.map(predicate);
+      return (file) => parts.every((x) => x(file));
+    }
+    case "any": {
+      const parts = arg.map(predicate);
+      return (file) => parts.some((x) => x(file));
+    }
+    default:
+      throw new Error("unknown file predicate");
+  }
+}
+
+// ---- reporting ----
+function matches(f, match, outermost) {
+  const found = [];
+  const inner = new Set();
+  for (const raw of f.roots) {
+    for (const [t, o] of nodes(raw.stmt)) {
+      if (inner.has(o) || !match(t, o, f)) continue;
+      found.push([o, raw]);
+      if (outermost) for (const [, below] of nodes(o)) inner.add(below);
+    }
+  }
+  return found;
+}
+
+function line(f, obj, raw) {
+  if (f.lines.has(obj)) return f.lines.get(obj);
+  let first = Infinity;
+  for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) first = Math.min(first, f.lines.get(o));
+  return first === Infinity ? f.lines.get(raw) : first;
+}
+
+function run(rule, files) {
+  const name = rule.files.name ? str(rule.files.name) : () => true;
+  const where = (rule.where || []).map(predicate);
+  const match = query(rule.report.node);
+  const results = [];
+  let unparsed = 0;
+  for (const file of files) {
+    const real = realOrNull(path.resolve(folder, file));
+    if (!real || dotted(real) || !rule.files.extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+    const f = info(real);
+    if (!f) {
+      unparsed += 1;
+      continue;
+    }
+    if (!where.every((p) => p(real))) continue;
+    let found = matches(f, match, Boolean(rule.report.outermost));
+    if (rule.report.once) found = found.slice(0, 1);
+    const seen = new Set();
+    for (const [o, raw] of found) seen.add(line(f, o, raw));
+    if (seen.size) {
+      results.push({ filePath: real, messages: [...seen].map((n) => ({ ruleId: null, severity: 2, line: n })) });
+    }
+  }
+  return { results, unparsed };
+}
+
+let input;
+try {
+  input = JSON.parse(fs.readFileSync(0, "utf8"));
+} catch {
+  fail("error: no rule on stdin");
+}
+const dash = process.argv.indexOf("--");
+const files = dash === -1 ? [] : process.argv.slice(dash + 1);
+if (!files.length) fail("no file given");
+const id = typeof input.check_id === "string" ? input.check_id : "pattern";
+let outcome;
+try {
+  outcome = run(input.rule, files);
+} catch (error) {
+  // A fixed text: a message from the parser or the runtime may quote the code.
+  fail(error instanceof Limit ? "capped: limit" : error instanceof RangeError ? "capped: depth" : "error: engine");
+}
+for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
+if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
+finish(JSON.stringify(outcome.results) + "\n", outcome.results.length ? 1 : 0);

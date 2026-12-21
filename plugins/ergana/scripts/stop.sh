@@ -12,6 +12,7 @@
 # machine (0.21.5).
 # A fingerprint that cannot be computed is "unknown": changed, fail closed. No jq: the hook input is
 # matched as text. The line follows LANG only (DR-0029.D1).
+started_at=$(date +%s 2>/dev/null)
 input=$(cat)
 printf '%s' "$input" | grep -Eq '"agent_type"[[:space:]]*:[[:space:]]*"ergana:check"' && exit 0
 session=$(printf '%s' "$input" | sed -n 's/.*[{,]"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p' | head -n 1)
@@ -36,13 +37,33 @@ sum=$("$here/fingerprint.sh" .) &&
 # through rather than refuse forever (review R5).
 data=${CLAUDE_PLUGIN_DATA:-}
 [ -n "$data" ] && mkdir -p "$data/refused" 2>/dev/null || exit 0
-[ "$(cat "$data/start/$session" 2>/dev/null)" = "$sum" ] && exit 0
 checkout=$("$here/fingerprint.sh" --key .) &&
   [ "$(cat "$data/cleared/$session.$checkout" 2>/dev/null)" = "$sum" ] && exit 0
 if printf '%s' "$input" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' &&
   [ "$(cat "$data/refused/$session" 2>/dev/null)" = "$sum" ]; then
   exit 0
 fi
+# Ergana decides whether the stop is refused (0.37.0): its check is due only when the session's change lands (a
+# pull request open and not a draft, the change finished, a stop on the default branch), and at any other stop it
+# answers through, so a stop during work costs the agent no turn. Only an exact {"through":true} lets the stop go and
+# writes nothing (never `cleared`: a stop that was not due must be asked again once the change lands); an exact
+# {"through":false} refuses; anything else (no network, a timeout, an older Ergana that refuses the field, an
+# answer that is not that) is today's local rule: the stop passes when the checkout is as the session started it,
+# else it is refused once per fingerprint. The call gets what is left of this hook's 15 seconds minus a margin;
+# under 4 seconds left it is not made (a hook that is killed lets the stop through).
+verdict=
+now=$(date +%s 2>/dev/null)
+left=
+case "$started_at$now" in '' | *[!0-9]*) ;; *) left=$((14 - (now - started_at))) ;; esac
+if [ -n "$left" ] && [ "$left" -ge 4 ] && command -v python3 >/dev/null 2>&1; then
+  [ "$left" -le 10 ] || left=10
+  started=$(cat "$data/start/$session" 2>/dev/null)
+  printf '%s' "$started" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' && started=start_fingerprint=$started || started=
+  # shellcheck disable=SC2086
+  verdict=$(printf '%s' "$input" | python3 -I "$here/ergana-hook.py" check_done "$left" at_stop=true "fingerprint=$sum" $started 2>/dev/null)
+fi
+[ "$verdict" = '{"through":true}' ] && exit 0
+[ "$verdict" = '{"through":false}' ] || [ "$(cat "$data/start/$session" 2>/dev/null)" != "$sum" ] || exit 0
 find "$data/refused" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 printf '%s\n' "$sum" >"$data/refused/$session" 2>/dev/null || exit 0
 . "$here/texts.sh"

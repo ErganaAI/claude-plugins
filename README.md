@@ -13,14 +13,12 @@
    that opens. It turns on the rules before each edit, the Ergana check before the agent says it is done, and the
    session's state on Ergana's Sessions page. `/mcp` then `Authenticate` alone connects the tools without any of these.
 
-3. Turn on updates: run `/plugin`, open the **Marketplaces** tab, select `ergana` and turn auto-update on. Claude
-   Code does not update a plugin from this marketplace otherwise. With it on, a new version installs during a
-   session; `/reload-plugins` applies it at once, or the next session loads it.
+From 0.32.0 the plugin updates itself (see below): there is nothing else to turn on.
 
 ## A whole team
 
 Ergana's Integrations page gives these two files, with your workspace's name, to commit at the root of each
-repository. Everyone who trusts the folder gets the plugin with auto-update on and Ergana's tools allowed without a
+repository. Everyone who trusts the folder gets the plugin, Claude Code's own auto-update on, and Ergana's tools allowed without a
 prompt, and still runs `/ergana:login` once. When `.claude/settings.json` exists, add the keys to it.
 
 `.ergana`:
@@ -44,15 +42,32 @@ workspace = <your workspace>
 }
 ```
 
-## Update by hand
+## Updates
+
+When a session starts, the plugin installs its latest version in the background, with Claude Code's own commands and
+only from this repository (`scripts/self-update.py`). The session does not wait for it, and keeps the version it
+started with: the new one loads at the next session, or at once with `/reload-plugins`. [CHANGELOG.md](CHANGELOG.md)
+says what each version brings.
+
+It does not update itself:
+
+- where Claude Code's updates are turned off: `DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set too. Set one of them to update
+  by hand only;
+- when an administrator manages the plugin for everyone, or sets `"autoUpdate": false` for this marketplace in the
+  company's managed settings;
+- when the marketplace is a copy of this repository;
+- before 0.32.0: update once by hand.
+
+When a change makes older versions stop working, Ergana pauses Claude's changes on them and says how to update.
+
+By hand:
 
 ```
 claude plugin marketplace update ergana && claude plugin update ergana@ergana
 ```
 
-Then `/reload-plugins` in a running session. If `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES` or
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set, auto-update stays off unless `FORCE_AUTOUPDATE_PLUGINS=1` is set
-too.
+Then `/reload-plugins` in a running session.
 
 ## Commands
 
@@ -91,7 +106,9 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   a re-check judges only what changed; it forgets them at once when the connection is revoked.
 - While a session is idle, a background listener (`scripts/inbox.sh`, started by the Stop hook, one per session) holds a
   request to Ergana with a key that is made once per session in the plugin's data folder (`inbox/`, mode 0600); when
-  another agent writes to your person, it wakes the session so it reads the message. Snooze through Ergana to stop it.
+  another agent writes to your person, it wakes the session with the message itself (from 0.36.0; before, with a line
+  telling it to fetch the message), then tells Ergana that it was handed over. It listens for up to 23 days of
+  idle time (from 0.30.0; ten minutes before) and stops when its Claude no longer runs. Snooze through Ergana to stop it.
   The key is made at session start, or, when it is missing, on the session's next call to an Ergana tool (from
   0.19.14; from 0.19.11, on `report_step` only). From 0.25.5 the plugin gives it to Ergana itself after a
   `report_step` or `get_messages` (`scripts/relay-register.sh`), never in the agent's call: a session started before
@@ -114,6 +131,10 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   plugin's data folder, `agents/`). A permission prompt also names the subagent that asks, and a step a subagent
   reports names it. Never a prompt, a subagent's messages or its transcript. These hooks run in the background and
   never say a word, even before Ergana serves them.
+- From 0.34.0, the session's own agent also says that it still works when it uses a tool, at most once a minute
+  (`scripts/agent-seen.sh`), so agent hours keep the time it reads, searches or tests without an edit. The call holds
+  the session's id and the plugin's version, beside what every call carries (the repository and its branch): never the
+  tool, its input or a command. It runs in the background and adds nothing to the conversation.
 - From 0.20.0 a change belongs to a branch, not to a session: the rules before an edit come with the edited file's
   own checkout (its branch, its origin without credentials and the sha256 of its root, never the root) and the
   subagent's id, so each subagent working on its own branch is asked to record its change there. A subagent that
@@ -185,7 +206,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   picks the manager) with `--format json --max-warnings 0 --no-fix -- <files>`; the coded check
   `nextjs-image-fill-sizes` (a `next/image` with `fill` and no `sizes`) runs with `node` and the folder's own `typescript`.
   One `report_pack_checks` call carries the results, and Ergana decides: a check that finished and failed refuses the
-  push with its line and the findings for the agent; a missing tool, a crash, a time limit never refuses. The whole step
+  push with its line and the findings for the agent when its pack is Enforced (Advisory: from 0.26.3 the push goes
+  through, the agent gets the findings and you the line, DR-0463.D1); a missing tool, a crash, a time limit never refuses. The whole step
   has 90 s (`hooks.json` and `shell-gate.sh` agree); past it the push goes through with one warning line. No hook, file
   or setting is written to your repository. At session start `scripts/pack-install.py probe` reads the repository's
   `package.json` files (keys only, nothing run) and tells Ergana whether each pack's tool is declared, so a member can be
@@ -216,8 +238,34 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 - From 0.25.9 the Next.js pack has two more coded checks, run with `node` and the folder's own `typescript`: `nextjs-layout-shared-ui` (an App Router page that renders the same header, navigation or sidebar as a sibling page while no layout they share renders it; it reads the sibling pages and layouts of the checked folder) and `nextjs-client-without-interactivity` (a `"use client"` file that renders markup with no hook, handler, ref, function prop or browser API, and whose local components need none either; error files, providers, re-exports and components of other packages pass; from 0.25.10 a styled-jsx `<style jsx>` file passes too, as styled-jsx works only in Client Components).
 - From 0.25.11 the Tailwind CSS v4 pack has 32 coded checks, `tailwind-<name>` in `pack-checks/`, all from one module (`pack-checks/lib/tailwind4.mjs`) run with `node`. Stylesheet checks read `.css` files and the `<style>` blocks of `.vue`, `.svelte` and `.astro` files with a parser of their own and need nothing else; markup checks read JSX with the folder's own `typescript` (none is tool missing) and `.html`, `.vue`, `.svelte` and `.astro` templates with a tag scanner. Each reads only the files it is given.
 - From 0.25.12 `tailwind-no-preprocessor` also reads plain `.css` files (they pass), so a project whose stylesheets are plain CSS proves the check.
-- From 0.26.0 a rule pack's check can be served as data with its pack (kind `pattern`, engine 1), so a new check reaches you at your next push with no plugin update. The plugin runs it with its own fixed engine: `scripts/pack-checks/pattern-engine.mjs` with the parser it embeds (`@babel/parser` 7.29.19 in `scripts/pack-checks/vendor/`, nothing installed or downloaded) on JavaScript and TypeScript. From the next version (engine 2) Python runs in the same engine on the Python parser it embeds (`@lezer/python` 1.1.22 in `scripts/pack-checks/vendor/node_modules/`), with blocks for decorators, attribute access and keyword arguments: a Python check needs `node`, and without it is reported as tool missing. The rule is a closed grammar the plugin checks in full before anything runs: it matches names in the code (calls, JSX tags and attributes, identifiers, imports, directives, file names), follows imports (relative and `tsconfig`/`jsconfig` `paths`) and importers up to four files deep, and compares sibling files; it never holds a regular expression, a module name, a path or a command, and never reads a string's value or a comment. The rule goes to the engine on stdin; the command line stays the plugin's own. A finding carries the check's id, the file and the line, never the code that matched. The engine reads only code files inside the checked folder (no dotfile or dot folder, no symlink out, at most 5 MB a file and 200 MB in all); past a limit, or on a changed file it cannot parse, the check is an error, never a pass or a refusal. At most 100 such checks run in a push.
+- From 0.26.0 a rule pack's check can be served as data with its pack (kind `pattern`, engine 1), so a new check reaches you at your next push with no plugin update. The plugin runs it with its own fixed engine: `scripts/pack-checks/pattern-engine.mjs` with the parser it embeds (`@babel/parser` 7.29.19 in `scripts/pack-checks/vendor/`, nothing installed or downloaded) on JavaScript and TypeScript, the standard library's `ast` on Python. The rule is a closed grammar the plugin checks in full before anything runs: it matches names in the code (calls, JSX tags and attributes, identifiers, imports, directives, file names), follows imports (relative and `tsconfig`/`jsconfig` `paths`) and importers up to four files deep, and compares sibling files; it never holds a regular expression, a module name, a path or a command, and never reads a string's value or a comment. The rule goes to the engine on stdin; the command line stays the plugin's own. A finding carries the check's id, the file and the line, never the code that matched. The engine reads only code files inside the checked folder (no dotfile or dot folder, no symlink out, at most 5 MB a file and 200 MB in all); past a limit, or on a changed file it cannot parse, the check is an error, never a pass or a refusal. At most 100 such checks run in a push. From 0.26.2 a rule of engine 2 may also read a JSX element's class tokens (DR-0462.D1): the class value split on white space, each token into its variants and its utility (a ':' inside `[]` or `()` stays put), compared only by exact equality with the rule's closed lists of at most 500 names, never a pattern, a prefix or a substring; and the same of the element's parent and of its earlier and later siblings, one level deep. Only class positions are read (the attribute's strings, the branches of `?:`, `cn`/`clsx`/`cva`/`tv` arguments), never a condition or a comparison, and a finding still carries only the check's id, the file and the line. From the next version (engine 10) Python runs in the same engine on the Python parser it embeds (`@lezer/python` 1.1.22 in `scripts/pack-checks/vendor/node_modules/`), with blocks for decorators, attribute access and keyword arguments; a Python rule of engine 1 keeps the standard library's `ast`. An engine 10 check needs `node`, and without it is reported as tool missing.
 - From 0.26.1 the Next.js pack's three coded checks (`nextjs-image-fill-sizes`, `nextjs-layout-shared-ui`, `nextjs-client-without-interactivity`) are no longer scripts of the plugin: the pack serves them as pattern checks, with the same findings, and they need no `typescript` in the folder.
+- From 0.27.0 a pattern check may be of engine 3 (JavaScript and TypeScript, engine 2 plus values): its rule may also compare a literal (a string, a number, a boolean or null) in a call argument (by position, or as a named option of an object argument), an object property's value or a JSX attribute's value, and an object key, only by exact equality with a closed list written in the rule: at most 20 entries in the whole rule, each string at most 200 characters (DR-0459.D1). A template with an expression, a concatenation or a comment is never compared: it has a kind (`template`, `concatenation`), never a value. A finding still carries the check's id, the file and the line, never the code that matched, but it does confirm that the file holds one of the rule's listed values at that line: at most 20 exact values a rule, 100 rules a push. What the engine cannot see (an argument after a spread, an object with a spread or a computed key) is never reported.
+- From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
+  `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
+  - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the
+    background, once per computer: a small web server on `127.0.0.1:3742` (`47615` up to 0.36.0), which no other
+    computer can reach. A session already open when you install your first script joins at the end of its next turn. The
+    helper stops 10 minutes after the last Claude Code session of the computer ended; a session with a newer plugin
+    replaces it, whichever port the older one listens on.
+  - **What it answers, and to whom.** Only Ergana's page (`https://app.ergana.ai`) in your browser, and only you: the
+    page shows a ticket Ergana signed for you, your workspace, this run of the helper and its port, valid for 10 minutes, and the
+    helper has Ergana check it with your own sign-in before any script runs, 4 such checks at once at most. Its answer is
+    the script's, to the page alone. No figure goes to Ergana, and nothing is logged: no ticket, no sign-in, no figure,
+    no request.
+  - **Which script runs.** A `read.py` that is yours, not a link, and writable by you alone, as are its folder,
+    `widgets` and `~/.ergana`. It runs as `python3 -I` with only `PATH`, `HOME`, `LANG` and `TZ`, 60 seconds at most,
+    4 at once.
+  - **When it cannot run.** Another program uses its port, the folder `~/.ergana/helper` cannot be used, or it met an
+    error nobody expected: the next session's start says it in one line, with what to do. Until then a `.problem` file
+    holds it, in that folder or, when it cannot be used, in the plugin's data folder: the port's number, the word
+    `folder` or the name of the error's type, nothing else. A port that another Ergana helper holds is no problem: an
+    editor forwards a dev container's that way.
+  - **To see it**: `cat ~/.ergana/helper/*.json` gives its process id, its version and the names the computer has had
+    while it ran, per computer (a container that shares your home folder has its own); the `.session` files beside are
+    the sessions that hold it.
+  - **To stop it**: `kill <its process id>`. The next session's start runs it again, as long as a script is installed:
+    remove the folders of `~/.ergana/widgets` to end it for good.
 - Lines starting with `Ergana ›` tell you what Ergana is doing; nothing to type.
 - Every hook that calls Ergana (the rules before an edit, the done gate, the session's live state) runs
   `scripts/ergana-hook.py`, which takes the headers fresh from `scripts/workspace-headers.sh` on each call, so it renews
@@ -348,7 +396,22 @@ listener does not start, and the MCP headers helper sends `Authorization: Bearer
 token, no repository header, never the shared sign-in). In CI, `app.ergana.ai` resolves to `127.0.0.1`, so any call
 to it fails the run. The suites use loopback fake servers or `https://ergana.test`, which never resolves.
 
-CI (`.github/workflows/ci.yml`) runs every `tests/*.test.py` and `tests/*.test.sh` on Ubuntu and macOS for each pull request and each push to main; its `test` check is required to merge into main.
+CI (`.github/workflows/ci.yml`) runs every `tests/*.test.py` and `tests/*.test.sh` on Ubuntu for each pull request and each push to main; its `test` check is required to merge into main. macOS runs on your Mac, since a macOS minute on GitHub costs ten Linux ones: before a pull request merges, run
+
+```
+sh scripts/preflight.sh <pr-number>
+```
+
+It runs `scripts/suites.sh` (the suites, as CI runs them, with `CI=true`) on the pull request's head merged into
+`origin/main`, in a throwaway clone, with a throwaway home folder and none of your variables, and with every HTTP(S)
+proxy variable on a refused loopback port (only loopback and the npm and PyPI registries skip it) so nothing reaches
+`app.ergana.ai`. It then posts the commit status `preflight` on the head. It is not a sandbox: the pull request's code
+runs as you, so run it only on a pull request whose code you would run yourself. On
+a pull request, `test` is green only once that status is; the script re-runs `test` when it failed for want of it. It
+refuses a pull request from a fork: a maintainer pushes its reviewed head to a branch of this repository and opens the
+pull request from there. `.github/workflows/macos-nightly.yml` runs the suites
+on macOS on main's head each night (02:30 UTC, skipped when that head already passed) and keeps the issue
+"claude-plugins macOS nightly is red" open while they fail.
 
 ```
 python3 tests/ergana-auth.test.py
@@ -360,6 +423,9 @@ sh tests/cleared.test.sh
 sh tests/ergana-tools.test.sh
 sh tests/inbox.test.sh
 python3 tests/impeccable.test.py
+python3 tests/self-update.test.py
+python3 tests/widgets-helper.test.py
+python3 tests/changelog.test.py
 python3 tests/pack-checks.test.py
 python3 tests/pattern-checks.test.py
 sh tests/release.test.sh
@@ -368,7 +434,7 @@ sh tests/release.test.sh
 ## A version per rule pack
 
 A rule pack's coded checks (`plugins/ergana/scripts/pack-checks/`) ship in one version per pack, made at the
-pack's landing: on the pack's branch, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
+pack's landing: on the pack's branch, once `CHANGELOG.md` holds its entry, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
 `plugin.json`, opens and merges the pull request once its required checks pass, tags the merge commit
 `v<x.y.z>` and prints the block for the server's `bench/plugin.toml`. While the pack is written, the server's bench
 runs the checks straight from this checkout (`PACK_BENCH_PLUGIN=<this checkout>`), with no version.

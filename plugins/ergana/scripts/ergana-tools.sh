@@ -214,9 +214,10 @@ new=$(printf '%s' "$new" | sed 's/^{/{"session_id":"'"$session"'",/; s/,}$/}/')
 if [ "$tool" = begin_check ] || [ "$tool" = record_check ]; then
   cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+  transcript=$(printf '%s' "$outer" | sed -n 's/.*[{,]"transcript_path":"\([^"\\]*\)".*/\1/p')
   command -v python3 >/dev/null 2>&1 || deny "Ergana's check needs python3 on this machine."
   printf '%s' "$new" | python3 -I "$here/check-input.py" "$tool" --session "$session" \
-    --cwd "$cwd" --agent-id "$agent" --fingerprint "$sum" ||
+    --cwd "$cwd" --agent-id "$agent" --fingerprint "$sum" --transcript "$transcript" ||
     deny "Ergana's plugin could not build this check call. Try again."
   exit 0
 fi

@@ -9,6 +9,10 @@ lock), then POSTs one tools/call to Ergana's /mcp (stateless, JSON answers, no i
 tool's text on stdout exactly as a command hook's output, so deny decisions, additionalContext and the Stop
 block behave as before.
 
+A value `@transcript` (StopFailure's quota_resets_at) is the usage limit's reset time, an integer read from the
+tail of the input's transcript_path (the last rate_limit line's apiErrorParams.rate_limit_info.resetsAt, else
+quotaLimits.resetsAt); without one in the future nothing is sent (exit 0): only that number leaves the machine.
+
 A value starting with `.` is a dotted path into the hook input (a missing one is left out); any other value
 is a literal. A key starting with `?` is a condition, not a field: `?tool_response.task_type=local_agent` sends
 nothing (exit 0) unless that dotted path of the input holds exactly that string. session_id comes from the input (none: exit 0, nothing sent) and plugin_version from the
@@ -24,6 +28,12 @@ is never cut short (it ends within about 8 s by itself, DR-0056.D1); the socket 
 the token never follows a Location. Python 3.9, standard library only. The origin is https://app.ergana.ai;
 ERGANA_ORIGIN is read only with ERGANA_AUTH_TEST=1, which never reaches production: without a test
 ERGANA_ORIGIN (none, invalid, or on app.ergana.ai) the hook fails before anything is sent.
+
+Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
+Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
+{"through": <bool>} from the answer's structuredContent, and fails (exit 1, nothing on stdout) on anything else, so stop.sh
+falls back to its local refusal. `tools_list` (server-fields.py) prints which of the fields the plugin adds only for a newer
+Ergana each tool's schema lists, as {"<tool>": ["<field>", ...]}.
 
 Exit 0 with the text on stdout, or exit 1 with one line on stderr (at most 300 characters): the tool's own
 error text, the error_description of a JSON error body, or a fixed line saying the cause (English, or French
@@ -57,17 +67,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def load_texts():
-    """`say` from texts.py beside this script, loaded by its path: `python3 -I` keeps this folder
+def load(name):
+    """The names of the script `name` beside this one, loaded by its path: `python3 -I` keeps this folder
     off sys.path, so it is never imported by name."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "texts.py")
-    scope = {"__name__": "ergana_texts"}
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+    scope = {"__name__": "ergana_" + name.partition(".")[0].replace("-", "_")}
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
-    return scope["say"]
+    return scope
 
 
-say = load_texts()
+say = load("texts.py")["say"]
 
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
@@ -338,7 +348,8 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
     """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0405.D1, DR-0456.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
     runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
-    refuse is a deny with its line and its findings as additionalContext, allow lets the push through. A report that
+    refuse is a deny with its line and its findings as additionalContext, allow lets the push through (an Advisory
+    pack's findings, DR-0463.D1, still reach the agent as additionalContext and its line the developer). A report that
     fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
     not-run line to an answer that does not deny. The plugin words no line but those."""
     try:
@@ -405,6 +416,12 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
             body["hookSpecificOutput"]["additionalContext"] = context
     elif isinstance(message, str) and message.strip():
         shown.append(printable(message))
+        context = answer.get("additionalContext")
+        out = body.get("hookSpecificOutput")
+        if isinstance(context, str) and context.strip() and (out is None or isinstance(out, dict)):
+            out = body["hookSpecificOutput"] = out or {"hookEventName": "PreToolUse"}
+            before = out.get("additionalContext")
+            out["additionalContext"] = f"{before}\n\n{context}" if isinstance(before, str) and before else context
     if shown:
         before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
         body["systemMessage"] = "\n".join(before + shown)
@@ -463,8 +480,8 @@ def finished_checkouts(arguments, sid, here, until):
 
 
 def fail(line):
-    if sys.argv[1:2] and sys.argv[1] in QUIET:
-        sys.exit(0)
+    if sys.argv[1:2] and (sys.argv[1] in QUIET or "compacted=true" in sys.argv):
+        sys.exit(0)  # a compaction's word too: an older Ergana refuses it, and the person has nothing to do about it
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
     sys.stderr.write(line[:300] + "\n")
@@ -481,6 +498,27 @@ def origin():
             or m.group(2).lower().rstrip(".") == "app.ergana.ai":
         fail(say("hook.test_mode_never_production"))
     return o
+
+
+#: The fields the plugin adds to the check's tools only for a server that lists them (server-fields.py).
+NEW_FIELDS = {"begin_check": ("existing_code",), "record_check": ("tokens",)}
+
+
+def stop_facts(arguments, hook, until):
+    """check_done's at_stop question: the hook's checkout's origin (whether it has one), branch and origin URL,
+    credentials dropped. Never a local path."""
+    arguments["at_stop"] = True
+    for key in [k for k in ("fingerprint", "start_fingerprint") if k in arguments]:
+        if not re.fullmatch(r"[0-9a-f]{64}" if key == "start_fingerprint" else r"[0-9a-f]{64}|unknown", str(arguments[key])):
+            del arguments[key]
+    cwd = hook.get("cwd")
+    found = checkout_of(cwd, until) if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    arguments["origin"] = bool(found and found[2])
+    # the same plain values as ergana-tools.sh gives the agent's own check_done
+    if found and found[1] and re.fullmatch(r"[A-Za-z0-9._/+@-]{1,255}", found[1]):
+        arguments["branch"] = found[1]
+    if found and found[2] and len(found[2]) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", found[2]):
+        arguments["repo"] = found[2]
 
 
 def dig(obj, path):
@@ -530,6 +568,31 @@ def on_alarm(*_):
     raise Slow()
 
 
+def quota_reset(path, tail=262144):
+    """The reset time (epoch seconds, in the future) of the last rate_limit line in the tail of the transcript, else None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(f.tell() - tail, 0))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError, ValueError):
+        return None
+    for line in reversed(lines):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict) or o.get("error") != "rate_limit":
+            continue
+        info = dig(o, "apiErrorParams.rate_limit_info")
+        for src in (info, o.get("quotaLimits")):
+            t = src.get("resetsAt") if isinstance(src, dict) else None
+            if isinstance(t, int) and not isinstance(t, bool) and t > time.time():
+                return t
+        return None
+    return None
+
+
 def main():
     start = time.monotonic()
     try:
@@ -552,11 +615,18 @@ def main():
             if dig(hook, key[1:]) != val:
                 return 0
             continue
-        v = dig(hook, val[1:]) if val.startswith(".") else val
+        if val == "@transcript":  # the usage limit's reset time, read from the transcript's tail: only that number
+            v = quota_reset(hook.get("transcript_path"))
+            if v is None:  # no reset time known: nothing is sent, the session is not ended
+                return 0
+        else:
+            v = dig(hook, val[1:]) if val.startswith(".") else val
         if key and v is not None:
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
     shell = pushed = None
+    stop_ask = tool == "check_done" and arguments.get("at_stop") == "true"
+    listing = tool == "tools_list"
     if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
         if arguments.get("agent_type") == "ergana:check":
             return 0  # the check agent's Bash is read-only already
@@ -565,6 +635,8 @@ def main():
         if shell is None:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
+        if "compacted" in arguments:  # a boolean: the server reads nothing else as one
+            arguments["compacted"] = arguments["compacted"] == "true"
         # whether nobody is at the terminal: claude -p (sdk-cli) or a launcher's ERGANA_UNATTENDED=1; a boolean only
         arguments["unattended"] = os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" \
             or os.environ.get("ERGANA_UNATTENDED") == "1"
@@ -578,6 +650,11 @@ def main():
                 arguments["host"] = host.lower()
         if "name" in arguments:
             arguments["name"] = plain_name(sid, arguments["name"])
+    if tool == "session_agent" and arguments.get("event") == "start":
+        # what the agent said of it when it started it (agent-said.py): SubagentStart does not carry it
+        told = load("agent-said.py")["take"](sid, arguments.get("agent_type"), time.time())
+        if told:
+            arguments.update({k: told[k] for k in ("description", "background") if k in told})
     if tool == "report_step":  # relay-register.sh: the session's relay key, read here, never on a command line
         try:
             with open(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA", ""), "inbox", sid + ".key")) as f:
@@ -593,6 +670,8 @@ def main():
             return 0
     elif tool == "before_edit":
         edited_checkout(arguments, sid, min(deadline, start + 3))
+    elif stop_ask:
+        stop_facts(arguments, hook, min(deadline, start + 3))
     elif tool == "subagent_stop":
         checkouts = finished_checkouts(arguments, sid, here, min(deadline, start + 15))
         if checkouts is None:
@@ -650,8 +729,9 @@ def main():
     left = deadline - time.monotonic()
     if left < MIN_LEFT:
         fail(say("hook.server_too_slow"))
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": tool, "arguments": arguments}}).encode()
+    call = {"method": "tools/list", "params": {}} if listing else \
+        {"method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    body = json.dumps(dict({"jsonrpc": "2.0", "id": 1}, **call)).encode()
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     del headers
     signal.signal(signal.SIGALRM, on_alarm)
@@ -698,6 +778,17 @@ def main():
     err = data.get("error") if isinstance(data, dict) else None
     if res is None and isinstance(err, dict) and isinstance(err.get("message"), str) and err["message"].strip():
         fail("Ergana › " + err["message"])  # a JSON-RPC error: the server's own message
+    if listing:
+        tools = res.get("tools") if isinstance(res, dict) else None
+        if not isinstance(tools, list):
+            fail(unreadable)
+        listed = {}
+        for t in tools:
+            props = ((t.get("inputSchema") or {}).get("properties") if isinstance(t, dict) else None)
+            if isinstance(t, dict) and t.get("name") in NEW_FIELDS and isinstance(props, dict):
+                listed[t["name"]] = [f for f in NEW_FIELDS[t["name"]] if f in props]
+        sys.stdout.write(json.dumps(listed))
+        return 0
     items = res.get("content") if isinstance(res, dict) else None
     # isError is optional in MCP, false by default
     if not isinstance(items, list) or not isinstance(res.get("isError", False), bool):
@@ -706,6 +797,13 @@ def main():
                      and isinstance(i.get("text"), str))
     if res.get("isError", False):
         fail(text or unreadable)
+    if stop_ask:  # the answer's own field: a "through" quoted in free text never counts
+        answered = res.get("structuredContent")
+        through = answered.get("through") if isinstance(answered, dict) else None
+        if not isinstance(through, bool):
+            fail(unreadable)
+        sys.stdout.write(json.dumps({"through": through}, separators=(",", ":")))
+        return 0
     if shell is not None and shell[0] == "push":
         text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"), start)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))

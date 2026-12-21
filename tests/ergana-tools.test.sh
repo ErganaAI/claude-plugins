@@ -51,6 +51,9 @@ has begin-approved "$(call begin_check)" "$approved"
 has record-approved "$(call record_check)" "$approved"
 expect check-done-carries-nothing-typed "$(call check_done "" | grep -c '"x"')" 0
 has check-done-approved "$(call check_done "")" "$approved"
+# at_stop is the Stop hook's own question, which never changes anything on the server: an agent cannot type it
+typed=$(printf '{"session_id":"s1","cwd":"%s","agent_type":"","tool_name":"mcp__plugin_ergana_ergana__check_done","tool_input":{"at_stop":true}}' "$repo" | sh "$script")
+expect check-done-drops-typed-at-stop "$(printf '%s' "$typed" | grep -c at_stop)" 0
 for t in report_step next_step record_step open_change get_messages record_decision message_session; do
   case $(printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":{"session_id":"x","cwd":"/x"}}' "$repo" "$t" | sh "$script") in
     *permissionDecision*) echo "FAIL $t-not-approved"; failed=1 ;;

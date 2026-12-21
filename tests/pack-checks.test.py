@@ -6,6 +6,7 @@ HOME:
     python3 tests/pack-checks.test.py
 """
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -235,7 +236,7 @@ commit(top, {"web/a.tsx": "export const a = 4\n", "docs/c.js": "z\n", "web/a.css
 run_checks(top, [eslint_check(folders=["web", "docs"], rule_filter=["react/jsx-key"])])
 c = calls()
 by = {x["tool"]: x for x in c}
-check("pnpm-lock.yaml gives pnpm exec", by.get("pnpm", {}).get("args") == ["exec", "eslint"] + FLAGS + ["a.tsx"], c)
+check("pnpm-lock.yaml gives pnpm exec", by.get("pnpm", {}).get("args") == ["exec", "eslint"] + FLAGS + ["a.css", "a.tsx"], c)
 check("package-lock.json gives npm exec --no --", by.get("npm", {}).get("args") == ["exec", "--no", "--", "eslint"] + FLAGS + ["c.js"], c)
 check("never npx", not any(x["tool"] in ("npx", "dlx") for x in c))
 check("rule_filter never in argv", not any("jsx-key" in a for x in c for a in x["args"]), c)
@@ -340,6 +341,10 @@ r = eslint(1, two)
 check("one file unconfigured beside a clean linted file: passed", r.get("outcome") == "passed", r)
 r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "messages": [NOCONF]}]))
 check("every file unconfigured: tool_missing", r.get("outcome") == "tool_missing", r)
+r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.css"), "messages": [NOCONF]}]))
+check("an unconfigured .css file alone (the project lints no CSS): passed, never tool_missing", r.get("outcome") == "passed", r)
+r = eslint(1, eslint_output([msg("no-restricted-syntax", 3)], path=os.path.join(top3, "web", "a.css")))
+check("a finding in a .css file the project lints: failed", r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "no-restricted-syntax", r)
 for label, path in (("outside the checkout", "/elsewhere/web/a.tsx"), ("a relative path out of it", "../../../etc/passwd")):
     r = eslint(1, eslint_output([msg("react/jsx-key", 4)], path=path))
     check("a finding in a file %s keeps no file" % label,
@@ -508,6 +513,15 @@ check("one report_pack_checks per push, with the results, no command", len(repor
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
          env={"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))})
 check("allow lets the push through", p.returncode == 0 and "deny" not in p.stdout and "pack_checks" not in p.stdout, p.stdout)
+ADVISED = "Ergana › A check of your rule packs failed (advisory): the push goes through."
+p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}),
+                "report_pack_checks": json.dumps({"decision": "allow", "message": ADVISED, "additionalContext": "- web/a.tsx:3 key"})},
+         env=failing)
+out = json.loads(p.stdout) if p.stdout.strip() else {}
+h = out.get("hookSpecificOutput", {})
+check("advisory (DR-0463.D1): the push goes through, the findings reach the agent, the line the developer",
+      p.returncode == 0 and "permissionDecision" not in h and h.get("additionalContext") == "- web/a.tsx:3 key"
+      and h.get("hookEventName") == "PreToolUse" and ADVISED in out.get("systemMessage", ""), (p.stdout, p.stderr))
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [CHECK_WIRE]}), "report_pack_checks": "HTTP500"}, env=failing)
 check("a failing report_pack_checks prints the could-not-reach line and exits 1 (the push goes through)",
       p.returncode == 1 and p.stderr.strip().startswith("Ergana ›") and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr))
@@ -972,6 +986,15 @@ write(NO_TOMLLIB, "import runpy, sys\nsys.modules['tomllib'] = None\n"
                   "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
 
 
+def check_toml(name, cond, detail=""):
+    """A case that reads TOML's keys: skipped before Python 3.11, which has no tomllib (the plugin runs on 3.9 too,
+    as the cases without tomllib show)."""
+    if importlib.util.find_spec("tomllib"):
+        check(name, cond, detail)
+    else:
+        print("skip %s: no tomllib before Python 3.11" % name)
+
+
 def folders_of(top, packs, toml=True):
     argv = [sys.executable, "-I"] + ([] if toml else [NO_TOMLLIB]) + [CHECKS, "folders", top]
     r = subprocess.run(argv, input=json.dumps(packs), capture_output=True, text=True, timeout=60, cwd=top,
@@ -986,25 +1009,24 @@ topp = new_repo()
 commit(topp, {"api/pyproject.toml": '[project]\nname = "api"\ndependencies = ["fastapi"]\n', "api/app/main.py": "x = 1\n",
               "tools/pyproject.toml": '[tool.ruff]\nline-length = 100\n', "tools/t.py": "x = 1\n",
               "web/a.tsx": "export const a = 2\n"})
-check("folders: a changed api/app/main.py names api, the folder of its pyproject.toml with project.dependencies",
+check_toml("folders: a changed api/app/main.py names api, the folder of its pyproject.toml with project.dependencies",
       folders_of(topp, [PY_PACK]) == ["api"], folders_of(topp, [PY_PACK]))
-check("folders: a pyproject.toml without the pack's keys names no folder (tools/ has [tool.ruff] only)",
+check_toml("folders: a pyproject.toml without the pack's keys names no folder (tools/ has [tool.ruff] only)",
       "tools" not in folders_of(topp, [PY_PACK]), folders_of(topp, [PY_PACK]))
 check("folders without tomllib: a pyproject.toml that exists counts as holding the keys, so tools/ is named too",
       folders_of(topp, [PY_PACK], toml=False) == ["api", "tools"], folders_of(topp, [PY_PACK], toml=False))
 write(os.path.join(topp, "web", "package.json"), NEXT)
 git(topp, "add", "-A")
 git(topp, "commit", "-q", "-m", "next")
-check("folders: a package.json pack names web, and the Python pack api",
+check_toml("folders: a package.json pack names web, and the Python pack api",
       folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
 write(os.path.join(topp, "web", "pyproject.toml"), '[project]\nname = "w"\ndependencies = ["x"]\n')
 git(topp, "add", "-A")
 git(topp, "commit", "-q", "-m", "both")
-check("folders: a folder holding both package.json and pyproject.toml is named once, by either pack",
+check_toml("folders: a folder holding both package.json and pyproject.toml is named once, by either pack",
       folders_of(topp, [NEXT_PACK, PY_PACK]) == ["api", "web"], folders_of(topp, [NEXT_PACK, PY_PACK]))
 
 # -- 7c the Tailwind CSS v4 pack's coded checks (pack-checks/lib/tailwind4.mjs) ---------------------------------------
-import importlib.util  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("pack_checks", CHECKS)
 pc = importlib.util.module_from_spec(_spec)
@@ -1151,7 +1173,7 @@ def probe_states(toml):
     return sorted((t["folder"], t["state"]) for t in sent[0]["arguments"]["tools"]) if sent else None
 
 
-check("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
+check_toml("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
 check("probe without tomllib: no state for the detect file it cannot read", probe_states(False) == [], probe_states(False))
 
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------

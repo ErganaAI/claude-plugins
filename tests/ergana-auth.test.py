@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -684,6 +685,54 @@ class StoreTest(Base):
         self.assertEqual(self.mod.load_secret("acme"), secret)
         self.mod.store_secret("acme", secret)  # -U: a second write replaces
         self.assertEqual(self.mod.load_secret("acme"), secret)
+
+    # -- SIGTERM to the whole group, as widgets-helper.py sends it to a sign-in that takes too long
+    def header_in_a_group(self, security):
+        """`header acme 6` in a process group of its own, its `security` the shell lines given, then the fake one."""
+        fake = os.path.join(self.bin, "security")
+        os.rename(fake, fake + ".fake")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\n%s\nexec "$0.fake" "$@"\n' % security)
+        os.chmod(fake, 0o755)
+        p = subprocess.Popen([sys.executable, SCRIPT, "header", "acme", "6"], cwd=self.tmp, env=dict(os.environ),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(p.communicate)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        return p
+
+    def until(self, what):
+        end = time.monotonic() + 10
+        while not what() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(what())
+
+    def test_a_renewal_being_stored_outlives_sigterm_and_so_does_its_security(self):
+        self.put(expires_in=100)
+        self.server.refresh_delay = 0.6
+        storing, stored = (os.path.join(self.secdir, name) for name in ("storing", "waited"))
+        p = self.header_in_a_group('[ "$1" != -i ] || { : >"%s"; sleep 0.6; : >"%s"; }' % (storing, stored))
+        self.until(lambda: self.server.refreshes)
+        os.killpg(p.pid, signal.SIGTERM)  # the server has rotated the sign-in, its answer is on its way
+        self.until(lambda: os.path.exists(storing))
+        os.killpg(p.pid, signal.SIGTERM)  # `security` is writing the new one
+        out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, out.strip()), (0, "ACCESS-1"), err)
+        self.assertTrue(os.path.exists(stored))
+        self.assertEqual(self.get()["refresh"], "REFRESH-1")
+
+    def test_a_sign_in_that_waits_for_a_locked_keychain_ends_on_sigterm_and_so_does_its_security(self):
+        self.put()
+        waits = os.path.join(self.secdir, "waits")
+        p = self.header_in_a_group('echo "$$" >"%s.new"; mv "%s.new" "%s"; exec sleep 60' % (waits, waits, waits))
+        self.until(lambda: os.path.exists(waits))
+        os.killpg(p.pid, signal.SIGTERM)
+        out, _ = p.communicate(timeout=5)  # `security` holds neither of its pipes any more
+        self.assertEqual((p.returncode, out), (-signal.SIGTERM, ""))
+
+        def gone():
+            state = subprocess.run(["ps", "-o", "stat=", "-p", open(waits).read().strip()], capture_output=True, text=True)
+            return not state.stdout.strip() or state.stdout.startswith("Z")
+        self.until(gone)
 
     def test_4_refresh_stores_with_update_flag(self):
         self.put(expires_in=100)

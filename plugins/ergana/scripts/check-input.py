@@ -11,6 +11,10 @@ JSON type, never reaches Ergana: those come from the plugin.
 begin_check: runs check-prepare.py (its refusal denies the call with its reason), clears the stored
 nonce (a new batch is served a new one), then adds `files`, `left_out`, `left_out_count` and `diff`
 from the check folder, `check_id` once the folder holds one, and `agent_id` from the hook input.
+Two fields are the plugin's alone and only for an Ergana that lists them (server-fields.py): begin_check's
+existing_code (true when existing-code.py handed the judge at least one unit; check-work.py hands it) and record_check's
+tokens (the four sums of the judge's own transcript). They are never in the known fields below, so what the agent
+typed under those names never reaches Ergana.
 record_check: denied when the folder holds no files.json (begin_check was not called, or the check
 was recorded already); a record_check with verdicts is denied unless its `code_nonce` is the nonce
 check-work.py stored for the batch it served (the judge saw no code otherwise); one with no verdicts
@@ -23,11 +27,16 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import time
 
 LIMIT_BYTES = 240_000
 HERE = os.path.dirname(os.path.abspath(__file__))
+HOOK_SECONDS = 50  # the PreToolUse hook's 60 s, less what ergana-tools.sh itself takes
+TRANSCRIPT_MAX_BYTES = 32_000_000
+USAGE_MAX = 10**9
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -69,6 +78,121 @@ RECORD = {
     "branch": is_str,
     "repo": is_str,
 }
+
+
+def load(name):
+    """The names of the script `name` beside this one, loaded by its path (`python3 -I` keeps this folder off sys.path)."""
+    path = os.path.join(HERE, name)
+    scope = {"__name__": "ergana_" + name.partition(".")[0].replace("-", "_"), "__file__": path}
+    with open(path, encoding="utf-8") as handle:
+        exec(compile(handle.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
+    return scope
+
+
+def server_fields(data, session, cwd):
+    """{tool: [new fields this Ergana lists]}; {} when it cannot be known (then no new field is sent)."""
+    try:
+        return load("server-fields.py")["fields"](data, session, cwd)
+    except Exception:  # noqa: BLE001  a probe that fails never stops a check
+        return {}
+
+
+def transcript_of(path, session, agent_id):
+    """The judge's own transcript: <projects>/<session>/subagents/agent-<agent_id>.jsonl, beside the session's
+    <projects>/<session>.jsonl that the hook gives (Claude Code 2.1.346), or the judge's own when the hook gives that."""
+    if not (isinstance(path, str) and path.endswith(".jsonl") and os.path.isabs(path)):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id or ""):
+        return None
+    name = os.path.basename(path)
+    if name == f"agent-{agent_id}.jsonl":
+        return path
+    if name != f"{session}.jsonl":
+        return None
+    return os.path.join(os.path.dirname(path), session, "subagents", f"agent-{agent_id}.jsonl")
+
+
+def judge_tokens(path, session, agent_id):
+    """The four sums of the usage of the judge's assistant messages so far, or None when its transcript cannot be read.
+    Claude Code writes a message once per content block, each line with the message's usage: one usage per message id,
+    the last. Opened without following a link, a regular file only, of a size it can hold; numbers outside 0 to 10^9 are
+    refused. Nothing but these four whole numbers leaves the machine."""
+    path = transcript_of(path, session, agent_id)
+    if path is None:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > TRANSCRIPT_MAX_BYTES:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(TRANSCRIPT_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    usages = {}
+    for number, line in enumerate(raw.decode("utf-8", "replace").split("\n")):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) else None
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if entry.get("type") != "assistant" or not isinstance(usage, dict):
+            continue
+        key = message.get("id") if isinstance(message.get("id"), str) else f"line-{number}"
+        usages[key] = usage
+    if not usages:
+        return None
+    total = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+    names = {"input": "input_tokens", "cache_write": "cache_creation_input_tokens",
+             "cache_read": "cache_read_input_tokens", "output": "output_tokens"}
+    for usage in usages.values():
+        for field, name in names.items():
+            value = usage.get(name, 0)
+            if not is_int(value) or not 0 <= value <= USAGE_MAX:
+                return None
+            total[field] += value
+    return total
+
+
+def existing_units(folder, cwd, seconds):
+    """How many of the check's files got existing code (existing-code.py writes it beside their prepared diffs), in
+    at most `seconds`: it stops itself 3 s before, and one that has to be killed is remembered as failed for its base."""
+    argv = [sys.executable, "-I", os.path.join(HERE, "existing-code.py"), "--cwd", cwd, "--folder", folder,
+            "--seconds", str(max(seconds - 3, 1))]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=seconds)
+        units = json.loads(done.stdout).get("units")
+    except subprocess.TimeoutExpired:
+        try:
+            with open(os.path.join(folder, "existing", "failed"), "w", encoding="utf-8"):
+                pass
+        except OSError:
+            pass
+        return 0
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return 0
+    return units if is_int(units) and units > 0 else 0
+
+
+def existing_lines(folder):
+    """The lines (30 characters or more) of the existing code handed to the judge: none may come back in a reason."""
+    out = set()
+    base = os.path.join(folder, "existing")
+    try:
+        names = [n for n in os.listdir(base) if n.endswith(".txt")]
+    except OSError:
+        return out
+    for name in names:
+        for line in (read(base, name) or "").split("\n"):
+            if len(line.strip()) >= 30:
+                out.add(line.strip())
+    return out
 
 
 def read(folder, name):
@@ -114,12 +238,14 @@ def prepare(session, cwd, fingerprint):
 
 
 def main(argv):
+    started = time.monotonic()
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=("begin_check", "record_check"))
     parser.add_argument("--session", required=True)
     parser.add_argument("--cwd", default="")
     parser.add_argument("--agent-id", default="")
     parser.add_argument("--fingerprint", default="")
+    parser.add_argument("--transcript", default="")
     args = parser.parse_args(argv)
     try:
         given = json.loads(sys.stdin.read())
@@ -147,6 +273,14 @@ def main(argv):
         except OSError:
             pass
         new["files"] = prepared["files"]
+        # Existing code is shown to the judge on this machine (check-work.py); Ergana is only told that it was, and
+        # only when it lists the field.
+        # Both steps share the hook's 60 s with the preparation above: what is left, less a margin, or none.
+        left = HOOK_SECONDS - (time.monotonic() - started)
+        if left >= 8 and "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", []):
+            left = HOOK_SECONDS - (time.monotonic() - started)
+            if left >= 8 and existing_units(folder, args.cwd, min(20, left)):
+                new["existing_code"] = True
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -176,7 +310,33 @@ def main(argv):
                     " begin_check again."
                 )
         new.pop("code_nonce", None)
+        if os.path.exists(os.path.join(folder, "existing", "handed")):
+            # The judge was shown existing code, which never goes to Ergana: a verdict names one of the check's own
+            # files or none (the code could come back in the file of a verdict).
+            held = {f.get("path") for f in files if isinstance(f, dict)}
+            quoted = existing_lines(folder)
+            for verdict in new.get("verdicts") or []:
+                said = verdict.get("reason") if isinstance(verdict, dict) else None
+                if isinstance(said, str) and (
+                    any(line in said for line in quoted) or re.search(r"\[[^\]\s]+:\d+\]", said)
+                ):
+                    return deny(
+                        "Ergana's plugin refuses a verdict whose reason quotes existing code you were shown or"
+                        " names one of its [path:line] headers: that code never goes to Ergana. Say in your own"
+                        " words what the changed file repeats or goes around, and record the verdicts again."
+                    )
+                named = verdict.get("file") if isinstance(verdict, dict) else None
+                if isinstance(named, str) and named.removeprefix("./") not in held:
+                    return deny(
+                        f"Ergana's plugin refuses a verdict on {named[:200]}: it is not one of the files of this"
+                        " check. Existing code you were shown is never judged nor reported; name the changed file"
+                        " that repeats it or goes around it, and record the verdicts again."
+                    )
         new["files"] = files
+        if "tokens" in server_fields(data, args.session, args.cwd).get("record_check", []):
+            tokens = judge_tokens(args.transcript, args.session, args.agent_id)
+            if tokens is not None:
+                new["tokens"] = tokens
         diff = read(folder, "diff.txt")
         if diff:
             new["diff"] = diff

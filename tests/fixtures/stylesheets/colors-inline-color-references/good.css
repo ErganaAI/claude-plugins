@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #ffffff;
+}
+
+.dark {
+  --canvas: #0b0b10;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+}

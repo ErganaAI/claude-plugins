@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+.sidebar {
+  background: white;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sidebar {
+    background: #18181b;
+  }
+}

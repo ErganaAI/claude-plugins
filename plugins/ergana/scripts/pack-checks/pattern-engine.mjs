@@ -1,111 +1,122 @@
 // The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
-// of a closed grammar, on the JavaScript, TypeScript and Python files a push changes.
+// of a closed grammar, on the JavaScript and TypeScript files a push changes, from engine 6 (language "css") on its
+// stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1), from
+// engine 8 (language "vue") on its .vue single-file components and .html in-DOM templates (vue.mjs reads them
+// as JSX-shaped templates, Babel-parsed scripts and expressions, and style-block element selectors, DR-0459.D1), and
+// from engine 10 (language "python") on its .py and .pyi files (python.mjs reads them with the embedded
+// @lezer/python parser, DR-0459.D1).
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
-// is never an argument. It names no module, no path and no regular expression: the engine loads only the parsers it
-// embeds (vendor/babel-parser.cjs; for Python, python.mjs and vendor/node_modules/@lezer), and every string it compares is a name of the code (an identifier, a
-// callee, a JSX tag or attribute name, an import source, a directive, a file name), never a literal's value, a
-// template or a comment. A finding carries the check's id, the file and the line, never what matched: a rule cannot
-// read a value back out of the code. It reads only files with a code extension inside the folder (real path), no
-// dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
+// is never an argument. It names no module, no path and no regular expression: the engine loads the parsers it
+// embeds (vendor/babel-parser.cjs, vendor/vue-compiler-dom.mjs through vue.mjs, and for Python python.mjs with
+// vendor/node_modules/@lezer), and every string it compares
+// is a name of the code (an identifier, a callee, a JSX or template tag or attribute name, a CSS element selector,
+// a Python decorator or attribute name, an import source, a directive, a file name), never a literal's value, a
+// template or a comment, except, from
+// engine 2, a JSX element's class tokens compared by exact equality with the
+// rule's closed lists (class-tokens.mjs) and, from engine 5, only the fixed facts class-tokens.mjs computes of a
+// utility's bracketed value (a yes or a no each, DR-0464.D1), and, from engine 3, a value the rule lists (pattern-values.mjs: a literal of
+// the code compared by exact equality, at most 20 in the whole rule), never a template's text, an expression or a
+// concatenation. A finding carries the check's id, the file and the line, never what matched: a rule cannot read a
+// value back out of the code. An engine 3 finding does confirm that the file holds one of the rule's listed values at
+// that line. It reads only files with a code (or, for a vue rule, .vue/.html; for a css rule, a stylesheet; for a
+// python rule, .py/.pyi) extension
+// inside the folder (real
+// path), no dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
 // it is given (the push's); other files are read only to decide about those.
 //
-// The grammar (pack-checks.py's valid() refuses anything else):
-//   rule    {engine: 1|2, language: "js"|"python", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+// The grammar (pack-checks.py's valid() refuses anything else; engine 6's, language "css", is in stylesheets.mjs's header):
+//   rule    {engine: 1-5 or 7, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//           | {engine: 8, language: "vue", files: {extensions: [".vue"|".html"...], name?: S}, where?: [P...], report: R}
+//           | {engine: 10, language: "python", files: {extensions: [".py"|".pyi"...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //           | {modules: {follow: "rendered"|"imported", depth: 1-4, lacks: Q, trusted?: S, stop?: P}}
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
-//   Q       {call: {callee: S}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
-//            spread?: bool}} | {fragment: {}} | {attr: {name?: S, tag?: S, value?: K}} | {child: {value: K}}
+//   Q       {call: {callee: S, args?: [G]}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
+//            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R, ancestor?: R5, children?: "none"|"text" (engine 7),
+//            attr_value?: bool (engine 7)}} | {fragment: {}} |
+//            {attr: {name?: S, tag?: S, value?: K, is?: V, classes?: [C] (engine 5)}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
-//           | {directive: S} | {heritage: {}} | {any: [Q]}
-//   A       {name: S, present?: bool, value?: K, value_not?: K}
+//           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
+//           | {selector: {element: S, scoped?: bool}}                                  (vue only, engine 8)
+//           jsx's self_closing?: bool (vue only, engine 8): the tag written <x/> (true) or not (false)
+//   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V, client_prop?: "unread"|"few_fields" (engine 4,
+//           clientProp())}
+//   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
+//           arguments (an index, present, is): grammar, equality, three-valued matching (a spread hides what it may
+//           hold, so it never reports) and limits in pattern-values.mjs's header.
 //   Python  Q is {call: {callee: S, keywords?: [{name: S, present?: bool, value?: "none"|"true"|"false"|"string"}]}}
 //           | {import: {from: S}} | {identifier: {name: S}} | {decorator: {name: S}} | {attr: {name: S}} | {any: [Q]},
-//           P has no modules or importers, R no pairs (python.mjs says what each block reads)
+//           decorator and attr engine 10 only; P has no modules or importers, R no pairs (python.mjs says what each
+//           block reads)
 //   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
 //   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
+//   C, R    engine 2 only: a JSX element's class tokens and its parent's and siblings' (class-tokens.mjs's header,
+//           DR-0462.D1), each token compared only by exact equality with the rule's closed lists, never with S.
+//           From engine 5 (DR-0464.D1) a token condition may also name a utility's root (exact equality) and fixed
+//           facts of its bracketed value or of an arbitrary variant's, and R5 (ancestor) looks up any number of
+//           levels for the nearest ancestor its classes or its stop hold for (class-tokens.mjs's header).
 // `word` is the string followed by the end or a character that is not a lowercase letter (Nav in NavLink, not in
 // Navy); `word_prefix` the same at the start (useState, use; not user). Exit 1 with findings (ESLint's JSON shape),
-// 0 with none, 2 on an error (a limit hit, a pushed file the parser cannot read and no finding).
+// 0 with none, 2 on an error (a limit hit, a rule past a limit of pattern-values.mjs, a pushed file the parser cannot
+// read and no finding). Engine 7 adds to a jsx node what the element holds between its tags (children: "none", only
+// white space; "text", only text) and whether it is an attribute's value, a render prop (attr_value; childrenAre() and
+// attrValues()): both read the tree's shape, never a text or a value. For vue (engine 8): a template element is a
+// jsx node (tag as written), `:x` the attribute x, `v-bind="o"` a spread, any other directive the attribute
+// v-<name>[:<arg>] (@click is v-on:click, a dynamic argument is []), `{{ e }}` an expression child; scripts are the
+// program's statements; modules, importers, pairs, identifier free and the local_function_or_import kind are refused.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import * as values from "./pattern-values.mjs";
+import * as classTokens from "./class-tokens.mjs";
+import * as stylesheets from "./stylesheets.mjs";
 import * as python from "./python.mjs";
+import { capitalized, str } from "./lib/strings.mjs";
+import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
 
+import { vueProgram } from "./vue.mjs";
+
+// The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
+const tally = values.tally();
 const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_READ_FILES = 20000;
 const MAX_READ_BYTES = 200 * 1024 * 1024;
-// The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).
-const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const PY = /\.(py|pyi)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
+const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
-const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
 // Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
 const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
   "innerComments", "range", "comments", "tokens", "errors"]);
 
-class Limit extends Error {}
-const fail = (line) => {
-  process.stderr.write(line + "\n");
-  process.exit(2);
-};
-
-const folder = fs.realpathSync(process.cwd());
-const within = (p) => p === folder || p.startsWith(folder + path.sep);
-const dotted = (p) => path.relative(folder, p).split(path.sep).some((part) => part.startsWith("."));
-
-let readFiles = 0;
-let readBytes = 0;
 let visited = 0;
 
 // The text of a code file of the folder, or null: outside the folder, a dot segment, another extension, too large.
-function readCode(file, pattern = CODE) {
-  let real;
-  try {
-    real = fs.realpathSync(file);
-  } catch {
-    return null;
-  }
-  if (!within(real) || dotted(real) || !pattern.test(real)) return null;
-  const stat = fs.statSync(real);
-  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
-  readFiles += 1;
-  readBytes += stat.size;
-  if (readFiles > MAX_READ_FILES || readBytes > MAX_READ_BYTES) throw new Limit("read limit");
-  return decode(fs.readFileSync(real));
-}
+const reads = reader({ fileBytes: MAX_FILE_BYTES, files: MAX_READ_FILES, bytes: MAX_READ_BYTES });
+const readCode = (file, pattern = CODE) => reads.read(file, (real) => pattern.test(real));
 
-// A file's text as TypeScript reads it: UTF-8, or UTF-16 when it starts with that byte order mark.
-function decode(bytes) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
-    const swapped = Buffer.from(bytes.subarray(2));
-    swapped.swap16();
-    return swapped.toString("utf16le");
-  }
-  return bytes.toString("utf8").replace(/^\uFEFF/, "");
-}
-
+let language = "js";
 const parsed = new Map();
 // The file's syntax tree and what the matchers need of it, or null when it cannot be read or parsed.
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  const py = PY.test(file);
-  const text = readCode(file, py ? PY : CODE);
+  // Only a vue rule reads .vue and .html files (a js rule's pairs or modules never do), only a python rule .py and .pyi.
+  const vue = language === "vue" && VUE.test(file);
+  const py = language === "python" && PY.test(file);
+  const text = readCode(file, vue ? VUE : py ? PY : CODE);
   if (text !== null && py) {
     const tree = python.parse(text, tick, (reason) => {
       throw new Limit(reason);
@@ -114,8 +125,9 @@ function info(file) {
   } else if (text !== null) {
     try {
       const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
-      const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
-        allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins });
+      const ast = vue ? { program: vueProgram(text, file, babel) } : babel.parse(text, { sourceType: "module",
+        errorRecovery: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowUndeclaredExports: true,
+        plugins });
       found = facts(ast, text, file);
     } catch (error) {
       if (error instanceof Limit) throw error;
@@ -139,6 +151,7 @@ function* children(node) {
   }
 }
 
+// One step of the node budget: a node visited, a class token compared, a sibling looked at.
 const tick = () => {
   if (++visited > MAX_NODES) throw new Limit("node budget");
 };
@@ -165,7 +178,6 @@ function bound(pattern, into) {
 }
 
 const IMPORT_NAMES = new Set(["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"]);
-const capitalized = (name) => /^[A-Z]/.test(name);
 
 // What the matchers read of a file: its imports (local name -> source, imported name, type only), the names it
 // declares, its function names, the modules it renders in order (an imported name used as a JSX tag's root, or a
@@ -234,46 +246,6 @@ const tagRoot = (name) => (name.type === "JSXIdentifier" ? name.name : name.type
   ? tagRoot(name.object) : null);
 const attrName = (a) => (a.name.type === "JSXNamespacedName" ? a.name.namespace.name + ":" + a.name.name.name : a.name.name);
 
-// ---- string matchers (no regular expression from the rule) ----
-const lowercase = (c) => c >= "a" && c <= "z";
-function str(m) {
-  const fold = m.ignore_case ? (s) => s.toLowerCase() : (s) => s;
-  if ("any" in m) {
-    const parts = m.any.map(str);
-    return (s) => parts.some((p) => p(s));
-  }
-  if ("all" in m) {
-    const parts = m.all.map(str);
-    return (s) => parts.every((p) => p(s));
-  }
-  if ("not" in m) {
-    const inner = str(m.not);
-    return (s) => !inner(s);
-  }
-  if ("capitalized" in m) return (s) => capitalized(s);
-  if ("in" in m) {
-    const set = new Set(m.in.map(fold));
-    return (s) => set.has(fold(s));
-  }
-  if ("equals" in m) return (s) => fold(s) === fold(m.equals);
-  if ("prefix" in m) return (s) => fold(s).startsWith(fold(m.prefix));
-  if ("suffix" in m) return (s) => fold(s).endsWith(fold(m.suffix));
-  if ("contains" in m) return (s) => fold(s).includes(fold(m.contains));
-  if ("word_prefix" in m) {
-    const w = fold(m.word_prefix);
-    return (s) => fold(s).startsWith(w) && !lowercase(s.charAt(w.length));
-  }
-  if ("word" in m) {
-    const w = fold(m.word);
-    return (s) => {
-      const t = fold(s);
-      for (let at = t.indexOf(w); at !== -1; at = t.indexOf(w, at + 1)) if (!lowercase(s.charAt(at + w.length))) return true;
-      return false;
-    };
-  }
-  throw new Error("unknown string matcher");
-}
-
 // ---- value kinds of a JSX attribute ----
 function kind(value, f) {
   if (!value) return "none";
@@ -288,8 +260,43 @@ function kind(value, f) {
   return "expression";
 }
 
+// ---- engine 7: what a JSX element holds, and whether it is an attribute's value ----
+// children "none": nothing but white space and empty `{}` between its tags (or none); "text": only text besides those.
+// A child element, a fragment or an expression (which may hold anything) is neither.
+function childrenAre(n, want) {
+  for (const c of n.children) {
+    tick();
+    if (c.type === "JSXExpressionContainer" && c.expression.type === "JSXEmptyExpression") continue;
+    if (c.type === "JSXText" && (want === "text" || !/\S/.test(c.value))) continue;
+    return false;
+  }
+  return true;
+}
+
+// The JSX elements a file passes as an attribute's value (render={<a />}), through a ternary, && or ||, a type
+// assertion, or an arrow function's expression body (render={(p) => <a {...p} />}): another component renders them,
+// with children or props of its own.
+function attrValues(program) {
+  const out = new Set();
+  const stack = [];
+  walk(program, (n) => {
+    if (n.type === "JSXAttribute" && n.value) stack.push(n.value);
+    return true;
+  });
+  while (stack.length) {
+    tick();
+    const e = stack.pop();
+    if (e.type === "JSXElement") out.add(e);
+    else if (e.type === "JSXExpressionContainer" || e.type === "TSAsExpression" || e.type === "TSSatisfiesExpression" ||
+      e.type === "TSNonNullExpression") stack.push(e.expression);
+    else if (e.type === "ConditionalExpression") stack.push(e.consequent, e.alternate);
+    else if (e.type === "LogicalExpression") stack.push(e.left, e.right);
+    else if (e.type === "ArrowFunctionExpression" && e.body.type !== "BlockStatement") stack.push(e.body);
+  }
+  return out;
+}
+
 // ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
-let language = "js";
 function query(q) {
   if (language === "python") return python.query(q, str);
   const [op, arg] = Object.entries(q)[0];
@@ -300,13 +307,14 @@ function query(q) {
     }
     case "call": {
       const callee = str(arg.callee);
+      const given = "args" in arg ? values.args(arg.args, tally) : null;
       return (n) => {
         if (n.type !== "CallExpression" && n.type !== "OptionalCallExpression") return false;
         const c = n.callee;
         const name = c.type === "Identifier" ? c.name
           : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
             c.property.type === "Identifier" ? c.property.name : "";
-        return callee(name);
+        return callee(name) && (!given || given(n) === true);
       };
     }
     case "jsx": {
@@ -315,7 +323,10 @@ function query(q) {
       const from = arg.tag_import && str(arg.tag_import.from);
       const imported = arg.tag_import && str(arg.tag_import.name);
       const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
-        not: a.value_not }));
+        not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null,
+        prop: a.client_prop }));
+      const classes = classTokens.compile(arg, tick);
+      const inValue = "attr_value" in arg ? arg.attr_value : null;
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
         const o = n.openingElement;
@@ -327,10 +338,23 @@ function query(q) {
           if (!i || i.typeOnly || !from(i.from) || !imported(i.imported)) return false;
         }
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
+        if (arg.self_closing !== undefined && Boolean(o.selfClosing) !== arg.self_closing) return false;
         for (const a of attrs) {
-          const hit = o.attributes.some((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
-            (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not));
+          const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
+            (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not) &&
+            (!a.prop || clientProp(o, x, f) === a.prop));
+          const hit = a.is ? values.jsxIs(o.attributes, named, a.is, attrName) : named.length > 0;
           if (hit !== a.present) return false;
+        }
+        if (arg.children && !childrenAre(n, arg.children)) return false;
+        if (inValue !== null) {
+          f.attrValues ??= attrValues(f.ast.program);
+          if (f.attrValues.has(n) !== inValue) return false;
+        }
+        if (classes) {
+          f.elements ??= classTokens.elementTable(f.ast.program, children, tick);
+          const e = f.elements.get(n);
+          if (!e || !classes(e)) return false;
         }
         return true;
       };
@@ -340,8 +364,11 @@ function query(q) {
     case "attr": {
       const name = arg.name && str(arg.name);
       const tag = arg.tag && str(arg.tag);
+      const is = "is" in arg ? values.value(arg.is, tally) : null;
+      const classes = classTokens.compileAttr(arg, tick);
       return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
-        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value);
+        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
+        (!is || values.jsxIs(p.attributes, [n], is, attrName) === true) && (!classes || classes(n));
     }
     case "child":
       return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
@@ -357,6 +384,10 @@ function query(q) {
         return !named;
       };
     }
+    case "property": {
+      const match = values.property(arg, tally);
+      return (n, p) => match(n, p) === true;
+    }
     case "import": {
       const from = str(arg.from);
       return (n) => n.type === "ImportDeclaration" && from(n.source.value) && (!arg.bindings || n.specifiers.length > 0);
@@ -367,12 +398,168 @@ function query(q) {
       const value = str(arg);
       return (n, p) => n.type === "Directive" && p && p.type === "Program" && value(n.value.value);
     }
+    case "selector": {
+      const element = str(arg.element);
+      return (n) => n.type === "CSSSelector" && element(n.element) && (arg.scoped === undefined || n.scoped === arg.scoped);
+    }
     case "heritage":
       return (n) => ((n.type === "ClassDeclaration" || n.type === "ClassExpression") && (Boolean(n.superClass) ||
         (n.implements || []).length > 0)) || (n.type === "TSInterfaceDeclaration" && (n.extends || []).length > 0);
     default:
       throw new Error("unknown node matcher " + op);
   }
+}
+
+// ---- engine 4: how a Client Component of the folder reads a prop a JSX element passes it ----
+// "unread": the tag is imported from a file of the folder that starts with "use client", whose exported component
+// (a top-level function, by the imported name) never reads the attribute's name; "few_fields": it reads only one or
+// two fields of it, and the element passes a variable the file declares from an `await` (a fetched record, whole).
+// Anything it cannot read for sure (rest props, props passed whole, a wrapped component, a computed key) is neither.
+// ponytail: a local name shadowing the props parameter is not tracked; add scope analysis if a false alarm shows it.
+const FIELDS_MAX = 2;
+const TYPE_KEYS = new Set(["typeAnnotation", "typeParameters", "returnType", "typeArguments"]);
+
+function topFunction(ast, name) {
+  for (const s of ast.program.body) {
+    const d = s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration" ? s.declaration || s : s;
+    if (d.type === "FunctionDeclaration" && d.id && d.id.name === name) return d;
+    if (d.type === "VariableDeclaration") {
+      for (const v of d.declarations) if (v.id.type === "Identifier" && v.id.name === name && isFunction(v.init)) return v.init;
+    }
+  }
+  return null;
+}
+
+function exported(ast, imported) {
+  for (const s of ast.program.body) {
+    if (imported === "default" && s.type === "ExportDefaultDeclaration") {
+      const d = s.declaration;
+      if (d.type === "FunctionDeclaration" || isFunction(d)) return d;
+      return d.type === "Identifier" ? topFunction(ast, d.name) : null;
+    }
+    if (s.type !== "ExportNamedDeclaration" || s.source) continue;
+    if (s.declaration) {
+      const f = topFunction({ program: { body: [s.declaration] } }, imported);
+      if (f) return f;
+    }
+    for (const sp of s.specifiers || []) {
+      const as = sp.exported.type === "Identifier" ? sp.exported.name : sp.exported.value;
+      if (as === imported && sp.local.type === "Identifier") return topFunction(ast, sp.local.name);
+    }
+  }
+  return null;
+}
+
+const keyName = (p) => (p.type === "ObjectProperty" && !p.computed
+  ? (p.key.type === "Identifier" ? p.key.name : p.key.type === "StringLiteral" ? p.key.value : null) : null);
+
+// The member expressions called in `body` (`x.map()`): a method called on a value uses it whole, never one field.
+function callees(body) {
+  const out = new Set();
+  walk(body, (n) => {
+    if (n.type === "CallExpression" || n.type === "OptionalCallExpression") out.add(n.callee);
+    return true;
+  });
+  return out;
+}
+
+// The fields read of `name` in `body` (`name.x` only), or null when it is used any other way (whole, computed, spread).
+function fieldsOf(body, name) {
+  const fields = new Set();
+  const calls = callees(body);
+  let whole = false;
+  walk(body, (n, p, k) => {
+    if (whole || TYPE_KEYS.has(k)) return false;
+    if (n.type !== "Identifier" || n.name !== name) return true;
+    if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "property" && !p.computed) return true;
+    if (p && p.type === "ObjectProperty" && k === "key" && !p.computed && !p.shorthand) return true;
+    if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
+      p.property.type === "Identifier" && !calls.has(p)) {
+      fields.add(p.property.name);
+      return true;
+    }
+    whole = true;
+    return false;
+  });
+  return whole ? null : fields;
+}
+
+// How the function reads prop `prop`: "unread", a number of fields, or null when unknown.
+function propUse(fn, prop) {
+  const param = fn.params[0];
+  if (!param) return "unread";
+  const pattern = param.type === "AssignmentPattern" ? param.left : param;
+  if (pattern.type === "ObjectPattern") {
+    if (pattern.properties.some((p) => p.type === "RestElement" || keyName(p) === null)) return null;
+    const hit = pattern.properties.find((p) => keyName(p) === prop);
+    if (!hit) return "unread";
+    const value = hit.value.type === "AssignmentPattern" ? hit.value.left : hit.value;
+    if (value.type === "Identifier") {
+      const fields = fieldsOf(fn.body, value.name);
+      return fields === null ? null : fields.size === 0 ? "unread" : fields.size;
+    }
+    if (value.type === "ObjectPattern" && value.properties.every((p) => keyName(p) !== null)) return value.properties.length || null;
+    return null;
+  }
+  if (pattern.type !== "Identifier") return null;
+  const props = fieldsOf(fn.body, pattern.name);
+  if (!props) return null;
+  if (!props.has(prop)) return "unread";
+  const fields = new Set();
+  const calls = callees(fn.body);
+  let whole = false;
+  walk(fn.body, (n, p, k) => {
+    if (whole || TYPE_KEYS.has(k)) return false;
+    if ((n.type === "MemberExpression" || n.type === "OptionalMemberExpression") && !n.computed &&
+      n.object.type === "Identifier" && n.object.name === pattern.name && n.property.name === prop) {
+      if (p && (p.type === "MemberExpression" || p.type === "OptionalMemberExpression") && k === "object" && !p.computed &&
+        p.property.type === "Identifier" && !calls.has(p)) fields.add(p.property.name);
+      else whole = true;
+      return false;
+    }
+    return true;
+  });
+  return whole || fields.size === 0 ? null : fields.size;
+}
+
+// The names a file binds to an await (const x = await ...), one walk per file however many elements ask.
+const awaitedNames = new WeakMap();
+function awaited(f, name) {
+  let names = awaitedNames.get(f);
+  if (!names) {
+    names = new Set();
+    walk(f.ast.program, (n) => {
+      if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init && n.init.type === "AwaitExpression")
+        names.add(n.id.name);
+      return true;
+    });
+    awaitedNames.set(f, names);
+  }
+  return names.has(name);
+}
+
+const propSeen = new Map();
+function clientProp(opening, attr, f) {
+  const prop = attrName(attr);
+  if (prop === "key" || prop === "ref" || opening.name.type !== "JSXIdentifier") return null;
+  const i = f.imports.get(opening.name.name);
+  if (!i || i.typeOnly || i.imported === "*") return null;
+  const where = resolve(i.from, path.dirname(f.file));
+  const real = where.local && where.file ? realOrNull(where.file) : null;
+  if (!real) return null;
+  const id = real + "\0" + i.imported + "\0" + prop;
+  if (!propSeen.has(id)) {
+    const g = info(real);
+    const client = g && g.ast.program.directives.some((d) => d.value.value === "use client");
+    const fn = client ? exported(g.ast, i.imported) : null;
+    propSeen.set(id, fn ? propUse(fn, prop) : null);
+  }
+  const use = propSeen.get(id);
+  if (use === "unread") return "unread";
+  if (typeof use !== "number" || use > FIELDS_MAX) return null;
+  const v = attr.value;
+  const e = v && v.type === "JSXExpressionContainer" ? v.expression : null;
+  return e && e.type === "Identifier" && awaited(f, e.name) ? "few_fields" : null;
 }
 
 // One walk per (file, matcher) for the whole run: a file reached from many pushed files (a shared layout) is not walked
@@ -469,15 +656,6 @@ function resolve(spec, dir) {
   }
   return { local: false };
 }
-
-const realOrNull = (file) => {
-  try {
-    const real = fs.realpathSync(file);
-    return within(real) ? real : null;
-  } catch {
-    return null;
-  }
-};
 
 // ---- file predicates: a compiled predicate is (file) -> bool ----
 // The folders between the checked folder and a file; none for a file at the folder's root (as pack-checks.py).
@@ -742,18 +920,27 @@ function pairs(real, spec, match) {
   return found;
 }
 
-function run(rule, files) {
-  language = rule.language;
+// The given files the rule's `files` choose, as real paths (a dotfile, another extension or name is not the rule's).
+function chosen(rule, files) {
   const extensions = rule.files.extensions;
   const name = rule.files.name ? str(rule.files.name) : () => true;
+  const reals = [];
+  for (const file of files) {
+    const real = realOrNull(path.resolve(folder, file));
+    if (real && !dotted(real) && extensions.some((e) => real.endsWith(e)) && name(path.basename(real))) reals.push(real);
+  }
+  return reals;
+}
+
+function run(rule, files) {
+  language = rule.language;
+  const reals = chosen(rule, files);
+  if (rule.language === "css") return stylesheets.run(rule, reals, { read: readCode, segments, str, tick });
   const where = (rule.where || []).map(predicate);
   const match = query(rule.report.node);
   const results = [];
   let unparsed = 0;
-  for (const file of files) {
-    const real = realOrNull(path.resolve(folder, file));
-    if (!real || dotted(real) || !extensions.some((e) => real.endsWith(e)) || !name(path.basename(real)) ||
-      PY.test(real) !== (language === "python")) continue;
+  for (const real of reals) {
     const f = info(real);
     // A Python file the parser marks is not read at all: its marks are where a literal could be read as code.
     if (!f || f.broken) {
@@ -789,6 +976,4 @@ try {
 }
 for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
 if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
-process.stdout.write(JSON.stringify(outcome.results) + "\n");
-// Not process.exit(): it would cut a pipe's pending write, and a JSON past the pipe's buffer would reach pack-checks.py cut.
-process.exitCode = outcome.results.length ? 1 : 0;
+finish(JSON.stringify(outcome.results) + "\n", outcome.results.length ? 1 : 0);

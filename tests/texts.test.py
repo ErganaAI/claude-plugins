@@ -44,7 +44,7 @@ class Texts(unittest.TestCase):
 
     def test_every_key_a_python_script_says_exists(self):
         known = messages()
-        for name in ("ergana-auth.py", "ergana-hook.py", "shells.py"):
+        for name in ("ergana-auth.py", "ergana-hook.py", "shells.py", "widgets-helper.py"):
             said = set(re.findall(r'\bsay\("([a-z0-9_.]+)"\)', read(name)))
             self.assertTrue(said, name)
             self.assertEqual(said - set(known), set(), name)
@@ -70,10 +70,13 @@ class Texts(unittest.TestCase):
                 path = os.path.join(root, name)
                 if name in CATALOGUES or "__pycache__" in path:
                     continue
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    for n, line in enumerate(f, 1):
-                        if FRENCH.search(line):
-                            found.append("%s:%d" % (os.path.relpath(path, HERE), n))
+                with open(path, "rb") as f:
+                    data = f.read()
+                if b"\0" in data:  # a binary (the vendored parsers): not text, never a message
+                    continue
+                for n, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                    if FRENCH.search(line):
+                        found.append("%s:%d" % (os.path.relpath(path, HERE), n))
         self.assertEqual(found, [])
 
 

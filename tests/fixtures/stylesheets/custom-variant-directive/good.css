@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+.sidebar {
+  background: white;
+
+  @variant dark {
+    background: #18181b;
+  }
+}

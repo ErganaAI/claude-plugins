@@ -23,13 +23,15 @@ relay_key "$id"
 
 # impeccable, when the company turns it on (impeccable.py): its installer's path for the agent's shell (the review's
 # design pass runs `sh "$ERGANA_IMPECCABLE" install <version>`), then the company's setting read and applied in the
-# background, detached, so the session never waits on it.
+# background, detached, so the session never waits on it. Then the plugin's own update (self-update.py), after it:
+# both write Claude Code's list of installed plugins.
 installer="$(cd "$(dirname "$0")" && pwd)/impeccable.sh"
 case "$installer" in
   *"'"*) ;;
   *) [ -n "${CLAUDE_ENV_FILE:-}" ] && printf "export ERGANA_IMPECCABLE='%s'\n" "$installer" >>"$CLAUDE_ENV_FILE" ;;
 esac
-(printf '%s' "$input" | nohup python3 -I "${installer%.sh}.py" refresh >/dev/null 2>&1 &) >/dev/null 2>&1
+(nohup sh -c 'printf "%s" "$1" | python3 -I "$2/impeccable.py" refresh
+printf "%s" "$1" | python3 -I "$2/self-update.py"' sh "$input" "${installer%/*}" >/dev/null 2>&1 &) >/dev/null 2>&1
 
 # The rule packs' tools (pack-install.py): its path for the agent's shell (the install answer is its `answer`
 # command, never a direct call of the tool), and the probe, at most about 8 s in all and silent on any failure:
@@ -43,6 +45,15 @@ esac
 cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/texts.sh"
+
+# The Dashboard's widgets (widgets-session.sh): what kept their helper from running the last time is told to the person,
+# once, beside the line of a missing sign-in; then the session is registered and the helper started, in the background.
+. "$here/widgets-session.sh"
+widgets=
+if widgets_installed; then
+  widgets_problem "$here"
+  widgets_session "$here"
+fi
 
 # The repository's workspace and its source, and the sign-in offer.
 workspace_lines() {
@@ -82,6 +93,8 @@ workspace_lines() {
   fi
 }
 workspace_lines
+[ -z "$widgets" ] || notice="${notice:+$notice
+}$widgets"
 [ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$pack_install" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,

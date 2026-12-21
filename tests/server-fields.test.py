@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""plugins/ergana/scripts/server-fields.py (and ergana-hook.py tools_list) against a loopback fake server:
+
+    python3 tests/server-fields.test.py
+
+A new field goes only to a server whose tool list shows it; the answer is kept, and a server that cannot answer means
+no new field.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "server-fields.py")
+TMP = tempfile.mkdtemp()
+HOME = os.path.join(TMP, "home")
+DATA = os.path.join(TMP, "data")
+failed = []
+
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else ": %s" % (detail,)))
+    if not cond:
+        failed.append(name)
+
+
+NEW = {"begin_check": ["session_id", "existing_code", "files"], "record_check": ["session_id", "tokens", "verdicts"]}
+OLD = {"begin_check": ["session_id", "files"], "record_check": ["session_id", "verdicts"]}
+
+
+class Fake:
+    def __init__(self):
+        self.calls = []
+        self.props = NEW
+        self.status = 200
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                outer.calls.append(body)
+                tools = [{"name": n, "inputSchema": {"properties": {f: {} for f in fs}}} for n, fs in outer.props.items()]
+                tools.append({"name": "other", "inputSchema": {"properties": {"existing_code": {}}}})
+                data = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}).encode()
+                self.send_response(outer.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.origin = "http://127.0.0.1:%d" % self.port
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+
+srv = Fake()
+cfg = os.path.join(HOME, ".config", "ergana", "127.0.0.1_%d" % srv.port)
+os.makedirs(cfg, mode=0o700)
+with open(os.path.join(cfg, "acme"), "w") as f:
+    json.dump({"access": "T", "refresh": "R", "expires_at": int(time.time()) + 3600, "origin": srv.origin}, f)
+repo = os.path.join(TMP, "repo")
+subprocess.run(["git", "init", "-q", repo], check=True)
+with open(os.path.join(repo, ".ergana"), "w") as f:
+    f.write("workspace = acme\n")
+
+
+def fields():
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "CLAUDE_PLUGIN_DATA": DATA, "CLAUDE_PROJECT_DIR": repo}
+    p = subprocess.run([sys.executable, "-I", SCRIPT, "s1", repo], capture_output=True, text=True, env=env, timeout=40)
+    return json.loads(p.stdout or "null")
+
+
+def forget():
+    try:
+        os.remove(os.path.join(DATA, "server-fields.json"))
+    except OSError:
+        pass
+
+
+got = fields()
+check("new-server: the fields it lists", got == {"begin_check": ["existing_code"], "record_check": ["tokens"]}, got)
+check("new-server: one tools/list call, no tool called", [c["method"] for c in srv.calls] == ["tools/list"], srv.calls)
+fields()
+check("new-server: the answer is kept", len(srv.calls) == 1, len(srv.calls))
+mode = os.stat(os.path.join(DATA, "server-fields.json")).st_mode & 0o777
+check("cache file is private", mode == 0o600, oct(mode))
+
+forget()
+srv.props = OLD
+got = fields()
+check("old-server: no new field", got == {"begin_check": [], "record_check": []}, got)
+
+forget()
+srv.status = 500
+got = fields()
+check("server-error: no new field", got == {}, got)
+srv.status, srv.props = 200, NEW
+got = fields()
+check("server-error: not asked again at once", got == {} and len(srv.calls) == 3, (got, len(srv.calls)))
+
+if failed:
+    print("FAILED: " + ", ".join(failed))
+    sys.exit(1)

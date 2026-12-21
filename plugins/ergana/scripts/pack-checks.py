@@ -4,6 +4,8 @@
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
     pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the
                                      folders of its projects a pack applies to, a JSON list on stdout)
+    pack-checks.py pattern -- <file>...   (a Python pattern check, run by this script itself: {"check_id", "rule"}
+                                           on stdin, ESLint's JSON shape on stdout, exit 0, 1 or 2 as a coded check)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
@@ -19,7 +21,8 @@ deepest of the check's own folders that holds it) and nothing else, with
 the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, and what is left of the budget
 as its time limit. Python 3.9, standard library only.
 
-Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs and .vue files) through the folder's package manager; Ruff
+Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs .vue and .css files, a .css file only where the project's config
+lints CSS) through the folder's package manager; Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
@@ -27,18 +30,41 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 and 2): a rule of a closed grammar, served as data with its pack, that this
-plugin's fixed engine runs: pack-checks/pattern-engine.mjs, on JavaScript and TypeScript and on Python
-(pack-checks/python.mjs), each with the parser the plugin ships (pack-checks/vendor); without `node` the check is
-tool_missing. valid() checks the whole rule against the
+Pattern checks (kind pattern, engines 1 to 10): a rule of a closed grammar, served as data with its pack, that this plugin's
+fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
+pack-checks/vendor) and on Python (language python, engine 10: pack-checks/python.mjs reads .py and .pyi files with
+the embedded @lezer/python parser, blocks call, import, identifier, decorator and attr), pack-checks/vue.mjs on
+.vue and .html files (language vue, engine 8: with the embedded
+@vue/compiler-dom it reads templates as JSX-shaped elements, scripts as statements and style blocks' element
+selectors, DR-0459.D1), this script's `pattern` mode on Python (engine 1, the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
 module name or a path: such a check runs nothing (not_run). The rule goes to the engine on stdin, never in the command
-line, which stays a template with `--` before the files. A rule compares names of the code only (identifiers, callees,
-JSX names, import sources, directives, file names), never a literal's value or a comment, and a finding carries the
-check's id, the file and the line, nothing of what matched. At most MAX_PATTERN_CHECKS pattern checks run in a push.
+line, which stays a template with `--` before the files. A rule of engine 1 compares names of the code only
+(identifiers, callees, JSX and template names, CSS element selectors, import sources, directives, file names), never a
+literal's value or a comment. From
+engine 2 (JavaScript and TypeScript) a rule may also compare a JSX element's class tokens and its parent's and
+siblings', each only by exact equality with a closed list of at most MAX_TOKEN_NAMES names (DR-0462.D1). From engine 3
+it may also compare a literal or an object key by exact equality with a closed list of at most 20 entries a rule, never
+a template with an expression, a concatenation or a comment (DR-0459.D1). From engine 4 it may also read how the Client Component
+a JSX tag imports reads the prop an attribute passes it (client_prop: never, or one or two fields of an awaited
+record). From engine 5 a class token condition may also name a utility's root (exact equality) and fixed facts of
+its bracketed value, and a JSX element may test its nearest ancestor's classes (DR-0464.D1). Engine 6 is the one engine
+of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
+and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
+(children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
+of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
+.sql files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
+.wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
+a count), looks for nodes inside it (has, lacks, with `same` pairs of values) and for others in the file or the folder
+(also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A finding carries the
+check's id, the file and
+the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
+values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
 """
+import ast
 import glob
 import json
+import math
 import os
 import posixpath
 import re
@@ -96,7 +122,7 @@ CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-transform-none-reset": TW_MARKUP,
          "tailwind-transition-list-transform": TW_MARKUP,
          "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
-ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue")
+ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
@@ -113,22 +139,62 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # ---- pattern checks: rules served as data (engine 1), a closed grammar (pattern-engine.mjs's header) ----
-#: The pattern engines this plugin runs: engine 2 adds Python's decorator and attr blocks (the server maps each engine
-#: to its first plugin version, PATTERN_ENGINES in app/rule_packs/checks.py); an engine 1 rule stays valid.
-ENGINES = (1, 2)
+#: The pattern engines this plugin runs, and the server's first plugin version for each (app/rule_packs/checks.py).
+#: Engine 2 is engine 1 plus class tokens on a JSX element (DR-0462.D1, class-tokens.mjs's header); engine 3 is engine 2
+#: plus value matchers (literals, call arguments, object properties) on JavaScript only (V3, DR-0459.D1).
+#: Engine 4 is engine 3 plus client_prop on a JSX attribute: how the Client Component the tag imports reads the prop
+#: (pattern-engine.mjs's clientProp()). Engine 5 is engine 4 plus a utility's root and its bracketed value's facts,
+#: and the ancestor relation (DR-0464.D1, class-tokens.mjs's header). Engine 6 is the one engine of language "css": a
+#: stylesheet's at-rules and their fixed facts (DR-0466.D1, pack-checks/stylesheets.mjs's header), on .css, .scss and
+#: .less files and the <style> blocks of .vue files.
+#: Engine 7 is engine 5 plus children and attr_value on a JSX element: what it holds between its tags and whether it
+#: is an attribute's value (pattern-engine.mjs's childrenAre() and attrValues()).
+#: Engine 8 is the one engine of language "vue": a .vue single-file component or .html in-DOM template read as
+#: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
+#: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
+#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files (sql-engine.mjs's header).
+#: Engine 10 is the one engine of language "python": .py and .pyi files on the embedded @lezer/python parser
+#: (pack-checks/python.mjs's header), with decorator and attr blocks; a Python rule of engine 1 keeps this script's
+#: stdlib ast (pattern mode).
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+CHILDREN = ("none", "text")
+FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
+FACT_LISTS = ("names", "units")
+#: Engine 6's facts of an at-rule (stylesheets.mjs's header): yes or no each, and closed lists of names.
+CSS_FLAGS = ("has_comma", "animated", "repeats_sibling")
+CSS_LISTS = ("names", "modules")
+#: The CSS units a `units` fact may list: class-tokens.mjs's UNITS (a closed set, never a word of the code; the tests
+#: check both lists are the same).
+UNITS = ("px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin", "vmax", "dvh", "dvw",
+         "svh", "svw", "lvh", "lvw", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pt", "pc", "deg",
+         "rad", "grad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr")
+CLIENT_PROP = ("unread", "few_fields")
 #: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
 MAX_RULE_CHARS = 32768
 MAX_RULE_DEPTH = 12
 MAX_TEXT = 200
 MAX_LIST = 200
-LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi")}
+MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
+MAX_SAFE = 2 ** 53 - 1
+LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
+             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"), "sql": (".sql",)}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
          "python": ("none", "true", "false", "string")}
+VALUE_KINDS = ("string", "number", "boolean", "null", "template", "concatenation", "object", "array", "function",
+               "identifier", "member", "call")
+#: A template's scope (v-for aliases, slot props, the instance's members) is not tracked: no local_function_or_import
+#: on vue.
+KINDS["vue"] = ("none", "true", "false", "string", "function")
 PAIR_DIRS = ("parent_children", "parent", "children")
+#: Engine 2's class tokens: names a token condition may list at most, and its variant forms.
+MAX_TOKEN_NAMES = 500
+TOKEN_VARIANTS = ("none", "any")
+CLASS_KEYS = ("classes", "parent", "earlier", "later")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
+ENGINE_SQL = os.path.join(HERE, "pack-checks", "sql-engine.mjs")
 
 
 def _text(v):
@@ -170,8 +236,124 @@ def _str_ok(m, d):
     return False
 
 
+#: Engine 3's value grammar (pattern-values.mjs's header), accepted only in a rule of engine 3 on JavaScript. VALUES is
+#: None when the rule being checked does not allow it, else the count of literals and names so far (V1).
+VALUES = None
+
+
+def _vlist(v):
+    return isinstance(v, list) and 1 <= len(v) <= MAX_ENTRIES
+
+
+def _vcount(n):
+    """Count n literals or names against the whole rule's limit."""
+    VALUES[0] += n
+    return VALUES[0] <= MAX_ENTRIES
+
+
+def _int(v, low, high):
+    return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
+
+
+def _literal(v):
+    if isinstance(v, str):
+        return len(v) <= MAX_TEXT
+    if isinstance(v, bool) or v is None:
+        return True
+    if isinstance(v, int):  # an int is compared as is: math.isfinite on a huge one raises OverflowError
+        return abs(v) <= MAX_SAFE
+    return isinstance(v, float) and math.isfinite(v) and abs(v) <= MAX_SAFE
+
+
+def _value_names(v):
+    return _vlist(v) and all(_text(x) for x in v) and _vcount(len(v))
+
+
+def _value(v, d):
+    """A value matcher V: a literal, a kind, an object's properties, not, any."""
+    if VALUES is None or d > MAX_RULE_DEPTH or not _one(v):
+        return False
+    (op, a), = v.items()
+    if op == "literal":
+        return _vlist(a) and all(_literal(x) for x in a) and _vcount(len(a))
+    if op == "kind":
+        return a in VALUE_KINDS
+    if op == "object":
+        prop = lambda x: _shape(x, ("name",), ("present", "is")) and _value_names(x["name"]) and _flag(x.get("present", True)) \
+            and (x.get("present", True) or "is" not in x) and ("is" not in x or _value(x["is"], d + 1))  # noqa: E731
+        return _shape(a, ("props",)) and _vlist(a["props"]) and all(prop(x) for x in a["props"])
+    if op == "not":
+        return _value(a, d + 1)
+    return op == "any" and _vlist(a) and all(_value(x, d + 1) for x in a)
+
+
+def _args(a):
+    """The conditions on a call's arguments G: an index 0-19, present, is."""
+    def one(g):
+        if not _shape(g, (), ("index", "present", "is")) or ("index" in g and not _int(g["index"], 0, MAX_ENTRIES - 1)) \
+                or not _flag(g.get("present", True)) or ("is" in g and not _value(g["is"], 1)):
+            return False
+        return ("index" in g or "is" in g) and (g.get("present", True) or ("index" in g and "is" not in g))
+    return VALUES is not None and _vlist(a) and all(one(g) for g in a)
+
+
 def _one(v):
     return isinstance(v, dict) and len(v) == 1
+
+
+def _names(v):
+    """A closed list of plain names: exact equality only, never a string matcher (DR-0462.D1)."""
+    return isinstance(v, list) and 1 <= len(v) <= MAX_TOKEN_NAMES and all(_text(x) for x in v)
+
+
+def _some_none(x):
+    """{some?, none?}: at least one closed list of names."""
+    return _shape(x, (), ("some", "none")) and bool(x) and all(_names(n) for n in x.values())
+
+
+def _facts_ok(b):
+    """Engine 5's facts of a bracketed value B: booleans, and {some?, none?} closed lists of names."""
+    return _shape(b, (), FACT_FLAGS + FACT_LISTS) and bool(b) and all(_flag(b[k]) for k in FACT_FLAGS if k in b) \
+        and all(_some_none(b[k]) for k in FACT_LISTS if k in b) \
+        and all(u in UNITS for u in sum(b.get("units", {}).values(), []))
+
+
+def _at_ok(a):
+    """Engine 6's at-rule matcher {name: [names], enclosing?: {name: [names], present?}, facts?: {has_comma?, names?,
+    modules?, animated?, repeats_sibling?}}: closed lists of names and booleans (DR-0466.D1), never a string matcher."""
+    if not _shape(a, ("name",), ("enclosing", "facts")):
+        return False
+    enclosing, facts = a.get("enclosing"), a.get("facts")
+    return _names(a["name"]) \
+        and (enclosing is None or (_shape(enclosing, ("name",), ("present",)) and _names(enclosing["name"])
+                                   and _flag(enclosing.get("present", True)))) \
+        and (facts is None or (_shape(facts, (), CSS_FLAGS + CSS_LISTS) and bool(facts) and all(_flag(facts[k]) for k in CSS_FLAGS if k in facts)
+                               and all(_some_none(facts[k]) for k in CSS_LISTS if k in facts)))
+
+
+def _token_ok(t, eng):
+    """A class token condition {utility?, variants?, important?} (and, from engine 5, root?, value?, variant_value?):
+    closed lists of names only."""
+    if not _shape(t, (), ("utility", "variants", "important") + (("root", "value", "variant_value") if eng >= 5 else ())) or not t:
+        return False
+    if ("root" in t and not _names(t["root"])) or not all(_facts_ok(t[k]) for k in ("value", "variant_value") if k in t):
+        return False
+    v = t.get("variants", "none")
+    variants_ok = (isinstance(v, str) and v in TOKEN_VARIANTS) or (_one(v) and (
+        ("some" in v and _names(v["some"])) or ("exactly" in v and _names(v["exactly"]))))
+    return ("utility" not in t or _names(t["utility"])) and variants_ok and _flag(t.get("important", False))
+
+
+def _classes_ok(v, eng):
+    """[{token, present?}]: what an element's class tokens hold, or lack."""
+    return _list(v, lambda c: _shape(c, ("token",), ("present",)) and _token_ok(c["token"], eng) and _flag(c.get("present", True)))
+
+
+def _relation_ok(v, eng, stop=False):
+    """parent, earlier, later: {classes, present?}, never another relation (one level, V2); ancestor (engine 5) may
+    also have a stop."""
+    return _shape(v, ("classes",), ("present",) + (("stop",) if stop else ())) and _classes_ok(v["classes"], eng) \
+        and _flag(v.get("present", True)) and ("stop" not in v or _classes_ok(v["stop"], eng))
 
 
 def _jsx_only(q):
@@ -180,31 +362,53 @@ def _jsx_only(q):
     return op == "jsx" or (op == "any" and all(_jsx_only(x) for x in a))
 
 
-def _node_ok(q, lang, d):
+def _node_ok(q, lang, d, eng):
     """A node matcher of the rule's language."""
     if d > MAX_RULE_DEPTH or not _one(q):
         return False
     (op, a), = q.items()
     s = lambda x: _str_ok(x, d + 1)  # noqa: E731
     if op == "any":
-        return _list(a, lambda x: _node_ok(x, lang, d + 1))
+        return _list(a, lambda x: _node_ok(x, lang, d + 1, eng))
+    if lang == "css":
+        return op == "at" and _at_ok(a)
+    if lang == "sql":
+        return op == "node" and _sql_node_ok(a, d + 1)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
                 and k.get("value", "none") in KINDS["python"]  # noqa: E731
             return _shape(a, ("callee",), ("keywords",)) and s(a["callee"]) and ("keywords" not in a or _list(a["keywords"], kw))
-        if op in ("import", "identifier", "decorator", "attr"):
+        # decorator and attr are engine 10's blocks (python.mjs); engine 1 keeps call, import and identifier.
+        if op in ("import", "identifier") or (op in ("decorator", "attr") and eng == 10):
             key = "from" if op == "import" else "name"
             return _shape(a, (key,)) and s(a[key])
         return False
-    kinds = KINDS["js"]
+    kinds = KINDS[lang]
+    vue = lang == "vue"
+    if op == "selector":
+        return vue and _shape(a, ("element",), ("scoped",)) and s(a["element"]) and _flag(a.get("scoped", False))
     if op == "call":
-        return _shape(a, ("callee",)) and s(a["callee"])
+        return _shape(a, ("callee",), ("args",)) and s(a["callee"]) and ("args" not in a or _args(a["args"]))
+    if op == "property":
+        return VALUES is not None and _shape(a, ("name",), ("is",)) and _value_names(a["name"]) and ("is" not in a or _value(a["is"], 1))
     if op == "jsx":
-        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread")):
+        if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (("self_closing",) if vue else ())
+                      + (CLASS_KEYS if lang == "js" and eng >= 2 else ())
+                      + (("ancestor",) if lang == "js" and eng >= 5 else ())
+                      + (("children", "attr_value") if lang == "js" and eng >= 7 else ())) \
+                or not _flag(a.get("self_closing", False)):
             return False
-        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not")) and s(x["name"]) \
-            and _flag(x.get("present", True)) and x.get("value", "none") in kinds and x.get("value_not", "none") in kinds  # noqa: E731
+        if a.get("children", "none") not in CHILDREN or not _flag(a.get("attr_value", True)):
+            return False
+        if ("classes" in a and not _classes_ok(a["classes"], eng)) \
+                or not all(_relation_ok(a[k], eng) for k in ("parent", "earlier", "later") if k in a) \
+                or ("ancestor" in a and not _relation_ok(a["ancestor"], eng, stop=True)):
+            return False
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if lang == "js" and eng >= 4 else ())) \
+            and s(x["name"]) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
+            and x.get("value_not", "none") in kinds and ("is" not in x or _value(x["is"], 1)) \
+            and x.get("client_prop", "unread") in CLIENT_PROP  # noqa: E731
         ti = a.get("tag_import")
         return all(s(a[k]) for k in ("tag", "tag_last") if k in a) and _flag(a.get("spread", True)) \
             and (ti is None or (_shape(ti, ("from", "name")) and s(ti["from"]) and s(ti["name"]))) \
@@ -212,12 +416,14 @@ def _node_ok(q, lang, d):
     if op in ("fragment", "export_from", "heritage"):
         return a == {}
     if op == "attr":
-        return _shape(a, (), ("name", "tag", "value")) and all(s(a[k]) for k in ("name", "tag") if k in a) \
-            and a.get("value", "none") in kinds
+        return _shape(a, (), ("name", "tag", "value", "is") + (("classes",) if lang == "js" and eng >= 5 else ())) \
+            and all(s(a[k]) for k in ("name", "tag") if k in a) and a.get("value", "none") in kinds \
+            and ("is" not in a or _value(a["is"], 1)) and ("classes" not in a or _classes_ok(a["classes"], eng))
     if op == "child":
         return _shape(a, ("value",)) and a["value"] in kinds
     if op == "identifier":
-        return _shape(a, ("name",), ("free",)) and s(a["name"]) and _flag(a.get("free", False))
+        # A template's scope (v-for aliases, slot props, the instance's members) is not tracked: no free name on vue.
+        return _shape(a, ("name",), () if vue else ("free",)) and s(a["name"]) and _flag(a.get("free", False))
     if op == "import":
         return _shape(a, ("from",), ("bindings",)) and s(a["from"]) and _flag(a.get("bindings", False))
     if op == "directive":
@@ -225,11 +431,70 @@ def _node_ok(q, lang, d):
     return False
 
 
+# ---- the SQL language (sql-engine.mjs's header): nodes of PostgreSQL's parse tree, values by exact equality only ----
+#: The fields that hold a name of the code (a table, column, constraint, index, policy, trigger, rule, role, type,
+#: option, setting or PL/pgSQL variable): the only ones a string matcher (`name`) may read. Any other value, a
+#: literal's included, is compared only by exact equality with the rule's list (DR-0459.D1).
+SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname", "idxname", "indexname", "policy_name",
+                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod")
+#: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
+SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
+SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+SQL_MAX_PATH = 8
+SQL_MAX_COUNT = 100000
+
+
+def _sql_path(v):
+    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and all(
+        isinstance(k, str) and SQL_KEY.fullmatch(k) and k not in SQL_HIDDEN and not k.startswith("__")
+        and k not in ("constructor", "prototype") for k in v)
+
+
+def _sql_scalar(v):
+    return isinstance(v, bool) or (isinstance(v, str) and len(v) <= MAX_TEXT) or (
+        isinstance(v, (int, float)) and v == v and abs(v) <= 2 ** 53)
+
+
+def _sql_field_ok(f, d):
+    if not isinstance(f, dict) or not _sql_path(f.get("path")) or len(f) != 2:
+        return False
+    (op, a), = ((k, v) for k, v in f.items() if k != "path")
+    if op == "in":
+        return _list(a, _sql_scalar)
+    if op == "name":
+        return f["path"][-1] in SQL_NAME_FIELDS and _str_ok(a, d + 1)
+    if op == "present":
+        return _flag(a)
+    if op == "count":
+        n = lambda x: isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= SQL_MAX_COUNT  # noqa: E731
+        return _shape(a, (), ("min", "max")) and len(a) > 0 and all(n(x) for x in a.values()) \
+            and a.get("min", 0) <= a.get("max", SQL_MAX_COUNT)
+    return False
+
+
+def _sql_same_ok(v):
+    return _list(v, lambda p: isinstance(p, list) and len(p) == 2 and all(_sql_path(x) for x in p)) and len(v) <= 4
+
+
+def _sql_node_ok(n, d):
+    """The node block of the SQL language: a parse node's type, its fields, and nodes inside it or beside it."""
+    if d > MAX_RULE_DEPTH or not _shape(n, ("type",), ("fields", "has", "lacks", "also", "unless")) \
+            or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
+        return False
+    q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
+    inner = lambda h: _shape(h, ("match",), ("same",)) and q(h["match"]) and ("same" not in h or _sql_same_ok(h["same"]))  # noqa: E731
+    beside = lambda j: _shape(j, ("match", "scope", "same")) and j["scope"] in ("file", "folder") and q(j["match"]) \
+        and _sql_same_ok(j["same"])  # noqa: E731
+    return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
+        and all(k not in n or _list(n[k], inner) for k in ("has", "lacks")) \
+        and all(k not in n or _list(n[k], beside) for k in ("also", "unless"))
+
+
 def _depth(v, low, high):
     return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
 
 
-def _file_ok(p, lang, d):
+def _file_ok(p, lang, d, eng):
     """A file predicate of the rule's language."""
     if d > MAX_RULE_DEPTH or not _one(p):
         return False
@@ -237,43 +502,61 @@ def _file_ok(p, lang, d):
     if op in ("name", "segment"):
         return _str_ok(a, d + 1)
     if op in ("has", "lacks"):
-        return _node_ok(a, lang, d + 1)
+        return _node_ok(a, lang, d + 1, eng)
     if op == "not":
-        return _file_ok(a, lang, d + 1)
+        return _file_ok(a, lang, d + 1, eng)
     if op in ("all", "any"):
-        return _list(a, lambda x: _file_ok(x, lang, d + 1))
+        return _list(a, lambda x: _file_ok(x, lang, d + 1, eng))
+    if op == "lang":
+        return lang == "css" and _names(a)
     if lang != "js":
         return False
     if op == "modules":
         return _shape(a, ("follow", "depth", "lacks"), ("trusted", "stop")) and a["follow"] in ("rendered", "imported") \
-            and _depth(a["depth"], 1, 4) and _node_ok(a["lacks"], lang, d + 1) \
-            and ("trusted" not in a or _str_ok(a["trusted"], d + 1)) and ("stop" not in a or _file_ok(a["stop"], lang, d + 1))
+            and _depth(a["depth"], 1, 4) and _node_ok(a["lacks"], lang, d + 1, eng) \
+            and ("trusted" not in a or _str_ok(a["trusted"], d + 1)) and ("stop" not in a or _file_ok(a["stop"], lang, d + 1, eng))
     if op == "importers":
         return _shape(a, ("depth", "reaches"), ("through",)) and _depth(a["depth"], 0, 4) \
-            and _file_ok(a["reaches"], lang, d + 1) and ("through" not in a or _file_ok(a["through"], lang, d + 1))
+            and _file_ok(a["reaches"], lang, d + 1, eng) and ("through" not in a or _file_ok(a["through"], lang, d + 1, eng))
     return False
 
 
 def pattern_ok(rule):
-    """A rule of engine 1's closed grammar, within its limits; anything else is never run."""
+    """A rule of engines 1 to 5's closed grammar (language js), engine 1's or 10's (language python), or of engine 6's
+    (css), 8's (vue) or 9's (sql), within its limits; anything else is never run."""
+    global VALUES
+    VALUES = None
     try:
         if len(json.dumps(rule)) > MAX_RULE_CHARS:
             return False
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return False
-    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or rule["engine"] not in ENGINES \
-            or isinstance(rule["engine"], bool) or rule["language"] not in tuple(LANGUAGES):
+    if not _shape(rule, ("engine", "language", "files", "report"), ("where",)) or type(rule["engine"]) is not int \
+            or rule["engine"] not in ENGINES or rule["language"] not in tuple(LANGUAGES):
         return False
     lang = rule["language"]
+    eng = rule["engine"]
+    if (lang == "css") != (eng == 6):  # engine 6 is the css engine, and the only one
+        return False
+    if (lang == "vue") != (eng == 8):  # engine 8 is the vue engine, and the only one
+        return False
+    if (lang == "sql") != (eng == 9):  # engine 9 is the SQL engine, and the only one
+        return False
+    if eng == 10 and lang != "python":  # engine 10 is the Python engine, and the only one for Python beyond engine 1
+        return False
+    if eng >= 2 and eng != 10 and lang == "python":  # class tokens are JSX's; a Python rule is engine 1 or 10
+        return False
+    VALUES = [0] if eng >= 3 and lang == "js" else None
     files = rule["files"]
     if not _shape(files, ("extensions",), ("name",)) or not _list(files["extensions"], lambda e: e in LANGUAGES[lang]) \
             or ("name" in files and not _str_ok(files["name"], 1)):
         return False
-    if "where" in rule and not _list(rule["where"], lambda p: _file_ok(p, lang, 1), low=0):
+    if "where" in rule and not _list(rule["where"], lambda p: _file_ok(p, lang, 1, eng), low=0):
         return False
     report = rule["report"]
-    if not _shape(report, ("node",), ("outermost", "once", "pairs")) or not _node_ok(report["node"], lang, 1) \
-            or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
+    extra = ("once",) if lang == "css" else ("outermost", "once") if lang == "sql" else ("outermost", "once", "pairs")
+    if not _shape(report, ("node",), extra) \
+            or not _node_ok(report["node"], lang, 1, eng) or not all(_flag(report.get(k, False)) for k in ("outermost", "once")):
         return False
     pairs = report.get("pairs")
     if pairs is not None:
@@ -282,6 +565,199 @@ def pattern_ok(rule):
             and _str_ok(pairs["name"], 1) and _str_ok(pairs["segment"], 1) \
             and _shape(pairs["unless_ancestor"], ("name",)) and _str_ok(pairs["unless_ancestor"]["name"], 1)
     return True
+
+
+# ---- the Python side of the pattern engine: .py rules on the stdlib ast, in its own process ----
+PATTERN_FILE_BYTES = 5 * 1024 * 1024
+PATTERN_NODES = 20000000
+PATTERN_READ_FILES = 20000  # pattern-engine.mjs's MAX_READ_FILES and MAX_READ_BYTES
+PATTERN_READ_BYTES = 200 * 1024 * 1024
+
+
+class Limit(Exception):
+    pass
+
+
+def _matcher(m):
+    """A compiled string matcher (pattern-engine.mjs's str())."""
+    fold = (lambda s: s.lower()) if m.get("ignore_case") else (lambda s: s)
+    op = next(k for k in m if k != "ignore_case")
+    v = m[op]
+    if op in ("any", "all"):
+        parts = [_matcher(x) for x in v]
+        return (lambda s: any(p(s) for p in parts)) if op == "any" else (lambda s: all(p(s) for p in parts))
+    if op == "not":
+        inner = _matcher(v)
+        return lambda s: not inner(s)
+    if op == "capitalized":
+        return lambda s: s[:1].isascii() and s[:1].isupper()
+    if op == "in":
+        wanted = {fold(x) for x in v}
+        return lambda s: fold(s) in wanted
+    w = fold(v)
+    if op == "equals":
+        return lambda s: fold(s) == w
+    if op == "prefix":
+        return lambda s: fold(s).startswith(w)
+    if op == "suffix":
+        return lambda s: fold(s).endswith(w)
+    if op == "contains":
+        return lambda s: w in fold(s)
+    lower = lambda c: "a" <= c <= "z"  # noqa: E731
+    if op == "word_prefix":
+        return lambda s: fold(s).startswith(w) and not lower(s[len(w):len(w) + 1])
+    return lambda s: any(not lower(s[i + len(w):i + len(w) + 1]) for i in range(len(s)) if fold(s).startswith(w, i))
+
+
+def _kind(node):
+    if node is None:
+        return "none"
+    if isinstance(node, ast.Constant):
+        if node.value is True:
+            return "true"
+        if node.value is False:
+            return "false"
+        if node.value is None:
+            return "none"
+        if isinstance(node.value, str):
+            return "string"
+    return "expression"
+
+
+def _py_query(q):
+    """A compiled node matcher: node -> bool."""
+    (op, a), = q.items()
+    if op == "any":
+        parts = [_py_query(x) for x in a]
+        return lambda n: any(p(n) for p in parts)
+    if op == "call":
+        callee = _matcher(a["callee"])
+        keywords = [(_matcher(k["name"]), k.get("present", True), k.get("value")) for k in a.get("keywords", [])]
+
+        def call(n):
+            if not isinstance(n, ast.Call):
+                return False
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if not callee(name):
+                return False
+            for named, present, value in keywords:
+                hit = any(k.arg is not None and named(k.arg) and (value is None or _kind(k.value) == value) for k in n.keywords)
+                if hit != present:
+                    return False
+            return True
+        return call
+    if op == "import":
+        source = _matcher(a["from"])
+        return lambda n: (isinstance(n, ast.ImportFrom) and source(("." * n.level) + (n.module or ""))) or \
+            (isinstance(n, ast.Import) and any(source(x.name) for x in n.names))
+    name = _matcher(a["name"])
+    return lambda n: isinstance(n, ast.Name) and name(n.id)
+
+
+def _segments(rel):
+    """The folders of a folder-relative path; none at the folder's root (as pattern-engine.mjs)."""
+    return [] if rel == "." else rel.split(os.sep)
+
+
+class _Run:
+    def __init__(self, folder):
+        self.folder = folder
+        self.nodes = 0
+        self.read_files = 0
+        self.read_bytes = 0
+        self.trees = {}
+
+    def tree(self, real):
+        if real not in self.trees:
+            self.trees[real] = None
+            rel = os.path.relpath(real, self.folder)
+            if inside(real, self.folder) and real.endswith(LANGUAGES["python"]) and not any(
+                    p.startswith(".") for p in rel.split(os.sep)) and os.path.isfile(real) \
+                    and os.path.getsize(real) <= PATTERN_FILE_BYTES:
+                self.read_files += 1
+                self.read_bytes += os.path.getsize(real)
+                if self.read_files > PATTERN_READ_FILES or self.read_bytes > PATTERN_READ_BYTES:
+                    raise Limit("read limit")
+                try:
+                    with open(real, "rb") as f:
+                        self.trees[real] = ast.parse(f.read(), real)
+                except (SyntaxError, ValueError):
+                    pass
+        return self.trees[real]
+
+    def walk(self, node, visit):
+        self.nodes += 1
+        if self.nodes > PATTERN_NODES:
+            raise Limit("node budget")
+        if visit(node) is False:
+            return
+        for child in ast.iter_child_nodes(node):
+            self.walk(child, visit)
+
+    def matches(self, tree, match, outermost=False):
+        found = []
+
+        def visit(n):
+            if match(n):
+                found.append(n)
+                return not outermost
+            return True
+        self.walk(tree, visit)
+        return found
+
+    def predicate(self, p):
+        (op, a), = p.items()
+        if op == "name":
+            m = _matcher(a)
+            return lambda real: m(os.path.basename(real))
+        if op == "segment":
+            m = _matcher(a)
+            return lambda real: any(m(s) for s in _segments(os.path.relpath(os.path.dirname(real), self.folder)))
+        if op in ("has", "lacks"):
+            q = _py_query(a)
+            want = op == "has"
+            return lambda real: self.tree(real) is not None and bool(self.matches(self.tree(real), q)) == want
+        if op == "not":
+            inner = self.predicate(a)
+            return lambda real: not inner(real)
+        parts = [self.predicate(x) for x in a]
+        return (lambda real: all(x(real) for x in parts)) if op == "all" else (lambda real: any(x(real) for x in parts))
+
+
+def run_pattern_py(envelope, files):
+    """(exit code, ESLint-shaped JSON, error line) of a Python rule on the given files, relative to the current folder."""
+    rule, check_id = envelope["rule"], envelope["check_id"]
+    folder = os.path.realpath(os.getcwd())
+    run = _Run(folder)
+    name = _matcher(rule["files"]["name"]) if "name" in rule["files"] else (lambda s: True)
+    where = [run.predicate(p) for p in rule.get("where", [])]
+    match = _py_query(rule["report"]["node"])
+    results, unparsed = [], 0
+    try:
+        for f in files:
+            real = os.path.realpath(os.path.join(folder, f))
+            rel = os.path.relpath(real, folder)
+            if not inside(real, folder) or any(p.startswith(".") for p in rel.split(os.sep)) \
+                    or not real.endswith(tuple(rule["files"]["extensions"])) or not name(os.path.basename(real)):
+                continue
+            tree = run.tree(real)
+            if tree is None:
+                unparsed += 1
+                continue
+            if not all(p(real) for p in where):
+                continue
+            nodes = run.matches(tree, match, rule["report"].get("outermost", False))
+            if rule["report"].get("once"):
+                nodes = nodes[:1]
+            if nodes:
+                results.append({"filePath": real, "messages": [{"ruleId": check_id, "severity": 2, "line": n.lineno}
+                                                               for n in nodes]})
+    except (Limit, RecursionError) as error:
+        return 2, "", "capped: %s" % error
+    if not results and unparsed:
+        return 2, "", "error: %d file(s) the parser cannot read" % unparsed
+    return (1 if results else 0), json.dumps(results), ""
 
 
 def valid(check):
@@ -303,8 +779,8 @@ def valid(check):
             return None
         rules = []
     elif kind == "pattern":
-        if set(check) - COMMON_KEYS - {"engine", "rule"} or check.get("engine") not in ENGINES \
-                or isinstance(check.get("engine"), bool) or check.get("result") != "exit_code" or not pattern_ok(check.get("rule")):
+        if set(check) - COMMON_KEYS - {"engine", "rule"} or type(check.get("engine")) is not int \
+                or check.get("result") != "exit_code" or not pattern_ok(check.get("rule")) or check.get("engine") != check["rule"]["engine"]:
             return None
         rules = []
     else:
@@ -446,6 +922,10 @@ def command(check, manager, files, tool=None):
     if check["kind"] == "coded":
         return ["node", os.path.join(HERE, "pack-checks", check["name"] + ".mjs"), "--"] + files
     if check["kind"] == "pattern":
+        if check["rule"]["language"] == "python" and check["rule"]["engine"] <= 5:
+            return [sys.executable, "-I", os.path.abspath(__file__), "pattern", "--"] + files
+        if check["rule"]["language"] == "sql":
+            return ["node", ENGINE_SQL, "--"] + files
         return ["node", ENGINE_JS, "--"] + files
     lead = ["npm", "exec", "--no", "--", "eslint"] if manager == "npm" else [manager, "exec", "eslint"]
     return lead + ESLINT_FLAGS + ["--"] + files
@@ -518,7 +998,8 @@ def eslint_entries(data):
             continue
         messages = [m for m in entry["messages"] if isinstance(m, dict)]
         if len(messages) == 1 and isinstance(messages[0].get("message"), str) and UNCONFIGURED in messages[0]["message"]:
-            unconfigured += 1
+            # linting CSS is the project's choice (@eslint/css): an unconfigured .css file is left out, never a missing tool
+            unconfigured += not str(entry.get("filePath", "")).endswith(".css")
             continue
         linted += 1
         for m in messages:
@@ -700,6 +1181,21 @@ def run_all(payload):
 
 
 def main():
+    if sys.argv[1:2] == ["pattern"]:
+        try:
+            envelope = json.loads(sys.stdin.read())
+            if not (isinstance(envelope, dict) and pattern_ok(envelope.get("rule")) and envelope["rule"]["language"] == "python"
+                    and envelope["rule"]["engine"] <= 5
+                    and isinstance(envelope.get("check_id"), str) and NAME.fullmatch(envelope["check_id"])):
+                sys.stderr.write("error: not a Python pattern rule\n")
+                return 2
+            dash = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+            code, out, err = run_pattern_py(envelope, sys.argv[dash + 1:])
+        except Exception as error:  # the engine's own failure is an error, never a pass
+            code, out, err = 2, "", "error: %s" % error.__class__.__name__
+        sys.stdout.write(out)
+        sys.stderr.write(err + ("\n" if err else ""))
+        return code
     if sys.argv[1:2] == ["folders"]:
         try:
             folders = project_folders(sys.argv[2], json.loads(sys.stdin.read()))

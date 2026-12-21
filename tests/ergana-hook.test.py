@@ -390,6 +390,91 @@ check("agent-arguments", a == {"session_id": "s1", "event": "described", "agent_
                                "agent_type": "general-purpose", "description": "Map Aha! fields",
                                "background": True, "plugin_version": VERSION}, a)
 check("agent-no-prompt", "secret prompt" not in json.dumps(last(srv)["body"]))
+# S1: agent-seen.sh, the whole way: the session's own agent sends the session's id and the version alone, once a minute;
+# a subagent its id and type; never the tool, its input or a path; never a word
+SEEN = os.path.join(os.path.dirname(SCRIPT), "agent-seen.sh")
+seen_data = os.path.join(TMP, "seen-data")
+
+
+def seen(**more):
+    n = len(srv.calls)
+    hook = {"session_id": "s1", "cwd": r, "permission_mode": "default", **more, "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_input": {"command": "secret command"}, "tool_response": {"stdout": "secret"}}
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "LANG": "en", "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": r,
+           "CLAUDE_PLUGIN_DATA": seen_data}
+    p = subprocess.run(["sh", SEEN], input=json.dumps(hook, separators=(",", ":")), capture_output=True, text=True,
+                       env=env, cwd=r, timeout=20)
+    check("seen-quiet", (p.returncode, p.stdout, p.stderr) == (0, "", ""), p)
+    return [c["body"]["params"] for c in srv.calls[n:]]
+
+
+sent = seen(agent_type="reviewer")  # a session started with --agent names its type, and no id
+check("seen-failed-tool-too", "agent-seen.sh" in json.dumps(json.load(open(os.path.join(
+    ROOT, "plugins", "ergana", "hooks", "hooks.json")))["hooks"]["PostToolUseFailure"]))
+check("seen-own-agent", [c["name"] for c in sent] == ["session_agent"] and sent[0]["arguments"] == {
+    "session_id": "s1", "event": "seen", "plugin_version": VERSION}, sent)
+check("seen-once-a-minute", seen() == [])
+os.utime(os.path.join(seen_data, "agents", "s1"), (1, 1))
+check("seen-again-after-a-minute", len(seen()) == 1)
+sent = seen(agent_id="a6fef1ed3ba23feb1", agent_type="Explore")
+check("seen-subagent", len(sent) == 1 and sent[0]["arguments"] == {
+    "session_id": "s1", "event": "seen", "agent_id": "a6fef1ed3ba23feb1", "agent_type": "Explore",
+    "plugin_version": VERSION}, sent)
+os.utime(os.path.join(seen_data, "agents", "s1"), (1, 1))
+check("seen-invalid-agent-nothing", seen(agent_id="../evil") == [])
+# S2: what the agent said of a subagent it starts (agent-said.py, PreToolUse) goes with that subagent's start, the
+# oldest of its type first, once, and never the prompt; a description nobody took in a minute is dropped (#2461)
+SAID = os.path.join(os.path.dirname(SCRIPT), "agent-said.py")
+said_data = os.path.join(TMP, "said-data")
+START = ["event=start", "agent_id=.agent_id", "agent_type=.agent_type"]
+
+
+def say_agent(sid="s1", **asked):
+    p = subprocess.run([sys.executable, "-I", SAID], text=True, capture_output=True,
+                       input=json.dumps({"session_id": sid, "tool_name": "Agent", "tool_input": asked}),
+                       env={"CLAUDE_PLUGIN_DATA": said_data, "PATH": os.environ["PATH"]})
+    check("agent-said-silent", p.returncode == 0 and p.stdout == "" and p.stderr == "", (p.returncode, p.stdout, p.stderr))
+
+
+def start_agent(agent, kind, sid="s1"):
+    run(srv.origin, r, START, tool="session_agent", extra_env={"CLAUDE_PLUGIN_DATA": said_data},
+        hook={"session_id": sid, "agent_id": agent, "agent_type": kind})
+    return last(srv)["body"]["params"]["arguments"]
+
+
+say_agent(description="Map Aha! fields", prompt="secret prompt", run_in_background=False)
+say_agent(description="Find the routes", prompt="secret prompt", subagent_type="Explore")
+say_agent(description="Read the tests", prompt="secret prompt", subagent_type="general-purpose")
+a = start_agent("a1", "Explore")
+check("start-described-by-type", a.get("description") == "Find the routes" and "background" not in a, a)
+check("said-other-session", "description" not in start_agent("a9", "general-purpose", sid="s2"))
+a = start_agent("a2", "general-purpose")
+check("start-described-oldest-first", a.get("description") == "Map Aha! fields" and a.get("background") is False, a)
+check("start-described-next", start_agent("a3", "general-purpose").get("description") == "Read the tests")
+check("start-described-once", "description" not in start_agent("a4", "general-purpose"))
+kept = os.path.join(said_data, "said", "s1.json")
+check("said-nothing-left-on-disk", not os.path.exists(kept))
+stale = os.path.join(said_data, "said", "ended.json")
+open(stale, "w").write("[]")
+os.utime(stale, (1, 1))
+say_agent(description="Never started", prompt="secret prompt")
+check("said-old-sessions-swept", not os.path.exists(stale))
+check("said-no-prompt", "secret prompt" not in open(kept).read())
+old = json.load(open(kept))
+old[0]["at"] -= 61
+json.dump(old, open(kept, "w"))
+check("said-forgotten-after-a-minute", "description" not in start_agent("a5", "general-purpose"))
+open(kept, "w").write("not json")
+check("said-unreadable-file", "description" not in start_agent("a6", "general-purpose"))
+# U: after a compaction Ergana is told once, so its next instructions come in full (#1789)
+run(srv.origin, r, ["state=working", "compacted=true"], tool="session_state", hook={"session_id": "s1", "source": "compact"})
+a = last(srv)["body"]["params"]["arguments"]
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid_arguments"}})
+p, _ = run(srv.origin, r, ["state=working", "compacted=true"], tool="session_state", hook={"session_id": "s1"})
+check("compacted-quiet-on-an-older-server", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))
+srv.mcp = (200, ok_body("{}"), [("Content-Type", "application/json")])
+check("compacted-sent", (a.get("state"), a.get("compacted")) == ("working", True), a)
 # T: a subagent stopped with TaskStop ends (SubagentStop does not fire then, Claude Code 2.1.334): its task_id is
 # the agentId; a stopped shell (local_bash) sends nothing
 STOP = ["?tool_response.task_type=local_agent", "event=stop", "agent_id=.tool_response.task_id"]
@@ -662,6 +747,56 @@ check("name-long-part-kept", named(cyr.decode() + "X", parts=[("a.prefix", cyr)]
 check("name-invalid-utf8-part-kept", named("\u00e9X", parts=[("a.prefix", b"\xe9")], state=("X", "q", "r")) == "\u00e9X")
 check("name-quote-backslash", named('say "hi" \\ now', state=('say "hi" \\ now', 'say "hi" \\ now', "")) == 'say "hi" \\ now')
 check("name-escaped-once", named('P say "hi" \\', parts=[("a.prefix", b"P ")], state=('say "hi" \\', "q", "r")) == 'say "hi" \\')
+
+# Q: StopFailure rate_limit: quota_resets_at=@transcript sends only the future reset time of the transcript's last rate_limit line
+FUT = int(time.time()) + 7200
+LINE = {"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
+        "apiErrorParams": {"rate_limit_info": {"status": "rejected", "resetsAt": 1796788800, "rateLimitType": "seven_day"},
+                           "plan_limit_line": "You've hit your weekly limit \u00b7 resets 5am (Europe/Paris)"},
+        "quotaLimits": {"status": "rejected", "resetsAt": 1796788800, "rateLimitType": "seven_day"},
+        "message": {"content": [{"type": "text", "text": "SECRET-TEXT"}]}}
+
+
+def quota(lines, raw=None):
+    tp = os.path.join(TMP, "transcript.jsonl")
+    if raw is not False:
+        with open(tp, "wb") as f:
+            f.write(raw if raw is not None else ("\n".join(json.dumps(x) for x in lines) + "\n").encode())
+    n = len(srv.calls)
+    run(srv.origin, r, ["state=stopped", "quota_resets_at=@transcript"], tool="session_state",
+        hook={"session_id": "s1", "cwd": r, "transcript_path": tp})
+    return srv.calls[-1]["body"]["params"]["arguments"] if len(srv.calls) > n else None
+
+
+def line(**kw):
+    o = json.loads(json.dumps(LINE))
+    for k, v in kw.items():
+        o[k] = v
+    return o
+
+
+def future(t):
+    return {"status": "rejected", "resetsAt": t}
+
+
+a = quota([{"type": "user"}, line(apiErrorParams={"rate_limit_info": future(FUT)}), {"type": "system"}])
+check("quota-sends-reset", a is not None and a.get("quota_resets_at") == FUT and a.get("state") == "stopped", a)
+check("quota-sends-only-the-number", "SECRET-TEXT" not in json.dumps(srv.calls[-1]["body"])
+      and "transcript" not in json.dumps(srv.calls[-1]["body"]) and set(a) <= {"session_id", "state", "quota_resets_at", "unattended",
+      "plugin_version", "claude_code", "app", "place", "host"} | set(a), a)
+a = quota([line(apiErrorParams={"plan_limit_line": "x"}, quotaLimits=future(FUT))])
+check("quota-falls-back-to-quotaLimits", a is not None and a.get("quota_resets_at") == FUT, a)
+a = quota([line(apiErrorParams={"rate_limit_info": future(FUT)}), line(apiErrorParams={"rate_limit_info": future(FUT + 60)})])
+check("quota-takes-the-last-line", a is not None and a.get("quota_resets_at") == FUT + 60, a)
+for name, lines in (("real-line-in-the-past", [LINE]), ("no-rate-limit-line", [{"type": "assistant", "error": "other"}]),
+                    ("string-time", [line(apiErrorParams={"rate_limit_info": {"resetsAt": str(FUT)}}, quotaLimits={})]),
+                    ("float-time", [line(apiErrorParams={"rate_limit_info": {"resetsAt": FUT + 0.5}}, quotaLimits={})])):
+    a = quota(lines)
+    check("quota-none-" + name, a is None, a)  # nothing sent: the session is not ended
+a = quota(None, raw=b"not json\n\xff\xfe\n")
+check("quota-none-garbage", a is None, a)
+a = quota(None, raw=False)
+check("quota-none-missing-file", a is None, a)
 
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
