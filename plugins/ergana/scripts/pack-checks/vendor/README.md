@@ -64,7 +64,8 @@ checking the advisories for `@vue/compiler-dom`, `@vue/compiler-core` and `@vue/
 
 `libpg-query.cjs` and `libpg-query.wasm` are `wasm/libpg-query.js` and `wasm/libpg-query.wasm` of `libpg-query` 18.3.0
 (npm), unchanged: PostgreSQL 18's own parser (libpg_query) compiled to WebAssembly, and its Emscripten loader. They are
-the parser `sql-engine.mjs` loads; Node runs the WebAssembly itself, so nothing is installed, compiled or fetched.
+the parser `sql-engine.mjs` loads (the engine of the SQL language of pattern checks, engine 9: a rule's blocks `node`, `has`,
+`lacks`, `also` and `unless` read PostgreSQL's parse tree; its header holds the grammar); Node runs the WebAssembly itself, so nothing is installed, compiled or fetched.
 `LICENSE-libpg-query` holds every notice they carry: the package's MIT licence, libpg_query's BSD-3, the PostgreSQL
 licence, xxHash's BSD-2 and upb's BSD-3.
 

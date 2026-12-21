@@ -51,7 +51,10 @@ of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less 
 and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
 (children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
 of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
-.sql files as PostgreSQL's parse tree with the embedded parser (DR-0459.D1). A finding carries the
+.sql files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
+.wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
+a count), looks for nodes inside it (has, lacks, with `same` pairs of values) and for others in the file or the folder
+(also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
