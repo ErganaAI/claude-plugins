@@ -157,7 +157,8 @@ CSS_LISTS = ("names", "modules")
 UNITS = ("px", "em", "rem", "%", "ex", "ch", "lh", "rlh", "cap", "ic", "vh", "vw", "vi", "vb", "vmin", "vmax", "dvh", "dvw",
          "svh", "svw", "lvh", "lvw", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pt", "pc", "deg",
          "rad", "grad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr")
-CLIENT_PROP = ("unread", "few_fields")#: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
+CLIENT_PROP = ("unread", "few_fields")
+#: Pattern checks a push runs at most: a guard against a served list that would hold the push (R6).
 MAX_PATTERN_CHECKS = 100
 MAX_RULE_CHARS = 32768
 MAX_RULE_DEPTH = 12
