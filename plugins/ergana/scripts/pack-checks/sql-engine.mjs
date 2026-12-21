@@ -435,11 +435,11 @@ function shares(pairs, mine, other) {
   });
 }
 
-// A compiled query: (type, object) -> bool.
+// A compiled query: (type, object, file) -> bool; every matcher it calls gets the file too.
 function query(q) {
   if (q.any) {
     const parts = q.any.map(query);
-    return (t, o) => parts.some((p) => p(t, o));
+    return (t, o, f) => parts.some((p) => p(t, o, f));
   }
   const n = q.node;
   const fields = (n.fields || []).map(field);

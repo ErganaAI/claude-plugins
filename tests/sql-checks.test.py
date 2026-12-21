@@ -386,6 +386,15 @@ p = engine(nested, UNINDEXED, ["t.sql"])
 got = json.loads(p.stdout) if p.returncode == 1 else None
 check("a file join nested in has: runs and finds the table whose column has no index", p.returncode == 1 and got
       and [m["line"] for r in got for m in r["messages"]] == [1], (p.returncode, p.stdout, p.stderr))
+NO_INDEX = {"any": [N("ColumnDef", unless=[{
+    "scope": "file", "match": N("IndexStmt"), "same": [[["colname"], ["indexParams", "IndexElem", "name"]]]}])]}
+for label, rule, want in (("at the top", sql(NO_INDEX), [1]),
+                          ("under has", sql(N("CreateStmt", has=[{"match": NO_INDEX}])), [1]),
+                          ("under a file predicate has", sql(N("CreateStmt"), where=[{"has": NO_INDEX}]), [1, 2])):
+    p = engine(nested, rule, ["t.sql"])
+    got = json.loads(p.stdout) if p.returncode == 1 else None
+    check("a file join under any %s: runs and reports lines %s" % (label, want), p.returncode == 1 and got
+          and [m["line"] for r in got for m in r["messages"]] == want, (p.returncode, p.stdout, p.stderr))
 
 budget = os.path.realpath(tempfile.mkdtemp(dir=TMP))
 write(os.path.join(budget, "p.sql"), "CREATE POLICY p ON t USING (true);\n")
