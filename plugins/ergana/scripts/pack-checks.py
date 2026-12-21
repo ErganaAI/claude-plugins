@@ -30,11 +30,13 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 9): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 10): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
-pack-checks/vendor), pack-checks/vue.mjs on .vue and .html files (language vue, engine 8: with the embedded
+pack-checks/vendor) and on Python (language python, engine 10: pack-checks/python.mjs reads .py and .pyi files with
+the embedded @lezer/python parser, blocks call, import, identifier, decorator and attr), pack-checks/vue.mjs on
+.vue and .html files (language vue, engine 8: with the embedded
 @vue/compiler-dom it reads templates as JSX-shaped elements, scripts as statements and style blocks' element
-selectors, DR-0459.D1), this script's `pattern` mode on Python (the stdlib ast). valid() checks the whole rule against the
+selectors, DR-0459.D1), this script's `pattern` mode on Python (engine 1, the stdlib ast). valid() checks the whole rule against the
 grammar (pattern_ok) and its limits, and refuses an unknown field, an engine it does not run, a regular expression, a
 module name or a path: such a check runs nothing (not_run). The rule goes to the engine on stdin, never in the command
 line, which stays a template with `--` before the files. A rule of engine 1 compares names of the code only
@@ -151,7 +153,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
 #: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
 #: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files (sql-engine.mjs's header).
-ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+#: Engine 10 is the one engine of language "python": .py and .pyi files on the embedded @lezer/python parser
+#: (pack-checks/python.mjs's header), with decorator and attr blocks; a Python rule of engine 1 keeps this script's
+#: stdlib ast (pattern mode).
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -374,7 +379,8 @@ def _node_ok(q, lang, d, eng):
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
                 and k.get("value", "none") in KINDS["python"]  # noqa: E731
             return _shape(a, ("callee",), ("keywords",)) and s(a["callee"]) and ("keywords" not in a or _list(a["keywords"], kw))
-        if op in ("import", "identifier"):
+        # decorator and attr are engine 10's blocks (python.mjs); engine 1 keeps call, import and identifier.
+        if op in ("import", "identifier") or (op in ("decorator", "attr") and eng == 10):
             key = "from" if op == "import" else "name"
             return _shape(a, (key,)) and s(a[key])
         return False
@@ -516,8 +522,8 @@ def _file_ok(p, lang, d, eng):
 
 
 def pattern_ok(rule):
-    """A rule of engines 1 to 5's closed grammar (language js or python), or of engine 6's (css), 8's (vue) or 9's
-    (sql), within its limits; anything else is never run."""
+    """A rule of engines 1 to 5's closed grammar (language js), engine 1's or 10's (language python), or of engine 6's
+    (css), 8's (vue) or 9's (sql), within its limits; anything else is never run."""
     global VALUES
     VALUES = None
     try:
@@ -536,7 +542,9 @@ def pattern_ok(rule):
         return False
     if (lang == "sql") != (eng == 9):  # engine 9 is the SQL engine, and the only one
         return False
-    if eng >= 2 and lang == "python":  # class tokens are JSX's
+    if eng == 10 and lang != "python":  # engine 10 is the Python engine, and the only one for Python beyond engine 1
+        return False
+    if eng >= 2 and eng != 10 and lang == "python":  # class tokens are JSX's; a Python rule is engine 1 or 10
         return False
     VALUES = [0] if eng >= 3 and lang == "js" else None
     files = rule["files"]
@@ -914,7 +922,7 @@ def command(check, manager, files, tool=None):
     if check["kind"] == "coded":
         return ["node", os.path.join(HERE, "pack-checks", check["name"] + ".mjs"), "--"] + files
     if check["kind"] == "pattern":
-        if check["rule"]["language"] == "python":
+        if check["rule"]["language"] == "python" and check["rule"]["engine"] <= 5:
             return [sys.executable, "-I", os.path.abspath(__file__), "pattern", "--"] + files
         if check["rule"]["language"] == "sql":
             return ["node", ENGINE_SQL, "--"] + files
@@ -1177,6 +1185,7 @@ def main():
         try:
             envelope = json.loads(sys.stdin.read())
             if not (isinstance(envelope, dict) and pattern_ok(envelope.get("rule")) and envelope["rule"]["language"] == "python"
+                    and envelope["rule"]["engine"] <= 5
                     and isinstance(envelope.get("check_id"), str) and NAME.fullmatch(envelope["check_id"])):
                 sys.stderr.write("error: not a Python pattern rule\n")
                 return 2

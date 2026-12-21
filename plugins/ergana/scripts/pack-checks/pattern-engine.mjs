@@ -1,23 +1,28 @@
 // The pattern engine of the rule packs (DR-0399.D1, DR-0456.D1): it runs a check the server serves as data, a rule
 // of a closed grammar, on the JavaScript and TypeScript files a push changes, from engine 6 (language "css") on its
-// stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1), and
-// from engine 8 (language "vue") on its .vue single-file components and .html in-DOM templates (vue.mjs reads them
-// as JSX-shaped templates, Babel-parsed scripts and expressions, and style-block element selectors, DR-0459.D1).
+// stylesheets (stylesheets.mjs: the at-rules of .css, .scss and .less files and .vue style blocks, DR-0466.D1), from
+// engine 8 (language "vue") on its .vue single-file components and .html in-DOM templates (vue.mjs reads them
+// as JSX-shaped templates, Babel-parsed scripts and expressions, and style-block element selectors, DR-0459.D1), and
+// from engine 10 (language "python") on its .py and .pyi files (python.mjs reads them with the embedded
+// @lezer/python parser, DR-0459.D1).
 //
 //   node pattern-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's valid()>}. The rule
 // is never an argument. It names no module, no path and no regular expression: the engine loads the parsers it
-// embeds (vendor/babel-parser.cjs, and vendor/vue-compiler-dom.mjs through vue.mjs), and every string it compares
+// embeds (vendor/babel-parser.cjs, vendor/vue-compiler-dom.mjs through vue.mjs, and for Python python.mjs with
+// vendor/node_modules/@lezer), and every string it compares
 // is a name of the code (an identifier, a callee, a JSX or template tag or attribute name, a CSS element selector,
-// an import source, a directive, a file name), never a literal's value, a template or a comment, except, from
+// a Python decorator or attribute name, an import source, a directive, a file name), never a literal's value, a
+// template or a comment, except, from
 // engine 2, a JSX element's class tokens compared by exact equality with the
 // rule's closed lists (class-tokens.mjs) and, from engine 5, only the fixed facts class-tokens.mjs computes of a
 // utility's bracketed value (a yes or a no each, DR-0464.D1), and, from engine 3, a value the rule lists (pattern-values.mjs: a literal of
 // the code compared by exact equality, at most 20 in the whole rule), never a template's text, an expression or a
 // concatenation. A finding carries the check's id, the file and the line, never what matched: a rule cannot read a
 // value back out of the code. An engine 3 finding does confirm that the file holds one of the rule's listed values at
-// that line. It reads only files with a code (or, for a vue rule, .vue/.html; for a css rule, a stylesheet) extension
+// that line. It reads only files with a code (or, for a vue rule, .vue/.html; for a css rule, a stylesheet; for a
+// python rule, .py/.pyi) extension
 // inside the folder (real
 // path), no dotfile or dot folder, at most 5 MB each and MAX_READ_FILES / MAX_READ_BYTES in all, and visits at most
 // MAX_NODES syntax nodes; past a limit the run is an error, never a pass or a refusal. It reports only on the files
@@ -26,6 +31,7 @@
 // The grammar (pack-checks.py's valid() refuses anything else; engine 6's, language "css", is in stylesheets.mjs's header):
 //   rule    {engine: 1-5 or 7, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //           | {engine: 8, language: "vue", files: {extensions: [".vue"|".html"...], name?: S}, where?: [P...], report: R}
+//           | {engine: 10, language: "python", files: {extensions: [".py"|".pyi"...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
 //            name: S, segment: S, unless_ancestor: {name: S}}}
 //   P       {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
@@ -44,6 +50,10 @@
 //   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
 //           arguments (an index, present, is): grammar, equality, three-valued matching (a spread hides what it may
 //           hold, so it never reports) and limits in pattern-values.mjs's header.
+//   Python  Q is {call: {callee: S, keywords?: [{name: S, present?: bool, value?: "none"|"true"|"false"|"string"}]}}
+//           | {import: {from: S}} | {identifier: {name: S}} | {decorator: {name: S}} | {attr: {name: S}} | {any: [Q]},
+//           decorator and attr engine 10 only; P has no modules or importers, R no pairs (python.mjs says what each
+//           block reads)
 //   K       "none" | "true" | "false" | "string" | "function" | "local_function_or_import"
 //   S       {equals|prefix|suffix|contains|word|word_prefix: string, ignore_case?: bool} | {in: [string]}
 //           | {capitalized: true} | {any: [S]} | {all: [S]} | {not: S}
@@ -67,6 +77,7 @@ import path from "node:path";
 import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
+import * as python from "./python.mjs";
 import { capitalized, str } from "./lib/strings.mjs";
 import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
 
@@ -80,6 +91,7 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_READ_FILES = 20000;
 const MAX_READ_BYTES = 200 * 1024 * 1024;
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
+const PY = /\.(py|pyi)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
 const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
@@ -101,10 +113,16 @@ const parsed = new Map();
 function info(file) {
   if (parsed.has(file)) return parsed.get(file);
   let found = null;
-  // Only a vue rule reads .vue and .html files (a js rule's pairs or modules never do).
+  // Only a vue rule reads .vue and .html files (a js rule's pairs or modules never do), only a python rule .py and .pyi.
   const vue = language === "vue" && VUE.test(file);
-  const text = readCode(file, vue ? VUE : CODE);
-  if (text !== null) {
+  const py = language === "python" && PY.test(file);
+  const text = readCode(file, vue ? VUE : py ? PY : CODE);
+  if (text !== null && py) {
+    const tree = python.parse(text, tick, (reason) => {
+      throw new Limit(reason);
+    });
+    found = { ast: { program: tree.root }, text, file, broken: tree.broken, imports: new Map() };
+  } else if (text !== null) {
     try {
       const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
       const ast = vue ? { program: vueProgram(text, file, babel) } : babel.parse(text, { sourceType: "module",
@@ -280,6 +298,7 @@ function attrValues(program) {
 
 // ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
 function query(q) {
+  if (language === "python") return python.query(q, str);
   const [op, arg] = Object.entries(q)[0];
   switch (op) {
     case "any": {
@@ -548,7 +567,7 @@ function clientProp(opening, attr, f) {
 const hasSeen = new WeakMap();
 function has(f, match) {
   let byFile = hasSeen.get(match);
-  if (!byFile) hasSeen.set(match, (byFile = new Map()));
+  if (!byFile) hasSeen.set(match, (byFile = new WeakMap()));
   if (byFile.has(f)) return byFile.get(f);
   let found = false;
   walk(f.ast.program, (n, p, k) => {
@@ -923,11 +942,15 @@ function run(rule, files) {
   let unparsed = 0;
   for (const real of reals) {
     const f = info(real);
-    if (!f) {
+    // A Python file the parser marks is not read at all: its marks are where a literal could be read as code.
+    if (!f || f.broken) {
       unparsed += 1;
       continue;
     }
-    if (!where.every((p) => p(real))) continue;
+    const held = where.every((p) => p(real));
+    // A Python rule reads no other file: its tree is dropped once the file is judged.
+    if (language === "python") parsed.delete(real);
+    if (!held) continue;
     let nodes = rule.report.pairs ? pairs(real, rule.report.pairs, match) : matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) nodes = nodes.slice(0, 1);
     if (nodes.length) results.push({ filePath: real, messages: nodes.map((n) => ({ ruleId: null, severity: 2, line: line(n) })) });
