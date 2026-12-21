@@ -403,6 +403,14 @@ top = repo(WEB, {"web/u.tsx": "export const A = () => <div>\n"})
 out, by = results(top, [pattern(HOOK, "hook")])
 check("reads: a pushed file the parser cannot read and no finding is an error", by.get("hook", {}).get("outcome")
       == "error", out)
+# a pipe takes 64 KB at a time: the engine exits only once stdout has taken all of its JSON
+many = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+names = ["f%03d.ts" % i for i in range(60)]
+for n in names:
+    write(os.path.join(many, n), "useA()\n" * 100)
+p = engine(many, HOOK, names)
+check("output: findings past 64 KB of JSON reach the caller whole", p.returncode == 1 and len(p.stdout) > 65536
+      and sum(len(r["messages"]) for r in json.loads(p.stdout)) == 6000, (p.returncode, len(p.stdout)))
 
 # -- 8 values and arguments (JavaScript side): V matchers, call argument conditions G, attr.is, property -------------
 # The validator (pack-checks.py) learns these fields in a later task: until then the rules go to the engine directly.

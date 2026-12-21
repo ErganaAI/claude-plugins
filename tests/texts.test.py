@@ -70,10 +70,13 @@ class Texts(unittest.TestCase):
                 path = os.path.join(root, name)
                 if name in CATALOGUES or "__pycache__" in path:
                     continue
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    for n, line in enumerate(f, 1):
-                        if FRENCH.search(line):
-                            found.append("%s:%d" % (os.path.relpath(path, HERE), n))
+                with open(path, "rb") as f:
+                    data = f.read()
+                if b"\0" in data:  # a binary (the vendored parsers): not text, never a message
+                    continue
+                for n, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                    if FRENCH.search(line):
+                        found.append("%s:%d" % (os.path.relpath(path, HERE), n))
         self.assertEqual(found, [])
 
 

@@ -67,6 +67,8 @@ import path from "node:path";
 import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
+import { capitalized, str } from "./lib/strings.mjs";
+import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
 
 import { vueProgram } from "./vue.mjs";
 
@@ -77,60 +79,21 @@ const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_READ_FILES = 20000;
 const MAX_READ_BYTES = 200 * 1024 * 1024;
-// The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).
-const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const NO_JSX = /\.(ts|mjs|cjs)$/;
 const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
-const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
 // Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
 const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
   "innerComments", "range", "comments", "tokens", "errors"]);
 
-class Limit extends Error {}
-const fail = (line) => {
-  process.stderr.write(line + "\n");
-  process.exit(2);
-};
-
-const folder = fs.realpathSync(process.cwd());
-const within = (p) => p === folder || p.startsWith(folder + path.sep);
-const dotted = (p) => path.relative(folder, p).split(path.sep).some((part) => part.startsWith("."));
-
-let readFiles = 0;
-let readBytes = 0;
 let visited = 0;
 
 // The text of a code file of the folder, or null: outside the folder, a dot segment, another extension, too large.
-function readCode(file, pattern = CODE) {
-  let real;
-  try {
-    real = fs.realpathSync(file);
-  } catch {
-    return null;
-  }
-  if (!within(real) || dotted(real) || !pattern.test(real)) return null;
-  const stat = fs.statSync(real);
-  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
-  readFiles += 1;
-  readBytes += stat.size;
-  if (readFiles > MAX_READ_FILES || readBytes > MAX_READ_BYTES) throw new Limit("read limit");
-  return decode(fs.readFileSync(real));
-}
-
-// A file's text as TypeScript reads it: UTF-8, or UTF-16 when it starts with that byte order mark.
-function decode(bytes) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
-    const swapped = Buffer.from(bytes.subarray(2));
-    swapped.swap16();
-    return swapped.toString("utf16le");
-  }
-  return bytes.toString("utf8").replace(/^\uFEFF/, "");
-}
+const reads = reader({ fileBytes: MAX_FILE_BYTES, files: MAX_READ_FILES, bytes: MAX_READ_BYTES });
+const readCode = (file, pattern = CODE) => reads.read(file, (real) => pattern.test(real));
 
 let language = "js";
 const parsed = new Map();
@@ -197,7 +160,6 @@ function bound(pattern, into) {
 }
 
 const IMPORT_NAMES = new Set(["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"]);
-const capitalized = (name) => /^[A-Z]/.test(name);
 
 // What the matchers read of a file: its imports (local name -> source, imported name, type only), the names it
 // declares, its function names, the modules it renders in order (an imported name used as a JSX tag's root, or a
@@ -265,46 +227,6 @@ function tagText(name) {
 const tagRoot = (name) => (name.type === "JSXIdentifier" ? name.name : name.type === "JSXMemberExpression"
   ? tagRoot(name.object) : null);
 const attrName = (a) => (a.name.type === "JSXNamespacedName" ? a.name.namespace.name + ":" + a.name.name.name : a.name.name);
-
-// ---- string matchers (no regular expression from the rule) ----
-const lowercase = (c) => c >= "a" && c <= "z";
-function str(m) {
-  const fold = m.ignore_case ? (s) => s.toLowerCase() : (s) => s;
-  if ("any" in m) {
-    const parts = m.any.map(str);
-    return (s) => parts.some((p) => p(s));
-  }
-  if ("all" in m) {
-    const parts = m.all.map(str);
-    return (s) => parts.every((p) => p(s));
-  }
-  if ("not" in m) {
-    const inner = str(m.not);
-    return (s) => !inner(s);
-  }
-  if ("capitalized" in m) return (s) => capitalized(s);
-  if ("in" in m) {
-    const set = new Set(m.in.map(fold));
-    return (s) => set.has(fold(s));
-  }
-  if ("equals" in m) return (s) => fold(s) === fold(m.equals);
-  if ("prefix" in m) return (s) => fold(s).startsWith(fold(m.prefix));
-  if ("suffix" in m) return (s) => fold(s).endsWith(fold(m.suffix));
-  if ("contains" in m) return (s) => fold(s).includes(fold(m.contains));
-  if ("word_prefix" in m) {
-    const w = fold(m.word_prefix);
-    return (s) => fold(s).startsWith(w) && !lowercase(s.charAt(w.length));
-  }
-  if ("word" in m) {
-    const w = fold(m.word);
-    return (s) => {
-      const t = fold(s);
-      for (let at = t.indexOf(w); at !== -1; at = t.indexOf(w, at + 1)) if (!lowercase(s.charAt(at + w.length))) return true;
-      return false;
-    };
-  }
-  throw new Error("unknown string matcher");
-}
 
 // ---- value kinds of a JSX attribute ----
 function kind(value, f) {
@@ -716,15 +638,6 @@ function resolve(spec, dir) {
   return { local: false };
 }
 
-const realOrNull = (file) => {
-  try {
-    const real = fs.realpathSync(file);
-    return within(real) ? real : null;
-  } catch {
-    return null;
-  }
-};
-
 // ---- file predicates: a compiled predicate is (file) -> bool ----
 // The folders between the checked folder and a file; none for a file at the folder's root (as pack-checks.py).
 function segments(file) {
@@ -1040,5 +953,4 @@ try {
 }
 for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
 if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
-process.stdout.write(JSON.stringify(outcome.results) + "\n");
-process.exit(outcome.results.length ? 1 : 0);
+finish(JSON.stringify(outcome.results) + "\n", outcome.results.length ? 1 : 0);
