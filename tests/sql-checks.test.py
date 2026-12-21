@@ -377,6 +377,44 @@ while runs < 150:
 check("fuzz: %d random rules, %d with findings, no output holds the code's text" % (runs, found), not leaks and found > 0,
       leaks[:2])
 
+# -- 5 a join inside has or lacks, the read budget, the lines of a quoted body ------------------------------------------
+nested = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(nested, "t.sql"), "CREATE TABLE t (x int);\nCREATE TABLE u (y int);\nCREATE INDEX i ON u (y);\n")
+UNINDEXED = sql(N("CreateStmt", has=[{"match": N("ColumnDef", unless=[{
+    "scope": "file", "match": N("IndexStmt"), "same": [[["colname"], ["indexParams", "IndexElem", "name"]]]}])}]))
+p = engine(nested, UNINDEXED, ["t.sql"])
+got = json.loads(p.stdout) if p.returncode == 1 else None
+check("a file join nested in has: runs and finds the table whose column has no index", p.returncode == 1 and got
+      and [m["line"] for r in got for m in r["messages"]] == [1], (p.returncode, p.stdout, p.stderr))
+
+budget = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(budget, "p.sql"), "CREATE POLICY p ON t USING (true);\n")
+chunk = ("-- " + "x" * 1020 + "\n") * (4 * 1024 + 512)  # 4.5 MB of comments, under the 5 MB a file
+for i in range(7):
+    write(os.path.join(budget, "m", "%d.sql" % i), chunk)
+p = engine(budget, RLS_FOLDER, ["p.sql"])
+check("read budget: 31.5 MB of .sql in a folder join is read whole (each byte counted once)", p.returncode == 1
+      and p.stderr.strip() == "", (p.returncode, p.stderr))
+for i in range(7, 12):
+    write(os.path.join(budget, "m", "%d.sql" % i), chunk)
+p = engine(budget, RLS_FOLDER, ["p.sql"])
+check("read budget: 54 MB of .sql in a folder join still exits 2", p.returncode == 2
+      and p.stderr.strip() == "capped: limit", (p.returncode, p.stderr))
+
+quoted = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(quoted, "e.sql"), "-- first\nCREATE FUNCTION f() RETURNS text LANGUAGE sql AS E'SELECT 1;\\nSELECT random()';\n")
+write(os.path.join(quoted, "e2.sql"), "-- first\nCREATE FUNCTION f() RETURNS text LANGUAGE sql AS E'SELECT ''\\u00e9\\t\\x41\\\\'';\n"
+      "SELECT random()';\n")
+write(os.path.join(quoted, "s.sql"), "CREATE FUNCTION g() RETURNS text LANGUAGE sql AS 'SELECT ''a'',\nb FROM t';\n")
+write(os.path.join(quoted, "c.sql"), "CREATE FUNCTION h() RETURNS text LANGUAGE sql AS 'SELECT 1;'\n  'SELECT random()';\n")
+write(os.path.join(quoted, "d.sql"), "CREATE FUNCTION k() RETURNS text LANGUAGE sql AS $q$SELECT 'a''b',\n random()$q$;\n")
+for name, rule, want in (("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), ("s.sql", sql(N("ColumnRef")), 2),
+                         ("c.sql", RANDOM_CALL, 2), ("d.sql", RANDOM_CALL, 2)):
+    p = engine(quoted, rule, [name])
+    got = json.loads(p.stdout) if p.returncode == 1 else None
+    check("quoted body lines: %s reports on line %d" % (name, want), got
+          and [m["line"] for r in got for m in r["messages"]] == [want], (p.returncode, p.stdout, p.stderr))
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))
