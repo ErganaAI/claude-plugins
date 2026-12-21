@@ -355,6 +355,23 @@ for why, text in (("an f-string's \\{{", 'T = f"\\{{sk_live_51}}"\n'), ("a raw s
     p = engine(folder, dict(py({"node": SECRET}), engine=2), ["split.py"])
     check("python: %s makes the file unreadable (exit 2, no finding)" % why, p.returncode == 2 and p.stdout == "",
           (p.returncode, p.stdout, p.stderr))
+# a source encoding the engine does not read (PEP 263): its bytes could turn a literal into code
+for codec, text in (("shift_jis", '# -*- coding: shift_jis -*-\nx = ["\u8868", "+sk_live_55+"]  # "]\n'),
+                    ("utf-7", "# coding: utf-7\ny = f(+ACI,sk_live_56,+ACI)\n")):
+    with open(os.path.join(folder, "enc.py"), "wb") as f:
+        f.write(text.encode(codec if codec != "utf-7" else "ascii"))
+    p = engine(folder, dict(py({"node": SECRET}), engine=2), ["enc.py"])
+    check("python: a file declaring %s is unreadable (exit 2, no finding)" % codec, p.returncode == 2 and p.stdout == "",
+          (p.returncode, p.stdout, p.stderr))
+write(os.path.join(folder, "enc.py"), "# -*- coding: utf-8 -*-\nsk_live_57 = 1\n")
+p = engine(folder, dict(py({"node": SECRET}), engine=2), ["enc.py"])
+check("python: a file declaring utf-8 is read", p.returncode == 1, (p.returncode, p.stderr))
+# names as Python reads them: NFKC (a fullwidth eval is eval)
+write(os.path.join(folder, "nfkc.py"), "\uff45\uff56\uff41\uff4c('1')\nimport \uff53\uff55\uff42\n")
+p = engine(folder, py({"node": {"any": [{"call": {"callee": {"equals": "eval"}}}, {"import": {"from": {"equals": "sub"}}}]}}),
+           ["nfkc.py"])
+check("python: names are NFKC-normalized as Python reads them", p.returncode == 1 and [
+    m["line"] for m in json.loads(p.stdout)[0]["messages"]] == [1, 2], (p.returncode, p.stdout, p.stderr))
 write(os.path.join(folder, "ok.py"), 'a = f"\\n{sk_x}"\nb = r"\\\\"\nc = "q\\"q"\nd = """\nsk_y"""\n')
 p = engine(folder, dict(py({"node": SECRET}), engine=2), ["ok.py"])
 check("python: escapes and closed strings stay readable; a replacement field's name is a name", p.returncode == 1

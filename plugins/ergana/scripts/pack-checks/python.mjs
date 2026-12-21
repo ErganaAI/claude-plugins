@@ -11,7 +11,9 @@
 // A file is `broken`, and the engine reads nothing of it (a run with no finding and such a file is an error, never a
 // pass), when the parser marks an error, when a string token is not closed (a raw string continued by a backslash and a
 // newline: the parser ends it there, Python does not), when an f-string holds `\{` or `\}` (the parser reads an escape
-// and then a replacement field, Python a backslash and literal text) or when it is Python 2 (`print "x"`). Each of these
+// and then a replacement field, Python a backslash and literal text), when it is Python 2 (`print "x"`) or when it
+// declares a source encoding other than UTF-8, ASCII or Latin-1 (the engine reads UTF-8: in Shift_JIS or UTF-7 a
+// literal's bytes would read as other quotes). Names are compared NFKC-normalized, as Python reads them. Each of these
 // is a place where the parser could read a literal's text as code, a name a rule could match. The parser also marks some
 // valid Python: a bare `yield` (every lifespan handler) is let through; the others stay marks, listed in vendor/README.md.
 import { createRequire } from "node:module";
@@ -26,6 +28,14 @@ function load() {
   delete process.env.LOG;
   parser = createRequire(import.meta.url)("./vendor/node_modules/@lezer/python/dist/index.cjs").parser;
 }
+
+// A coding declaration (PEP 263) on the first two lines whose codec reads ASCII bytes as UTF-8 does.
+const CODING = /^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)/;
+const SAME_AS_UTF8 = /^(utf-?8(-sig)?|u8|utf|ascii|us-ascii|646|latin-?1|iso-?8859-?1|l1|cp1252|windows-1252)$/;
+const foreignCoding = (text) => text.split(/\r\n?|\n/, 2).some((line) => {
+  const m = CODING.exec(line);
+  return Boolean(m) && !SAME_AS_UTF8.test(m[1].toLowerCase().replace(/_/g, "-"));
+});
 
 // Line starts after \n, \r\n or a lone \r, as Python counts lines.
 function lineStarts(text) {
@@ -205,7 +215,7 @@ function mark(node, text) {
 export function parse(text, tick, fail) {
   if (!parser) load();
   const starts = lineStarts(text);
-  broken = false;
+  broken = foreignCoding(text);
   try {
     const run = parser.startParse(text);
     const base = process.memoryUsage().heapUsed;
@@ -218,7 +228,7 @@ export function parse(text, tick, fail) {
       tick();
       const node = { type: cursor.type.isError ? "⚠" : cursor.name, start: cursor.from, end: cursor.to,
         loc: { start: { line: lineOf(starts, cursor.from) } }, kids: [] };
-      if (NAMES.has(node.type)) node.text = text.slice(cursor.from, cursor.to);
+      if (NAMES.has(node.type)) node.text = text.slice(cursor.from, cursor.to).normalize("NFKC");
       if (cursor.firstChild()) {
         do node.kids.push(build()); while (cursor.nextSibling());
         cursor.parent();
