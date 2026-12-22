@@ -14,7 +14,8 @@ import { vueProgram } from "./vue.mjs";
 // A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword; in a
 // Ruby or PHP file, also a heredoc's opening.
 const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b", "i");
-const HEREDOC = /<<[~-]?\s*["']?[A-Za-z_]/;
+// a lexed language may also open SQL in a heredoc or (Ruby) a %-literal of any delimiter: %Q{SELECT ...}
+const LEXED_OPENS = new RegExp("<<[~-]?\\s*[\"']?[A-Za-z_]|%[qQ]?[^\\w\\s]\\s*(?:" + KEYWORDS + ")\\b", "i");
 const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const PY_FILE = /\.(py|pyi)$/;
 
@@ -233,7 +234,7 @@ export function sqlStrings(text, file, tick = () => {}) {
   const js = JS_FILE.test(file);
   const vue = file.endsWith(".vue");
   const lexed = LEXED.get(file.slice(file.lastIndexOf(".")));
-  if ((!js && !vue && !lexed && !PY_FILE.test(file)) || !(OPENS_SQL.test(text) || (lexed && HEREDOC.test(text)))) {
+  if ((!js && !vue && !lexed && !PY_FILE.test(file)) || !(OPENS_SQL.test(text) || (lexed && LEXED_OPENS.test(text)))) {
     return { literals: [] };
   }
   try {

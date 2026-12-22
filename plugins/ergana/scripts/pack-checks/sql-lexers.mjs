@@ -339,13 +339,21 @@ export function tokens(src, lang, tick = () => {}) {
       }
     } else if (lang === "ruby") {
       // ?" ?' (a character) and $" $' (globals) hold no string
-      if (c === "?" && valueNext() && d && !/\s/.test(d)) { other(i + (d === "\\" ? 3 : 2)); continue; }
+      // (after a name, ?' and ?" open a ternary's string: cond ?'a' : 'b')
+      const afterName = out[out.length - 1]?.t === "id" && !RUBY_WORDS.has(out[out.length - 1].v) && !nl;
+      if (c === "?" && valueNext() && d && !/\s/.test(d) && !(afterName && (d === "'" || d === '"'))) {
+        other(i + (d === "\\" ? 3 : 2));
+        continue;
+      }
       if (c === "$" && (d === '"' || d === "'")) { other(i + 2); continue; }
       if (c === "'") { str(quoted(src, i + 1, starts, { close: "'", esc: "q" })); continue; }
       if (c === '"') { str(quoted(src, i + 1, starts, { close: '"', esc: "c", hole: rubyHole })); continue; }
       if (c === "`") { other(quoted(src, i + 1, starts, { close: "`", esc: "c" }).end); continue; }
       const h = c === "<" && d === "<" && /^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/.exec(src.slice(i, i + 200));
-      if (h && (h[1] || h[2] || valueNext())) {
+      // after a name, <<"text" appends; a heredoc's quoted name there is in capitals (<<"SQL")
+      const prev = out[out.length - 1];
+      const append = prev?.t === "id" && !RUBY_WORDS.has(prev.v) && !nl && !h?.[1] && !/^[A-Z_][A-Z0-9_]*$/.test(h?.[3] || "");
+      if (h && !append && (h[1] || h[2] || valueNext())) {
         const eol = src.indexOf("\n", i);
         const from = heredocEnd > i ? heredocEnd : eol === -1 ? src.length : eol + 1;
         const close = new RegExp("^" + (h[1] ? "[ \\t]*" : "") + h[3] + "[ \\t]*\\r?$", "m");

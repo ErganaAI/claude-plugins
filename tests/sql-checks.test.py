@@ -542,6 +542,12 @@ got = run_code({"a.rb": 'avg = total /\n  count\nexecute("SELECT * FROM users")\
 check("code strings a.rb: a / ending a line after a name divides, it opens no regex", got == (1, [("a.rb", 3)], ""), got)
 got = run_code({"a.kt": 'val q = "SELECT * FROM users ${f("}")\nfun g() {}\n'}, code_rule([".kt"]), ["a.kt"])
 check("code strings a.kt: an interpolation never closed makes the file unreadable", got[0] == 2 and "cannot read" in got[2], got)
+for text, want in (('User.find_by_sql(%q{SELECT * FROM users})\n', 1), ('SQL = %Q[SELECT * FROM users]\n', 1),
+                   ('x = cond ?\'a\' : \'b\'\narr <<"text"\nexecute("SELECT * FROM users")\n', 3),
+                   ('execute <<"SQL"\n  SELECT * FROM users\nSQL\n', 2)):
+    got = run_code({"a.rb": text}, code_rule([".rb"]), ["a.rb"])
+    check("code strings a.rb: %%-literals of any delimiter, a ternary's ?'a' and an append's <<\"text\" read right: %r" % text,
+          got == (1, [("a.rb", want)], ""), got)
 RB_HOLE = ('x = "#{t(\n  a, # the article\'s title\n)}"\nR = /\n  a \\/ b\n/x\nexecute("SELECT * FROM users")\n')
 got = run_code({"a.rb": RB_HOLE}, code_rule([".rb"]), ["a.rb"])
 check("code strings a.rb: a comment in an interpolation and a multi-line /x regex do not hide the call",
