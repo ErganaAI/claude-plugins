@@ -324,6 +324,35 @@ r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
 check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
 check("finding_count after the rule filter: 3, not 25", r.get("finding_count") == 3, r)
+own = [dict(msg("no-restricted-syntax", i + 1), message="The project bans this.") for i in range(20)]
+ours = dict(msg("no-restricted-syntax", 40), message="custom-variant-directive: use @custom-variant")
+reset()
+env = {"FAKE_RC": "1", "FAKE_OUT": out_file(eslint_output(own + [ours])), "FAKE_ERR": out_file("")}
+by = {"no-restricted-syntax": ["custom-variant-directive", "custom-variant"]}
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message applies before the 20-finding cap: 20 project findings, the pack's one kept",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [40] and r.get("finding_count") == 1, r)
+reset()
+env["FAKE_OUT"] = out_file(eslint_output(own))
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message: only the project's own findings: passed", r.get("outcome") == "passed", r)
+reset()
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"])], env=env)[1].get("results") or [{}])[0]
+check("no by_message (an older server): every finding of the rule, as before",
+      r.get("outcome") == "failed" and r.get("finding_count") == 20, r)
+long = "plugin/" + "x" * 90  # a rule id past 80 characters: the server's by_message key is it cut at 80
+reset()
+env["FAKE_OUT"] = out_file(eslint_output([dict(msg(long, 7), message="custom-variant: use @custom-variant")]))
+r = (run_checks(top3, [eslint_check(rule_filter=[long], by_message={long[:80]: ["custom-variant"]})], env=env)[1]
+     .get("results") or [{}])[0]
+check("by_message keyed by a rule id cut at 80: runs and keeps the pack's finding",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [7], r)
+for bad in ({"other/rule": ["x"]}, {"no-restricted-syntax": "x"}, {"no-restricted-syntax": ["a b"]}, ["x"]):
+    reset()
+    p, out = run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=bad)], env=env)
+    check("a malformed by_message runs nothing: %r" % (bad,), "not_run" in out.get("notes", []) and not out.get("results"), out)
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
 check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
@@ -812,6 +841,66 @@ got = sorted((os.path.relpath(c["cwd"], topq2), [a for a in c["args"][6:]]) for 
 check("ruff: folders . and api: api/x.py goes to api only, the rest (a.py, a workspace member's, a nested package's) to .",
       got == [(".", ["a.py", "libs/m/z.py", "web/w.py"]), ("api", ["x.py"])], (got, out))
 
+# a Ruff check with a rule_filter that would pass reads the resolved settings of its changed files (`--show-settings`) and
+# answers tool_missing when no changed file enables a rule of the filter; the fake answers that call from FAKE_SET_*
+FAKE_RUFF = FAKE.replace(
+    '[ -n "$FAKE_SLEEP" ]',
+    'case " $* " in *" --show-settings "*)\n[ -n "$FAKE_SET_SLEEP" ] && sleep "$FAKE_SET_SLEEP"\n'
+    '[ -n "$FAKE_SET_OUT" ] && cat "$FAKE_SET_OUT"\nexit "${FAKE_SET_RC:-0}";;\nesac\n[ -n "$FAKE_SLEEP" ]')
+assert FAKE_RUFF != FAKE
+
+
+def settings_out(*codes):
+    return "Resolved settings for: \"/x/web/x.py\"\n\n# Linter Settings\nlinter.exclude = []\nlinter.rules.enabled = [\n" \
+           + "".join("\tsome-rule (%s),\n" % c for c in codes) + "]\nlinter.rules.should_fix = [\n]\n"
+
+
+topf = new_repo()
+commit(topf, {"web/x.py": "x = 1\n", "web/y.pyi": "y: int\n", "web/sub/z.py": "z = 1\n"})
+write(os.path.join(topf, "web", ".venv", "bin", "ruff"), FAKE_RUFF)
+os.chmod(os.path.join(topf, "web", ".venv", "bin", "ruff"), 0o755)
+SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
+
+
+def settings_calls():
+    return [c for c in calls() if "--show-settings" in c["args"]]
+
+
+def fake_filtered(settings, rc="0", rule_filter=("FAST002",), main="[]", main_rc="0", **env):
+    reset()
+    e = {"FAKE_OUT": out_file(main), "FAKE_RC": main_rc, "FAKE_SET_OUT": out_file(settings), "FAKE_SET_RC": rc}
+    e.update(env)
+    p, out = run_checks(topf, [ruff_check(rule_filter=list(rule_filter))], env=e)
+    return (out.get("results") or [{}])[0], out
+
+
+r, out = fake_filtered(settings_out("FAST001", "FAST002"))
+c = settings_calls()
+check("ruff rule_filter: the settings are read with the exact command line, cwd the pack's folder, one call once the rule is found",
+      r.get("outcome") == "passed" and len(c) == 1 and c[0]["args"] == SETTINGS + ["sub/z.py"] and c[0]["cwd"] == os.path.join(topf, "web"),
+      (calls(), r))
+r, out = fake_filtered(settings_out("E501"))
+c = settings_calls()
+check("ruff rule_filter: one settings call per folder of the changed files while the rule is not found, then tool_missing",
+      r.get("outcome") == "tool_missing" and [x["args"] for x in c] == [SETTINGS + ["sub/z.py"], SETTINGS + ["x.py"]], (calls(), r))
+r, out = fake_filtered(settings_out("FAST002"), rc="2")
+check("ruff rule_filter: settings exiting non-zero prove nothing: tool_missing", r.get("outcome") == "tool_missing", (r, out))
+for name, body in {"empty": "", "another version's output": "Resolved settings for: x\nlinter.rules = [E501]\n"}.items():
+    r, out = fake_filtered(body)
+    check("ruff rule_filter: settings exiting 0 with no rule list (%s) is tool_missing, never a pass" % name,
+          r.get("outcome") == "tool_missing", (r, out))
+r, out = fake_filtered("", rule_filter=(), )
+check("ruff: without a rule_filter no settings are read", r.get("outcome") == "passed" and settings_calls() == [], (calls(), r))
+r, out = fake_filtered(settings_out("E501"), main=ruff_json(("FAST002", "x.py", 1, "m")), main_rc="1")
+check("ruff rule_filter: a failed run reads no settings", r.get("outcome") == "failed" and settings_calls() == [], (calls(), r))
+t0 = time.monotonic()
+reset()
+p, out = run_checks(topf, [ruff_check(rule_filter=["FAST002"])], budget=2,
+                    env={"FAKE_OUT": out_file("[]"), "FAKE_SET_SLEEP": "20", "FAKE_SET_OUT": out_file(settings_out("FAST002"))})
+r = (out.get("results") or [{}])[0]
+check("ruff rule_filter: the settings call runs out of the time left: timed_out and the budget exhausted",
+      r.get("outcome") == "timed_out" and out.get("time_budget_exhausted") is True and time.monotonic() - t0 < 15, (r, out))
+
 # -- real Ruff 0.17.3 (pip --require-hashes --only-binary, linked as the project's .venv/bin/ruff) -------------------
 RUFF_DIR = os.path.join(TMP, "ruff-tools")
 pip = subprocess.run([sys.executable, "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--target", RUFF_DIR,
@@ -853,6 +942,67 @@ if RUFF_OK:
     commit(topw, {"api/routes.py": "def broken(:\n"})
     r = ruff_run(topw)
     check("real Ruff: a file Ruff cannot parse is error", r.get("outcome") == "error", r)
+
+    # a rule_filter the project's own configuration never enables is tool_missing (the settings are read with the real Ruff)
+    FASTIC = "from fastapi import APIRouter, Depends\n\nrouter = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n" \
+             "@router.get('/')\nasync def read(x: int = Depends(dep)):\n    return x\n"
+
+    def ruff_repo(config, files):
+        top = new_repo()
+        write(os.path.join(top, ".gitignore"), ".venv\n")
+        for rel, text in config.items():
+            write(os.path.join(top, rel), text)
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "tooling")
+        git(top, "push", "-q", "-u", "origin", "feat/x")
+        os.makedirs(os.path.join(top, "api", ".venv", "bin"))
+        os.symlink(os.path.join(RUFF_DIR, "bin", "ruff"), os.path.join(top, "api", ".venv", "bin", "ruff"))
+        commit(top, files)
+        return top
+
+    def filtered_run(top):
+        p, out = run_checks(top, [ruff_check(folders=["api"], rule_filter=["FAST002"])], path=REAL_PATH, budget=120)
+        return (out.get("results") or [{}])[0]
+
+    def lint(*lines):
+        return '[project]\nname = "api"\n\n[tool.ruff.lint]\n' + "".join(l + "\n" for l in lines)
+
+    ANNOTATED = FASTIC.replace("x: int = Depends(dep)", "x: Annotated[int, Depends(dep)]").replace(
+        "from fastapi", "from typing import Annotated\n\nfrom fastapi")
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["E"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: a project that selects only E gives tool_missing", r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: FAST selected, Depends as a default fails with FAST002",
+          r.get("outcome") == "failed" and (r.get("findings") or [{}])[0].get("rule_id") == "FAST002", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]')}, {"api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: FAST selected, the Annotated form passes", r.get("outcome") == "passed", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": '[project]\nname = "api"\n\n[tool.ruff]\nextend = "../base.toml"\n',
+                                "base.toml": '[lint]\nselect = ["FAST"]\n'}, {"api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: FAST selected by extend of a parent file counts", r.get("outcome") == "passed", r)
+    nested = {"api/pyproject.toml": lint('select = ["FAST"]'), "api/sub/ruff.toml": '[lint]\nselect = ["E"]\n'}
+    r = filtered_run(ruff_repo(nested, {"api/sub/n.py": "n = 1\n"}))
+    check("real Ruff, rule_filter: a nested ruff.toml without FAST gives tool_missing for its file alone",
+          r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo(nested, {"api/sub/n.py": "n = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: the same nested file beside a file of the parent's config passes (judged across the files)",
+          r.get("outcome") == "passed", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]', 'ignore = ["FAST002"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: FAST002 ignored by the project gives tool_missing", r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]', 'per-file-ignores = {"routes.py" = ["FAST002"]}')},
+                               {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: a per-file ignore of the changed file stays the project's choice: passed",
+          r.get("outcome") == "passed", r)
+    excl = {"api/pyproject.toml": lint('select = ["FAST"]').replace("[tool.ruff.lint]", '[tool.ruff]\nextend-exclude = ["gen"]\n\n[tool.ruff.lint]'),
+            "api/sub/ruff.toml": '[lint]\nselect = ["E"]\n'}
+    r = filtered_run(ruff_repo(excl, {"api/gen/a.py": "a = 1\n", "api/sub/n.py": "n = 1\n"}))
+    check("real Ruff, rule_filter: a file the project excludes proves nothing, the other folder without FAST gives tool_missing",
+          r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo(excl, {"api/gen/a.py": "a = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: a file the project excludes beside a file with FAST passes", r.get("outcome") == "passed", r)
+    same = {"api/pyproject.toml": lint('select = ["FAST"]').replace("[tool.ruff.lint]", '[tool.ruff]\nextend-exclude = ["*_pb2.py"]\n\n[tool.ruff.lint]')}
+    r = filtered_run(ruff_repo(same, {"api/a_pb2.py": "a = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: an excluded file first in its folder does not hide the folder's next file: passed",
+          r.get("outcome") == "passed", r)
 
 # -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
 def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
@@ -1210,6 +1360,25 @@ out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=True)
 check("lines: a finding on a changed line is kept, one on another line goes to older, both counted",
       out.get("changed_lines") is True and lines_of(r) == [3] and lines_of(r, "older") == [5] and r.get("finding_count") == 1
       and r.get("older_count") == 1 and r.get("outcome") == "failed", (out, r))
+# where by_message (the pack's own findings of a shared rule) meets changed lines: the project's finding on a changed
+# line is neither shown nor counted, kept or older; the pack's are split on the changed lines as any other
+def by_run(found):
+    reset()
+    data = [{"filePath": os.path.join(top_l, "web/e.ts"), "messages": found}]
+    env = {"FAKE_RC": "1", "FAKE_OUT": out_file(json.dumps(data)), "FAKE_ERR": out_file("")}
+    check_ = eslint_check(rule_filter=["no-restricted-syntax"], by_message={"no-restricted-syntax": ["custom-variant"]})
+    return (run_checks(top_l, [check_], env=env, lines=True)[1].get("results") or [{}])[0]
+
+
+project = dict(lm(3, rule="no-restricted-syntax"), message="The project bans this.")
+pack = dict(lm(3, rule="no-restricted-syntax"), message="custom-variant: use @custom-variant")
+r = by_run([project])
+check("by_message and changed lines: the project's finding on a changed line neither shows nor refuses",
+      r.get("outcome") == "passed" and not r.get("findings") and not r.get("older") and not r.get("finding_count"), r)
+r = by_run([project, pack, dict(pack, line=5)])
+check("by_message and changed lines: the pack's findings split on changed lines, the project's left out",
+      r.get("outcome") == "failed" and lines_of(r) == [3] and lines_of(r, "older") == [5]
+      and r.get("finding_count") == 1 and r.get("older_count") == 1, r)
 out, r = split_run(top_l, {"web/big.ts": [lm(i) for i in range(1, 26)] + [lm(40)]}, lines=True)
 check("lines: 25 older findings before one changed: the changed one is kept, 20 older shown, 25 counted",
       lines_of(r) == [40] and r.get("finding_count") == 1 and len(r.get("older", [])) == 20 and r.get("older_count") == 25, r)
@@ -1292,6 +1461,123 @@ commit(top_c, {"web/huge.ts": ("x" * 999 + "\n") * 17500})
 out, r = split_run(top_c, {"web/h.ts": [lm(3)]}, lines=True)
 check("lines: a git output cut at its cap: changed_lines false, today's findings, no older",
       out.get("changed_lines") is False and lines_of(r) == [3] and "older" not in r, (out, r))
+
+# -- changed lines: lines merged from the default branch are not the push's (#240) ----------------------------------
+def edited(n, prefix, repl):
+    return "".join(("%s\n" % repl[i]) if i in repl else "%s %d\n" % (prefix, i) for i in range(1, n + 1))
+
+
+def git_rc(top, *args):
+    return subprocess.run(["git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True).returncode
+
+
+def found_of(r, key="findings"):
+    return sorted((os.path.basename(f.get("file", "")), f.get("line")) for f in r.get(key, []))
+
+
+def trunk_scenario(trunk="main", conflict=False, how="merge", local_only=False, rename_after=False):
+    """feat/x with a first commit pushed; the default branch moves on (an edit, a new file, a renamed file) and is pushed;
+    the branch takes it in (merge or rebase), then the author edits more. Returns the checkout."""
+    top = new_repo(base_files={"web/e.ts": numbered(10), "web/r.ts": numbered(10, "ren")})
+    mine = {8: "author"}
+    theirs = {2: "trunk"}
+    if conflict:
+        mine[4], theirs[4] = "author four", "trunk four"
+    commit(top, {"web/e.ts": edited(10, "line", mine)})
+    git(top, "push", "-q", "-u", "origin", "feat/x")
+    if trunk == "main":
+        git(top, "checkout", "-q", "main")
+    else:
+        git(top, "checkout", "-q", "-b", trunk, "main")
+    os.remove(os.path.join(top, "web", "r.ts"))
+    commit(top, {"web/e.ts": edited(10, "line", theirs), "web/new.ts": numbered(6, "new"),
+                 "web/r2.ts": edited(10, "ren", {5: "trunk ren"})})
+    if not local_only:
+        git(top, "push", "-q", "origin", trunk)
+        if trunk != "main":
+            git(top, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + trunk)
+    git(top, "checkout", "-q", "feat/x")
+    src = trunk if local_only else "origin/" + trunk
+    if how == "rebase":
+        git(top, "rebase", "-q", src)
+    else:
+        rc = git_rc(top, "merge", "-q", "--no-edit", src)
+        if conflict:
+            assert rc != 0
+            write(os.path.join(top, "web", "e.ts"), edited(10, "line", {2: "trunk", 4: "resolved", 8: "author"}))
+            git(top, "add", "-A")
+            git(top, "commit", "-q", "--no-edit")
+        else:
+            assert rc == 0
+    if rename_after:
+        git(top, "mv", "web/new.ts", "web/new2.ts")
+        write(os.path.join(top, "web", "new2.ts"), edited(6, "new", {4: "renamed edit"}))
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "rename")
+    with open(os.path.join(top, "web", "e.ts")) as f:
+        later = f.read().replace("line 9", "author later")
+    commit(top, {"web/e.ts": later})
+    return top
+
+
+def trunk_run(top):
+    found = {"web/e.ts": [lm(2), lm(4), lm(8), lm(9)], "web/new.ts": [lm(2), lm(4)], "web/new2.ts": [lm(2), lm(4)],
+             "web/r2.ts": [lm(5), lm(1)]}
+    return split_run(top, {k: v for k, v in found.items() if os.path.exists(os.path.join(top, k))}, lines=True)
+
+
+top_t = trunk_scenario()
+out, r = trunk_run(top_t)
+check("merged default branch: only the author's line is a finding, the lines main brought are older",
+      out.get("changed_lines") is True and found_of(r) == [("e.ts", 9)]
+      and {("e.ts", 2), ("new.ts", 2), ("r2.ts", 5), ("e.ts", 8)} <= set(found_of(r, "older")), (out, r))
+top_t = trunk_scenario(conflict=True)
+out, r = trunk_run(top_t)
+check("merged default branch: a line the author resolved in a conflict is a finding, main's own line is older",
+      found_of(r) == [("e.ts", 4), ("e.ts", 9)] and ("e.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario(trunk="develop")
+out, r = trunk_run(top_t)
+check("merged default branch: origin/HEAD names the branch when it is not main (origin/main stale)",
+      found_of(r) == [("e.ts", 9)] and ("e.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario(how="rebase")
+out, r = trunk_run(top_t)
+check("rebased branch: main's lines are older, the author's lines since the old fork point are changed",
+      found_of(r) == [("e.ts", 8), ("e.ts", 9)] and {("e.ts", 2), ("r2.ts", 5)} <= set(found_of(r, "older")), (out, r))
+top_t = trunk_scenario(rename_after=True)
+out, r = trunk_run(top_t)
+check("merged default branch: a file main brought and the author renamed after keeps only the author's edit",
+      found_of(r) == [("e.ts", 9), ("new2.ts", 4)] and ("new2.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario()
+git(top_t, "push", "-q", "origin", "feat/x")
+with open(os.path.join(top_t, "web", "e.ts")) as f:
+    after_push = f.read().replace("line 7", "after push")
+commit(top_t, {"web/e.ts": after_push})
+out, r = split_run(top_t, {"web/e.ts": [lm(2), lm(7), lm(9)]}, lines=True)
+check("main already merged and pushed on the branch: only the new commit's line is a finding",
+      found_of(r) == [("e.ts", 7)] and found_of(r, "older") == [("e.ts", 2), ("e.ts", 9)], (out, r))
+
+# the splits that stay as today: no usable default branch ref, a local main the remote never had, a push on main
+top_t = trunk_scenario()
+git(top_t, "update-ref", "refs/remotes/origin/main", git(top_t, "rev-parse", "origin/main~1").strip())
+out, r = trunk_run(top_t)
+check("stale origin/main: main's newer lines still count as changed (today's split)",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_t = trunk_scenario()
+git(top_t, "update-ref", "-d", "refs/remotes/origin/main")
+out, r = trunk_run(top_t)
+check("no origin/main: today's split, main's lines count as changed",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_t = trunk_scenario(local_only=True)
+out, r = trunk_run(top_t)
+check("a local main the remote never had: its lines count as changed",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_m = new_repo(base_files={"web/e.ts": numbered(10)})
+git(top_m, "checkout", "-q", "main")
+commit(top_m, {"web/e.ts": edited(10, "line", {3: "pushed"})})
+out, r = split_run(top_m, {"web/e.ts": [lm(3), lm(6)]}, lines=True)
+check("a push on the default branch: the commit's lines are changed, the rest older",
+      out.get("changed_lines") is True and found_of(r) == [("e.ts", 3)] and found_of(r, "older") == [("e.ts", 6)], (out, r))
 
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
 import hashlib  # noqa: E402

@@ -268,6 +268,23 @@ BAD = {
     "sql rule of engine 1": dict(sql(N("CreateStmt")), engine=1),
     "js rule of engine 9": {"engine": 9, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": {"jsx": {}}}},
     "js extension": dict(sql(N("CreateStmt")), files={"extensions": [".ts"]}),
+    "a folder unless under where not": sql(N("CreateStmt"), where=[{"not": {"has": N("CreateStmt", unless=[
+        dict(ENABLES, scope="folder")])}}]),
+    "a folder also under lacks": sql(N("CreateStmt", lacks=[{"match": N("ColumnDef", also=[dict(ENABLES, scope="folder")])}])),
+    "a folder unless inside an unless": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="file", match=N(
+        "AlterTableStmt", unless=[dict(ENABLES, scope="folder")]))])),
+    "differs under lacks": sql(N("ColumnDef", lacks=[{"match": N("ColumnRef"), "differs": [[["colname"], ["fields", -1, "String", "sval"]]]}])),
+    "differs under unless": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="file", differs=ENABLES["same"])])),
+    "differs under where lacks": sql(N("CreateStmt"), where=[{"lacks": N("ColumnDef", has=[
+        {"match": N("ColumnRef"), "differs": [[["colname"], ["fields", "String", "sval"]]]}])}]),
+    "differs under where not": sql(N("CreateStmt"), where=[{"not": {"has": N("ColumnDef", has=[
+        {"match": N("ColumnRef"), "differs": [[["colname"], ["fields", "String", "sval"]]]}])}}]),
+    "differs not a list of pairs": sql(N("ColumnDef", has=[{"match": N("ColumnRef"), "differs": [["colname"]]}])),
+    "path of integers only": sql(N("CreateStmt", fields=[F([0, -1], present=True)])),
+    "position not an integer": sql(N("VariableSetStmt", fields=[F(["args", 1.5, "A_Const"], present=True)])),
+    "boolean step": sql(N("VariableSetStmt", fields=[F(["args", True, "A_Const"], present=True)])),
+    "name on a literal by index": sql(N("A_Const", fields=[F(["sval", -1, "sval"], name={"prefix": "sk_"})])),
+    "name on a list not of names": sql(N("VariableSetStmt", fields=[F(["args", "String", "sval"], name={"prefix": "pg_"})])),
     "depth past the limit": sql(json.loads('{"node": {"type": "A", "has": [{"match": ' * 13 + '{"node": {"type": "B"}}'
                                            + '}]}}' * 13)),
 }
@@ -294,7 +311,12 @@ p = engine(folder, TABLES, ["bad.sql"])
 check("a file the parser refuses exits 2, a fixed text", p.returncode == 2 and "nope" not in p.stderr
       and "TABEL" not in p.stderr, (p.returncode, p.stderr))
 p = engine(folder, TABLES, ["bad.sql", "a.sql"])
-check("a refused file next to a finding: the finding counts", p.returncode == 1, (p.returncode, p.stderr))
+check("a refused file next to a finding: the finding counts, the file is said skipped", p.returncode == 1
+      and p.stderr.strip() == "skipped: 1 file(s) the parser cannot read", (p.returncode, p.stderr))
+write(os.path.join(folder, "ok.sql"), "SELECT 1;\n")
+p = engine(folder, TABLES, ["bad.sql", "ok.sql"])
+check("a refused file next to a clean one: exit 0, the file is said skipped", p.returncode == 0 and p.stdout.strip() == "[]"
+      and p.stderr.strip() == "skipped: 1 file(s) the parser cannot read", (p.returncode, p.stdout, p.stderr))
 many = os.path.realpath(tempfile.mkdtemp(dir=TMP))
 write(os.path.join(many, "p.sql"), "CREATE POLICY p ON t USING (true);\n")
 for i in range(5001):
@@ -601,7 +623,7 @@ BROKEN_PY = "def f(:\n    db.execute('select * from users')\n"
 got = run_code({"a.py": BROKEN_PY}, code_rule([".py"]), ["a.py"])
 check("code strings: a Python file its parser marks broken, nothing found, is an error", got[0] == 2 and "cannot read" in got[2], got)
 got = run_code({"a.py": BROKEN_PY, "b.ts": 'db.query("select * from users");\n'}, code_rule([".py", ".ts"]), ["a.py", "b.ts"])
-check("code strings: a broken file beside a finding does not hide it", got == (1, [("b.ts", 1)], ""), got)
+check("code strings: a broken file beside a finding does not hide it", got == (1, [("b.ts", 1)], "skipped: 1 file(s) the parser cannot read"), got)
 files = {"db/a.ts": 'db.query("select * from users");\n', "db/b.ts": 'db.query("drop table users");\n'}
 join = N("RangeVar", fields=[F(["relname"], **{"in": ["users"]})],
          also=[{"match": N("DropStmt"), "scope": "folder", "same": [[["relname"], ["objects", "List", "items", "String", "sval"]]]}])
@@ -620,6 +642,92 @@ top = repo({"package.json": "{}\n", "backend/m.sql": "select 1;\n"},
 out, by = results(top, [pattern(code_rule([".py"]), "pyroute", folders=("backend",))])
 check("pack-checks.py routes a pushed .py file of an sql check to its deepest pack folder, not its nearest package.json",
       lines(by.get("pyroute", {})) == [("backend/app/db.py", 2)], out)
+
+# -- 8 engine 9 additions: differs, integer steps, names in name lists, newname, opaque bodies, skipped files ---------
+OTHER_COLUMN = sql(N("ColumnDef", has=[{"match": N("ColumnRef"), "differs": [[["colname"], ["fields", -1, "String", "sval"]]]}]))
+SAME_ALTERS = sql(N("AlterTableStmt", also=[{"match": N("AlterTableStmt"), "scope": "file",
+                                             "same": [[["relation", "relname"], ["relation", "relname"]]],
+                                             "differs": [[["cmds", "AlterTableCmd", "def", "ColumnDef", "colname"],
+                                                          ["cmds", "AlterTableCmd", "def", "ColumnDef", "colname"]]]}]))
+LAST_PATH = sql(N("VariableSetStmt", fields=[F(["name"], **{"in": ["search_path"]}),
+                                             F(["args", -1, "A_Const", "sval", "sval"], **{"in": ["public"]})]))
+FIRST_PATH = sql(N("VariableSetStmt", fields=[F(["args", 0, "A_Const", "sval", "sval"], **{"in": ["pg_temp"]})]))
+FAR_PATH = sql(N("VariableSetStmt", fields=[F(["args", 5000, "A_Const"], present=True), F(["args", -5000], present=True)]))
+CHAR_STEP = sql(N("VariableSetStmt", fields=[F(["name", 0], present=True)]))
+PG_FUNC = sql(N("CreateFunctionStmt", fields=[F(["funcname", -1, "String", "sval"], name={"prefix": "pg_"})]))
+PG_RENAME = sql(N("RenameStmt", fields=[F(["newname"], name={"prefix": "pg_"})]))
+ROUND_ZERO = sql(N("FuncCall", fields=[F(["funcname", -1, "String", "sval"], **{"in": ["round"]}),
+                                       F(["args", 1, "A_Const", "ival", "ival"], **{"in": [0]})]))
+files = {
+    "db/check.sql": "CREATE TABLE c1 (\n  a int CHECK (a > 0),\n  b int CHECK (a > 0),\n  c int CHECK (c > d)\n);\n",
+    "db/alters.sql": "ALTER TABLE t5 ADD COLUMN a int;\nALTER TABLE t5 ADD COLUMN a int;\nALTER TABLE t6 ADD COLUMN a int;\n"
+                     "ALTER TABLE t6 ADD COLUMN b int;\n",
+    "db/path.sql": "SET search_path = pg_temp, public;\nSET search_path = public, pg_temp;\n",
+    "db/names.sql": "CREATE FUNCTION app.pg_f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\n"
+                    "CREATE FUNCTION pg_catalog_x.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\n"
+                    "ALTER TABLE t1 RENAME TO pg_t1;\nALTER TABLE t2 RENAME TO t3;\n",
+    "db/bodies.sql": "CREATE FUNCTION v1() RETURNS int LANGUAGE plv8\n  AS 'return 1';\n"
+                     "CREATE FUNCTION v2() RETURNS int LANGUAGE c AS 'lib', 'sym';\n"
+                     "CREATE FUNCTION v3() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;\n"
+                     "CREATE FUNCTION v4() RETURNS int LANGUAGE c AS 'v4';\n",
+    "db/round.sql": "SELECT round(x) FROM t;\nSELECT round(x, y) FROM t;\nSELECT round(x, 0) FROM t;\n",
+}
+top = repo(DB, files)
+checks = [("other_column", OTHER_COLUMN), ("same_alters", SAME_ALTERS), ("last_path", LAST_PATH), ("first_path", FIRST_PATH),
+          ("far_path", FAR_PATH), ("char_step", CHAR_STEP), ("pg_func", PG_FUNC), ("pg_rename", PG_RENAME),
+          ("quoted", SINGLE_QUOTED), ("opaque", sql(N("Body", fields=[F(["parsed"], **{"in": [False]})]))),
+          ("plv8", sql(N("Body", fields=[F(["language"], **{"in": ["plv8"]})]))), ("round_zero", ROUND_ZERO)]
+out, by = results(top, [pattern(rule, cid) for cid, rule in checks])
+expected = {
+    "other_column": [("db/check.sql", 3), ("db/check.sql", 4)],
+    "same_alters": [("db/alters.sql", 3), ("db/alters.sql", 4)],
+    "last_path": [("db/path.sql", 1)],
+    "first_path": [("db/path.sql", 1)],
+    "far_path": [],
+    "char_step": [],
+    "pg_func": [("db/names.sql", 1)],
+    "pg_rename": [("db/names.sql", 3)],
+    "quoted": [("db/bodies.sql", 1)],
+    "opaque": [("db/bodies.sql", 1), ("db/bodies.sql", 4)],  # a C function (lines 3 and 5) has no body
+    "plv8": [("db/bodies.sql", 1), ("db/bodies.sql", 4)],
+    "round_zero": [("db/round.sql", 3)],  # no second argument, or another node there: not the default 0
+}
+for cid, want in expected.items():
+    check("engine 9 additions: %s" % cid, lines(by.get(cid, {})) == want, by.get(cid))
+check("engine 9 additions: every check ran", all(by.get(cid, {}).get("outcome") in ("passed", "failed") for cid in expected), out)
+CLICKHOUSE = "CREATE TABLE e (id UInt64) ENGINE = MergeTree ORDER BY id;\n"
+top = repo(DB, {"db/ch.sql": CLICKHOUSE, "db/vars.sql": "SELECT * FROM t WHERE id = :id;\n", "db/ok.sql": "SELECT 1;\n"})
+out, by = results(top, [pattern(TABLES, "tables")])
+check("skipped: files the parser cannot read beside a clean one pass, noted unparsed",
+      by.get("tables", {}).get("outcome") == "passed" and "unparsed" in out.get("notes", []), out)
+top = repo(DB, {"db/ch.sql": CLICKHOUSE, "db/t.sql": "CREATE TABLE t (a int);\n"})
+out, by = results(top, [pattern(TABLES, "tables")])
+check("skipped: a finding beside an unreadable file counts, noted unparsed",
+      lines(by.get("tables", {})) == [("db/t.sql", 1)] and "unparsed" in out.get("notes", []), out)
+top = repo(DB, {"db/ch.sql": CLICKHOUSE})
+out, by = results(top, [pattern(TABLES, "tables")])
+check("skipped: when no file parsed the check is an error, not a pass", by.get("tables", {}).get("outcome") == "error"
+      and "unparsed" not in out.get("notes", []), out)
+top = repo(DB, {"db/ok.sql": "SELECT 1;\n"})
+out, by = results(top, [pattern(TABLES, "tables")])
+check("skipped: no note when every file parsed", "unparsed" not in out.get("notes", []), out)
+NO_RLS = sql(N("CreateStmt", unless=[{"match": N("AlterTableStmt"), "scope": "folder",
+                                      "same": [[["relation", "relname"], ["relation", "relname"]]]}]))
+top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n"})
+out, by = results(top, [pattern(NO_RLS, "no_rls")])
+check("unless over the folder: reported when every file reads", lines(by.get("no_rls", {})) == [("db/acct.sql", 1)], out)
+top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n",
+                "db/rls.sql": "\\set ON_ERROR_STOP on\nALTER TABLE acct ENABLE ROW LEVEL SECURITY;\n"})
+out, by = results(top, [pattern(NO_RLS, "no_rls")])
+check("unless over the folder: unknown, so not reported, when a file of it cannot be read, and noted unparsed",
+      lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed"
+      and "unparsed" in out.get("notes", []), out)
+NO_RLS_CODE = code_rule([".sql", ".ts"], NO_RLS["report"]["node"])
+BROKEN_RLS_TS = "const = (;\nsql`ALTER TABLE acct ENABLE ROW LEVEL SECURITY`;\n"
+for order in (["acct.sql", "z.ts"], ["z.ts", "acct.sql"]):
+    got = run_code({"acct.sql": "CREATE TABLE acct (a int);\n", "z.ts": BROKEN_RLS_TS}, NO_RLS_CODE, order)
+    check("unless over the folder: a pushed code file it cannot read makes it unknown, whatever the order (%s first)"
+          % order[0], got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 
 # DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
 # another language's strings included (lines are the host file's)

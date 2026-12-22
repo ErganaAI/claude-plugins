@@ -3,7 +3,7 @@
 # - before_edit, session_state, session_agent, subagent_stop, report_pack_checks, report_pack_tools and answer_pack_install
 #   are for the plugin's hooks only (a
 #   hook's own call does not pass through PreToolUse), so an agent's direct call is denied;
-# - report_step, next_step, record_step, open_change, report_change and abandon_change called inside
+# - report_step, next_step, record_step, report, open_change, report_change and abandon_change called inside
 #   a subagent carry that subagent's agent_id (the hook's own field), whatever the agent typed, so
 #   the step or the change's event is the subagent's (the Sessions page folds a subagent and the
 #   plan it drives, even when it edits another repository or only through Bash), and a subagent
@@ -132,7 +132,7 @@ untouched() {
     report_step | get_messages) [ -z "$(typed relay_key)" ] || return 1 ;;
   esac
   case $tool in
-    report_step | next_step | record_step | open_change | report_change | abandon_change)
+    report_step | next_step | record_step | report | open_change | report_change | abandon_change)
       agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
       [ "$(typed agent_id)" = "${agent:+\"agent_id\":\"$agent\"}" ] || return 1 ;;
   esac
@@ -202,7 +202,7 @@ fi
 if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
   new=$(printf '%s' "$new" | strip relay_key)
 fi
-case $tool in report_step | next_step | record_step | open_change | report_change | abandon_change)
+case $tool in report_step | next_step | record_step | report | open_change | report_change | abandon_change)
   # A subagent driving a change cannot start an agent per task: Ergana serves it the inline
   # execute step and records its tasks as its own (John, 1 Dec 2026).
   new=$(printf '%s' "$new" | strip agent_id)

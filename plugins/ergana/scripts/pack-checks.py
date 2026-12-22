@@ -9,13 +9,19 @@
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
-stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped"],
+stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true}
+        (unparsed: an SQL check skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
 --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
-changes. Listing the deleted files and that diff take min(10 s, budget / 4) at most together, out of the checks' budget. A pure deletion marks the lines either side, a pure rename has no changed line, a
+changes. When that base is not the merge-base D of HEAD with the default branch's remote-tracking ref (origin/HEAD, else
+origin/main, origin/master; no local branch, no network), the working tree is diffed against D too and only the lines both
+diffs report are changed, so the lines a merge or rebase took from the default branch are not the push's (a path the second
+diff does not list is identical to the default branch: no changed line; with no ref, no D, or D the base or its ancestor,
+there is no second diff). Listing the deleted files, the ref lookup, the merge-base and ancestry tests and both diffs take
+min(10 s, budget / 4) at most together, out of the checks' budget; when any of the second set fails, times out or is cut, the first diff stands alone. A pure deletion marks the lines either side, a pure rename has no changed line, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A finding spans from its line to its end line (ESLint's endLine, Ruff's end_location, an SQL node's last
 line) and counts as changed when any of them is. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
@@ -39,7 +45,13 @@ the config's when it is empty), and the React, TypeScript and RGAA packs' `ergan
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
 config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
-(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
+(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
+with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
+the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
+enables, and a rule enabled for no changed file is `tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
+(a file the project excludes) or exits 0 with no `linter.rules.enabled` list (another Ruff version's) proves nothing, so a
+rule no other call lists is `tool_missing`, and one that
+runs out of the time left is `timed_out`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
@@ -71,8 +83,16 @@ and compares them only with closed lists of names and yes or no facts (DR-0466.D
 of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
 .sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
-a count), looks for nodes inside it (has, lacks, with `same` pairs of values) and for others in the file or the folder
-(also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A finding carries the
+a count), looks for nodes inside it (has, lacks, with `same` and `differs` pairs of values) and for others in the file
+or the folder (also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A `differs`
+pair holds only when both paths hold a value and none of one is one of the other's; when the engine cannot tell (a value
+missing, a list position past the end, a node missing) the test is false, so an unknown never reports. A path may end
+in an integer step, a list position (0 the first, -1 the last). `name` reads only name fields (relname, colname,
+conname... and `newname`, the new name of a RENAME) and the qualified-name lists of functions, types and domains, never a
+literal. A function or DO body in sql or plpgsql is parsed and its statements are searched too; a body in another
+language is opaque text (parsed false, no statements). A pushed file the SQL engine cannot parse (another dialect,
+psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A
+join over the folder that meets a .sql file it cannot read gives the same note, and is refused under a negation. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -141,6 +161,9 @@ CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
+RUFF_SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
+RUFF_ENABLED = re.compile(r"^linter\.rules\.enabled = \[\n(.*?)^\]", re.M | re.S)
+RUFF_CODE = re.compile(r"\(([A-Za-z0-9_-]+)\)\s*,?\s*$", re.M)
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
 SQUAWK_EXTENSIONS = (".sql",)
@@ -470,7 +493,11 @@ def _node_ok(q, lang, d, eng):
 #: option, setting or PL/pgSQL variable): the only ones a string matcher (`name`) may read. Any other value, a
 #: literal's included, is compared only by exact equality with the rule's list (DR-0459.D1).
 SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname", "idxname", "indexname", "policy_name",
-                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod")
+                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod",
+                   "newname")
+#: The lists of String nodes that hold a qualified name (a function's, a type's, a domain's): a path ending in
+#: [list, "String", "sval"] reads a name too. A string literal (A_Const) is never one of them.
+SQL_NAME_LISTS = ("funcname", "names", "defnames", "typeName", "domainname")
 #: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
 SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
 SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -478,10 +505,22 @@ SQL_MAX_PATH = 8
 SQL_MAX_COUNT = 100000
 
 
+def _sql_step(k):
+    if isinstance(k, int) and not isinstance(k, bool):  # a list position: 0 first, -1 last
+        return True
+    return isinstance(k, str) and bool(SQL_KEY.fullmatch(k)) and k not in SQL_HIDDEN and not k.startswith("__") \
+        and k not in ("constructor", "prototype")
+
+
 def _sql_path(v):
-    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and all(
-        isinstance(k, str) and SQL_KEY.fullmatch(k) and k not in SQL_HIDDEN and not k.startswith("__")
-        and k not in ("constructor", "prototype") for k in v)
+    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and any(isinstance(k, str) for k in v) \
+        and all(_sql_step(k) for k in v)
+
+
+def _sql_name_path(path):
+    """A path ending in a name: a name field, or the String of a name list (position steps aside)."""
+    keys = [k for k in path if isinstance(k, str)]
+    return keys[-1] in SQL_NAME_FIELDS or (len(keys) >= 3 and keys[-3] in SQL_NAME_LISTS and keys[-2:] == ["String", "sval"])
 
 
 def _sql_scalar(v):
@@ -496,7 +535,7 @@ def _sql_field_ok(f, d):
     if op == "in":
         return _list(a, _sql_scalar)
     if op == "name":
-        return f["path"][-1] in SQL_NAME_FIELDS and _str_ok(a, d + 1)
+        return _sql_name_path(f["path"]) and _str_ok(a, d + 1)
     if op == "present":
         return _flag(a)
     if op == "count":
@@ -516,12 +555,32 @@ def _sql_node_ok(n, d):
             or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
         return False
     q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
-    inner = lambda h: _shape(h, ("match",), ("same",)) and q(h["match"]) and ("same" not in h or _sql_same_ok(h["same"]))  # noqa: E731
-    beside = lambda j: _shape(j, ("match", "scope", "same")) and j["scope"] in ("file", "folder") and q(j["match"]) \
-        and _sql_same_ok(j["same"])  # noqa: E731
+    # a folder join only outside any negation: a .sql file of the folder the parser cannot read makes it unknown,
+    # which a negation would turn into a finding
+    outer = _SQL_NEGATED[0]
+    # differs only where an unknown (a value missing) cannot report: never under lacks, unless, or a file
+    # predicate's lacks or not (_SQL_NEGATED counts those around the node being checked)
+    pairs = lambda x: ("differs" not in x or (not _SQL_NEGATED[0] and _sql_same_ok(x["differs"]))) \
+        and ("same" not in x or _sql_same_ok(x["same"]))  # noqa: E731
+    inner = lambda h: _shape(h, ("match",), ("same", "differs")) and pairs(h) and q(h["match"])  # noqa: E731
+    beside = lambda j: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in ("file", "folder") \
+        and (j["scope"] == "file" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
     return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
-        and all(k not in n or _list(n[k], inner) for k in ("has", "lacks")) \
-        and all(k not in n or _list(n[k], beside) for k in ("also", "unless"))
+        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], inner if k in ("has", "lacks") else beside))
+                for k in ("has", "lacks", "also", "unless"))
+
+
+#: How many negations (lacks, unless, not) surround the SQL node being checked: `differs` needs none.
+_SQL_NEGATED = [0]
+
+
+def _negated(yes, check):
+    """check(), counted under one more negation when `yes`."""
+    _SQL_NEGATED[0] += yes
+    try:
+        return check()
+    finally:
+        _SQL_NEGATED[0] -= yes
 
 
 def _depth(v, low, high):
@@ -536,9 +595,9 @@ def _file_ok(p, lang, d, eng):
     if op in ("name", "segment"):
         return _str_ok(a, d + 1)
     if op in ("has", "lacks"):
-        return _node_ok(a, lang, d + 1, eng)
+        return _negated(op == "lacks", lambda: _node_ok(a, lang, d + 1, eng))
     if op == "not":
-        return _file_ok(a, lang, d + 1, eng)
+        return _negated(True, lambda: _file_ok(a, lang, d + 1, eng))
     if op in ("all", "any"):
         return _list(a, lambda x: _file_ok(x, lang, d + 1, eng))
     if op == "lang":
@@ -801,12 +860,17 @@ def valid(check):
         return None
     kind = check.get("kind")
     if kind == "tool":
-        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or not isinstance(check.get("tool"), str) \
+        if set(check) - COMMON_KEYS - {"tool", "rule_filter", "by_message"} or not isinstance(check.get("tool"), str) \
                 or check["tool"] not in TOOLS \
                 or check.get("result") != TOOLS[check["tool"]][0]:
             return None
         rules = check.get("rule_filter", [])
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
+            return None
+        by_message, cut = check.get("by_message", {}), {r[:80] for r in rules}  # its keys: rule ids cut as the server reads them
+        if not isinstance(by_message, dict) or not all(
+                r in cut and isinstance(ids, list) and len(ids) <= 500 and all(isinstance(i, str) and NAME.fullmatch(i) for i in ids)
+                for r, ids in by_message.items()):
             return None
     elif kind == "coded":
         if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in tuple(CODED) or check.get("result") != "exit_code":
@@ -825,7 +889,8 @@ def valid(check):
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
     return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
-            "name": check.get("name"), "rules": rules, "rule": check.get("rule")}
+            "name": check.get("name"), "rules": rules, "rule": check.get("rule"),
+            "by_message": by_message if kind == "tool" else {}}
 
 
 def inside(path, top):
@@ -1172,10 +1237,17 @@ def squawk_entries(data):
 READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries, "squawk_json": squawk_entries}
 
 
-def findings_of(kind, text, top, folder, rules):
+def names(item_id, message):
+    """Whether `message` names the pack item `item_id` as a whole word (the server's _names)."""
+    return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(item_id), message) is not None
+
+
+def findings_of(kind, text, top, folder, rules, by_message=None):
     """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
-    an entry with a rule id the filter keeps (judge caps them); the file is repo-relative, and only when its real path is
-    inside the checkout. Nothing else of the output is kept."""
+    an entry with a rule id the filter keeps (judge caps them); one of a `by_message` rule (a rule several pack items
+    share, which the project's own config may use too) only when its message names one of the rule's items, as the
+    server files it. The file is repo-relative, and only when its real path is inside the checkout. Nothing else of the
+    output is kept."""
     try:
         read = READERS[kind](json.loads(text))
     except ValueError:
@@ -1189,6 +1261,9 @@ def findings_of(kind, text, top, folder, rules):
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
+        ids = (by_message or {}).get(item["rule_id"])  # the rule id as the server reads it, cut
+        if ids is not None and not any(names(i, item["message"]) for i in ids):
+            continue
         if isinstance(path, str) and path:
             real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
             if inside(real, top):
@@ -1219,6 +1294,32 @@ def run_eslint(check, folder, top, files, deadline):
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
 
+def ruff_unrun(check, tool, folder, files, deadline):
+    """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
+    run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
+    it that Ruff answers for, stopping once every rule is found) lists the rules enabled for that file as
+    `linter.rules.enabled`. A call that exits non-zero (a file the project excludes, a configuration Ruff cannot read)
+    proves nothing for that file, so the folder's next file is asked; one that exits 0 without that list (another Ruff
+    version's output) proves nothing for its folder."""
+    unrun = set(check["rules"])
+    read = set()
+    for f in files:
+        if posixpath.dirname(f) in read:
+            continue
+        code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
+        if timed_out:
+            return unrun, True
+        if code != 0:  # not launched, or a file the project excludes
+            continue
+        read.add(posixpath.dirname(f))
+        block = RUFF_ENABLED.search(out)
+        if block:
+            unrun -= set(RUFF_CODE.findall(block.group(1)))
+        if not unrun:
+            break
+    return unrun, False
+
+
 def judge(check, code, out, err, top, folder, lines=None):
     """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
     the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
@@ -1245,7 +1346,7 @@ def judge(check, code, out, err, top, folder, lines=None):
             # a crash exits 1 too: never a refusal
             return failed(found) if found else ("error", [], 0, None, 0)
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
-    read = findings_of(check["result"], out, top, folder, check["rules"]) if code in (0, 1) else None
+    read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
         found, fatal, not_linted = read
         if code == 1 and found:
@@ -1271,9 +1372,68 @@ def budget_seconds(payload):
     return float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0 else 0.0
 
 
+def git_within(top, args, ends):
+    """(exit code, stdout) of a git call that must finish before the monotonic time `ends`, or None when it cannot
+    run, times out or is cut."""
+    left = ends - time.monotonic()
+    if left <= 0:
+        return None
+    code, out, _err, timed_out, cut = run(["git", "-C", top] + args, top, left)
+    return None if code is None or timed_out or cut else (code, out)
+
+
+def trunk_base(top, base, ends):
+    """The merge-base of HEAD with the default branch's remote-tracking ref (origin/HEAD, else origin/main, origin/master;
+    no local branch, no network), or None when there is none, `base` already has it, or git fails or runs out of time."""
+    refs = ["origin/main", "origin/master"]
+    named = git_within(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ends)
+    if named is None:
+        return None
+    if named[0] == 0 and named[1].strip():
+        refs.insert(0, named[1].strip())
+    for ref in refs:
+        found = git_within(top, ["merge-base", ref, "HEAD"], ends)
+        if found is None:
+            return None
+        if found[0] != 0 or not found[1].strip():
+            continue  # no such ref, or no common history: the next one
+        trunk = found[1].strip()
+        if trunk == base:
+            return None
+        inside = git_within(top, ["merge-base", "--is-ancestor", trunk, base], ends)
+        return trunk if inside is not None and inside[0] == 1 else None
+    return None
+
+
+def _intersect(x, y):
+    """The (starts, ends) of the lines both (starts, ends) range lists hold."""
+    spans, i, j = [], 0, 0
+    while i < len(x[0]) and j < len(y[0]):
+        first, last = max(x[0][i], y[0][j]), min(x[1][i], y[1][j])
+        if first <= last:
+            spans.append((first, last))
+        if x[1][i] < y[1][j]:
+            i += 1
+        else:
+            j += 1
+    return _ranges(spans)
+
+
+def merged_out(mine, trunk):
+    """The lines in both diffs: `mine` (since the push's base) and `trunk` (since the default branch's merge-base). A path
+    missing from `trunk` is identical to the default branch: no changed line, never a missing key (it counts as changed)."""
+    kept = {}
+    for path, a in mine.items():
+        b = trunk.get(path, ([], []))
+        kept[path] = b if a is None else a if b is None else _intersect(a, b)
+    return kept
+
+
 def changed_lines_of(top, base, files, budget, capped):
     """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
-    or None with no base or no way to know. Both git calls together take at most min(10 s, budget / 4)."""
+    or None with no base or no way to know. When the push's base is not the default branch's merge-base with HEAD (the
+    branch took the default branch in), only the lines that differ from that merge-base too are kept: the lines the
+    default branch brought are not the push's. Every git call together takes at most min(10 s, budget / 4)."""
     if base is None:
         return None
     ends = time.monotonic() + min(10, budget / 4)
@@ -1285,7 +1445,21 @@ def changed_lines_of(top, base, files, budget, capped):
             return None
         deleted = [n for n in raw.decode("utf-8", "replace").split("\0") if n]
     left = ends - time.monotonic()
-    return changed_lines(top, base, files + deleted, left) if left > 0 else None
+    mine = changed_lines(top, base, files + deleted, left) if left > 0 else None
+    if mine is None:
+        return None
+    trunk = trunk_base(top, base, ends)
+    if trunk is None:
+        return mine
+    gone = []
+    if not capped:
+        raw = git_within(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", trunk, "HEAD"], ends)
+        if raw is None or raw[0] != 0:
+            return mine
+        gone = [n for n in raw[1].split("\0") if n]
+    left = ends - time.monotonic()
+    theirs = changed_lines(top, trunk, list(dict.fromkeys(files + deleted + gone)), left) if left > 0 else None
+    return mine if theirs is None else merged_out(mine, theirs)
 
 
 def is_sql(check):
@@ -1296,10 +1470,11 @@ def unit_result(check, name):
     return {"pack": check["pack"], "check_id": check["check_id"], "folder": name, "findings": [], "finding_count": 0}
 
 
-def run_sql(units, top, left, lines):
+def run_sql(units, top, left, lines, notes):
     """(results, timed out) of a push's SQL checks, run in one sql-engine.mjs process (its parser starts once, Q275),
-    each judged (and split on `lines`) as its own run would be. When the process ends before a check answers, that
-    check is an error (a crash) or timed out, and the checks after it run in a new process."""
+    each judged (and split on `lines`) as its own run would be; a check that skipped files its parser cannot read adds
+    the note `unparsed`. When the process ends before a check answers, that check is an error (a crash) or timed out,
+    and the checks after it run in a new process."""
     deadline = time.monotonic() + left
     results = []
     while units:
@@ -1323,6 +1498,8 @@ def run_sql(units, top, left, lines):
             if older is not None:
                 result["older"], result["older_count"] = older, older_count
             result["exit_code"] = job_code
+            if job_code in (0, 1) and job_err.startswith("skipped: "):
+                notes.append("unparsed")
             results.append(result)
             answered += 1
             if answered == len(units):
@@ -1421,7 +1598,7 @@ def run_all(payload):
             if left < 0.05:
                 exhausted = True
                 break
-            done, exhausted = run_sql(units, top, left, lines)
+            done, exhausted = run_sql(units, top, left, lines, notes)
             results += done
             if exhausted:
                 break
@@ -1453,6 +1630,14 @@ def run_all(payload):
                     check, code, out, err, top, folder, lines)
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
+                if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":
+                    # a rule the project's Ruff enables for no changed file did not run, as with ESLint below
+                    unrun, timed_out = ruff_unrun(check, tool, folder, mine, deadline)
+                    if timed_out:
+                        result["outcome"], result["findings"], result["finding_count"] = "timed_out", [], 0
+                        result.pop("older", None)
+                        result.pop("older_count", None)
+                        exhausted = True
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
                 if code is not None:
