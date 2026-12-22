@@ -448,6 +448,17 @@ check("code strings: a raw string keeps its backslashes, bytes are not read",
 check("code strings: a sql tagged template in TypeScript, lowercase on the next line",
       literals("a.ts", "const a = 1;\nawait sql`\nselect * from t where id = ${id}\n`;\n")
       == [[(2, "\nselect * from t where id = "), None, (3, "\n")]])
+check("code strings: a JS escape that makes a newline, tab or return reads as a space, the other escapes decode",
+      literals("a.ts", 'db.query("SELECT *\\nFROM\\tusers\\r\\x0a\\u{a} WHERE n = \'it\\\'s \\\\ \\u0041\'");\nx();\n')
+      == [[(1, "SELECT * FROM users    WHERE n = 'it's \\ A'")]])
+check("code strings: a JS line continuation splits the string, the next part on its file line",
+      literals("a.ts", 'db.query("SELECT * \\\nFROM users");\n') == [[(1, "SELECT * "), (2, "FROM users")]])
+check("code strings: a template's escapes and continuations keep its file lines, its real newlines stay",
+      literals("a.ts", "sql`select 1\\n, 2 \\\nfrom t\nwhere ${a}`;\n")
+      == [[(1, "select 1 , 2 "), (2, "from t\nwhere "), None, (3, "")]])
+check("code strings: a Python line continuation splits the string, a newline escape reads as a space",
+      literals("a.py", 'cur.execute("SELECT * \\\nFROM users \\\\ x\\x0aWHERE id = 1")\n')
+      == [[(1, "SELECT * "), (2, "FROM users \\ x WHERE id = 1")]])
 check("code strings: a capital-keyword constant is found, a lowercase one is not",
       literals("a.ts", 'const Q = "SELECT 1";\nconst q = "select 1";\n') == [[(1, "SELECT 1")]])
 check("code strings: a file without a keyword after a quote or parenthesis is not parsed",
@@ -487,6 +498,10 @@ for ext, text, want in ((".ts", TS, 6), (".py", PY, 6), (".js", JS, 3)):
     got = run_code({name: text}, code_rule([ext]), [name])
     check("code strings %s: the finding on its file line, the near-misses and the unparsable string give nothing" % ext,
           got == (1, [(name, want)], ""), got)
+got = run_code({"a.ts": 'db.query("SELECT *\\n\\nFROM users");\nx();\n'}, code_rule([".ts"]), ["a.ts"])
+check("code strings: a \\n escape in a JS string does not move the finding past its file line", got == (1, [("a.ts", 1)], ""), got)
+got = run_code({"a.ts": 'db.query("SELECT * \\\nFROM users");\n'}, code_rule([".ts"]), ["a.ts"])
+check("code strings: after a JS line continuation the finding is on the next file line", got == (1, [("a.ts", 2)], ""), got)
 got = run_code({"a.ts": TS, "b.sql": "select 1;\n"}, code_rule([".sql"]), ["a.ts", "b.sql"])
 check("code strings: a rule listing only .sql reads no code file", got == (0, [], ""), got)
 got = run_code({"a.ts": "const q = sql`select * from users`;\nconst = ;;(\n"}, code_rule([".sql"]), ["a.ts"])
@@ -512,6 +527,11 @@ check("pack-checks.py routes a pushed code file to an sql check that lists its e
       lines(by.get("code", {})) == [("db/q.ts", 6), ("db/r.py", 6)], out)
 out, by = results(top, [pattern(code_rule([".sql"]), "sqlonly")])
 check("pack-checks.py: a rule listing only .sql is not run on a pushed code file", not by.get("sqlonly", {}).get("findings"), out)
+top = repo({"package.json": "{}\n", "backend/m.sql": "select 1;\n"},
+           {"backend/app/db.py": 'def f(cursor):\n    cursor.execute("select * from users")\n'})
+out, by = results(top, [pattern(code_rule([".py"]), "pyroute", folders=("backend",))])
+check("pack-checks.py routes a pushed .py file of an sql check to its deepest pack folder, not its nearest package.json",
+      lines(by.get("pyroute", {})) == [("backend/app/db.py", 2)], out)
 
 print()
 if failed:

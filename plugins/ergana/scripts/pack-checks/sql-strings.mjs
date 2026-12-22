@@ -49,16 +49,53 @@ const calleeName = (node) => node.type === "Identifier" ? node.name
   : (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && !node.computed && node.property.type === "Identifier"
     ? node.property.name : "";
 
+// A JS escape or a source line break. Like Python's (below), an escape that makes a line break, a tab or a return reads
+// as a space and a real line break as a newline, so each character keeps its file line; a line continuation ends the
+// part and the next part starts on the next line.
+const JS_ESCAPE = /\\(\r\n|[\n\r\u2028\u2029]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|[0-3][0-7]{0,2}|[4-7][0-7]?|[^])|\r\n?|[\n\u2028\u2029]/g;
+const JS_ESCAPED = { b: "\b", f: " ", n: " ", r: " ", t: " ", v: " " };
+const jsEscape = (e) => {
+  let c = e in JS_ESCAPED ? JS_ESCAPED[e] : e;
+  if (/^[0-7]/.test(e)) c = String.fromCharCode(parseInt(e, 8));
+  else if (e.length > 1) {
+    const cp = parseInt(e.replace(/^[xu]\{?|\}$/g, ""), 16);
+    c = cp <= 0x10ffff ? String.fromCodePoint(cp) : "?";
+  }
+  return /[\n\r\u2028\u2029]/.test(c) ? " " : c;
+};
+
+// The parts of a string's or template piece's source text (no quotes), the first on `line`.
+function jsPieces(raw, line) {
+  const parts = [];
+  let text = "";
+  let at = 0;
+  for (const m of raw.matchAll(JS_ESCAPE)) {
+    text += raw.slice(at, m.index);
+    at = m.index + m[0].length;
+    const e = m[1];
+    if (e === undefined) text += "\n";
+    else if (/^[\n\r\u2028\u2029]/.test(e)) {
+      if (text) parts.push({ text, line });
+      line += text.split("\n").length;
+      text = "";
+    } else text += jsEscape(e);
+  }
+  text += raw.slice(at);
+  if (text || !parts.length) parts.push({ text, line });
+  return parts;
+}
+
 // The parts of a string-valued expression (a string, a template, a concatenation), or null for anything else.
 function jsParts(node) {
   switch (node.type) {
     case "StringLiteral":
-      return [{ text: node.value, line: node.loc.start.line }];
+      return node.extra?.raw ? jsPieces(node.extra.raw.slice(1, -1), node.loc.start.line)
+        : [{ text: node.value, line: node.loc.start.line }];
     case "TemplateLiteral": {
       const parts = [];
       node.quasis.forEach((quasi, i) => {
         if (i > 0) parts.push(hole);
-        parts.push({ text: quasi.value.cooked ?? quasi.value.raw, line: quasi.loc.start.line });
+        parts.push(...jsPieces(quasi.value.raw, quasi.loc.start.line));
       });
       return parts;
     }
@@ -115,9 +152,9 @@ const ESCAPED = { "\\": "\\", "'": "'", '"': '"', a: "\x07", b: "\b", f: " ", n:
 const unescape = (s) => s.replace(PY_ESCAPE, (m, e) => {
   if (e === "\n" || e === "\r\n") return "";
   if (e in ESCAPED) return ESCAPED[e];
-  if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
-  const cp = e[0] === "N" ? NaN : parseInt(e.slice(1), 16);
-  return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "?";
+  const cp = /^[0-7]/.test(e) ? parseInt(e, 8) : e[0] === "N" ? NaN : parseInt(e.slice(1), 16);
+  const c = cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "?";
+  return /[\n\r\u2028\u2029]/.test(c) ? " " : c;
 });
 
 // The parts of a Python string token: a String, or a FormatString whose replacements are holes; null for bytes.
@@ -131,7 +168,15 @@ function pyString(node, text, starts) {
   const to = node.end - open[2].length;
   const parts = [];
   let at = from;
+  // A line continuation ends the piece, so the next one starts on its own file line.
   const piece = (end) => {
+    const base = at;
+    for (const m of prefix.includes("r") ? [] : text.slice(base, end).matchAll(/\\(\\|\r?\n)/g)) {
+      if (m[1] === "\\") continue;
+      const stop = base + m.index;
+      if (stop > at) parts.push({ text: value(text.slice(at, stop)), line: lineAt(starts, at) });
+      at = stop + m[0].length;
+    }
     if (end > at) parts.push({ text: value(text.slice(at, end)), line: lineAt(starts, at) });
   };
   if (node.type === "FormatString") {
