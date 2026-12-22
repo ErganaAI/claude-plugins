@@ -25,7 +25,9 @@ Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs .vue and .css files, a .
 lints CSS) with the project's own ESLint: pack-checks/eslint-run.mjs runs only the check's rule_filter rules (all of
 the config's when it is empty), and the React pack's `ergana/*` wrappers of pack-checks/eslint-ergana.mjs; with an ESLint
 it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
-and the `ergana/*` rules are not run. A rule that runs on no file (unknown, its plugin absent) is `tool_missing`; Ruff
+and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
+is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
+config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there

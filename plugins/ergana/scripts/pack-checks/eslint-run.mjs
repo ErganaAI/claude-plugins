@@ -5,9 +5,15 @@
 // stdin:  {"rules": the check's rule_filter}. An empty list runs the whole config, as the command line did.
 // stdout: ESLint's JSON (`--format json`), without the files' sources.
 // exit:   0 no problem; 1 an error or a warning (the command line's --max-warnings 0); 2 a failure, or "rule not
-//         found: <ids>" on stderr when no rule of the list reported anything and some of them exist in no linted
-//         file's config (pack-checks.py reads it as a rule that did not run); 3 this ESLint has no flat config or no
+//         found or not enabled: <ids>" on stderr when no rule of the list reported anything and some of them ran on
+//         no file (pack-checks.py reads it as a rule that did not run); 3 this ESLint has no flat config or no
 //         ruleFilter: pack-checks.py runs the command line instead.
+//
+// A listed rule that ran on no file (ESLint calls ruleFilter only for the rules a file's config turns on) is not run,
+// unless every linted file failed to parse (that stays an error), the rule is on for a linted file that failed to parse,
+// or an object of the project's config file turns it on for other files: then no changed file is in its scope, which is
+// no missing tool. When that config file cannot be read here (a TypeScript config), a rule the linted files' config
+// defines counts as run, as before.
 //
 // ESLint's ruleFilter skips every other rule of the config, so a run takes the time of the pack's rules, and an
 // eslint-disable comment for a rule that does not run is never reported as unused. File names are paths, never globs
@@ -32,13 +38,35 @@ const loader = (require) => async (name) => {
   }
 };
 
-// Core rules live in the config's "@" plugin (a Map); a plugin's rules are its own properties, never inherited ones.
+// Core rules live in the config's "@" plugin, a Map on ESLint 8 and lazy getters on a prototype from ESLint 9.
 const defined = (config, id) => {
   const at = id.lastIndexOf("/");
   const rules = config?.plugins?.[at < 0 ? "@" : id.slice(0, at)]?.rules;
   const name = id.slice(at + 1);
-  return rules instanceof Map ? rules.has(name) : Object.hasOwn(rules ?? {}, name);
+  return rules instanceof Map ? rules.has(name) : !!rules && name in rules && !(name in Object.prototype);
 };
+
+// A rule's setting turns it on: "warn", "error", 1 or 2, alone or first in an array.
+const on = (setting) => ["1", "2", "warn", "error"].includes(String(Array.isArray(setting) ? setting[0] : setting).toLowerCase());
+
+// The config objects of the project's config files, as ESLint loaded them (the same URL, so the same module, never
+// evaluated twice), or null when one cannot be read that way (a TypeScript config goes through jiti).
+async function configObjects(eslint, files) {
+  if (typeof eslint.findConfigFile !== "function") return null;
+  const objects = [];
+  for (const file of new Set(await Promise.all(files.map((f) => eslint.findConfigFile(f))))) {
+    if (!file || !/\.[cm]?js$/.test(file)) return null;
+    const url = pathToFileURL(file);
+    url.searchParams.append("mtime", fs.statSync(file).mtime.getTime());
+    try {
+      const value = await (await import(url.href)).default;
+      objects.push(...[value].flat(Infinity));
+    } catch {
+      return null;
+    }
+  }
+  return objects.every((o) => o && typeof o === "object") ? objects : null;
+}
 
 const registered = (config, key, name, load) =>
   config?.plugins?.[key] ?? Object.values(config?.plugins ?? {}).find((p) => p?.meta?.name === name) ?? load(name);
@@ -59,16 +87,22 @@ async function main() {
   const seen = new Set();
   const options = { cwd, globInputPaths: false };
   if (want.size) options.ruleFilter = ({ ruleId }) => want.has(ruleId) && !!seen.add(ruleId);
-  const first = files.find((f) => JS.test(f));
-  if (ours.length && first) {
-    const config = await new ESLint({ cwd }).calculateConfigForFile(first);
+  // the ergana/* rules go only on the changed files the project's config lints, as the command line would
+  const base = ours.length ? new ESLint({ cwd }) : null;
+  const targets = new Map();
+  for (const f of base ? files.filter((f) => JS.test(f)) : []) {
+    const config = await base.calculateConfigForFile(f);
+    if (config) targets.set(path.resolve(cwd, f), config);
+  }
+  if (targets.size) {
+    const config = targets.values().next().value;
     const ergana = erganaPlugin({
       reactHooks: await registered(config, "react-hooks", "eslint-plugin-react-hooks", load),
       eslintReact: await registered(config, "@eslint-react", "@eslint-react/eslint-plugin", load),
       builtinRules: (await load("eslint/use-at-your-own-risk"))?.builtinRules,
     });
     const rules = Object.fromEntries(ours.filter((id) => Object.hasOwn(ergana.rules, id.slice(7))).map((id) => [id, "error"]));
-    options.overrideConfig = [{ files: ["**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"], plugins: { ergana }, rules }];
+    options.overrideConfig = [{ files: [(f) => targets.has(f)], plugins: { ergana }, rules }];
   }
   let eslint;
   try {
@@ -86,18 +120,20 @@ async function main() {
     kept += r.messages.filter((m) => want.has(m.ruleId)).length;
   }
   process.stdout.write(JSON.stringify(results));
-  if (want.size && !kept) {
-    let missing = wanted.filter((id) => !seen.has(id));
-    let linted = false;
-    for (const f of files) {
-      if (!missing.length) break;
-      const config = await eslint.calculateConfigForFile(f);
-      if (!config) continue;
-      linted = true;
-      missing = missing.filter((id) => !defined(config, id));
-    }
-    if (linted && missing.length) {
-      process.stderr.write(`rule not found: ${missing.join(" ")}\n`);
+  let missing = want.size && !kept ? wanted.filter((id) => !seen.has(id)) : [];
+  const linted = [];
+  for (const r of missing.length ? results : []) {
+    const config = await eslint.calculateConfigForFile(r.filePath);
+    if (config) linted.push({ file: r.filePath, config, fatal: r.messages.some((m) => m.fatal) });
+  }
+  if (linted.some((l) => !l.fatal)) {
+    missing = missing.filter((id) => !linted.some((l) => on(l.config.rules?.[id])));
+    const objects = missing.length ? await configObjects(eslint, linted.map((l) => l.file)) : null;
+    missing = objects
+      ? missing.filter((id) => !objects.some((o) => on(o.rules?.[id])))
+      : missing.filter((id) => !linted.some((l) => defined(l.config, id)));
+    if (missing.length) {
+      process.stderr.write(`rule not found or not enabled: ${missing.join(" ")}\n`);
       return 2;
     }
   }

@@ -143,6 +143,29 @@ r = run_rules(top, ["ergana/array-callback-return-map", "ergana/hooks-static"])
 check("an ergana/* rule whose plugin is absent beside one that fires: the finding stays",
       r.get("outcome") == "failed" and found(r) == [("ergana/array-callback-return-map", 1)], r)
 
+change(top, "web/x.ts", "export const n: number = 1;\n")
+change(top, "web/a.js", "export const a = 1;\n")
+r = run_rules(top, ["ergana/array-callback-return-map"])
+check("an ergana/* rule runs only on the files the project's config lints (a .ts file it leaves out is no parse error)",
+      r.get("outcome") == "passed", r)
+change(top, "web/a.js", "let = ;\n")
+r = run_rules(top, ["eqeqeq"])
+check("a parse error on a core rule the config turns on stays error", r.get("outcome") == "error", r)
+change(top, "web/a.js", "export const a = 1;\ndebugger;\n")
+r = run_rules(top, ["no-debugger"])
+check("a core rule the config never turns on is not run (tool_missing), not passed", r.get("outcome") == "tool_missing", r)
+scoped = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": CONFIG.replace(
+    "]\n", ", {files: ['**/*.jsx'], rules: {'no-debugger': 'error'}}]\n")})
+change(scoped, "web/a.js", "export const a = 1;\ndebugger;\n")
+r = run_rules(scoped, ["no-debugger"])
+check("a rule the config turns on only for files the push does not change passes", r.get("outcome") == "passed", r)
+plugin = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": "import vue from 'eslint-plugin-vue';\n"
+              + CONFIG.replace("[{files: ['**/*.js'],", "[{files: ['**/*.js'], plugins: {vue},")})
+change(plugin, "web/a.js", "export const a = 1;\n")
+r = run_rules(plugin, ["vue/no-dupe-keys"])
+check("a plugin rule registered but never turned on is not run (tool_missing), not passed",
+      r.get("outcome") == "tool_missing", r)
+
 
 def old_eslint(nm):
     """An ESLint module with no flat config for eslint-run.mjs; .bin/eslint is the real CLI, for the fallback."""
