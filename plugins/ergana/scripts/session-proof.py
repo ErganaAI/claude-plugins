@@ -103,7 +103,8 @@ def facts():
                 if len(rest) > 19:
                     out[pid] = (rest[0], rest[19])
             return out
-        return read(ROOT + "/etc/machine-id"), read(proc + "/sys/kernel/random/boot_id"), ns, lookup
+        # no pid namespace: containers of one image share the boot and the machine-id, their pids cannot be compared
+        return (read(ROOT + "/etc/machine-id") if ns else ""), read(proc + "/sys/kernel/random/boot_id"), ns, lookup
     m = re.search(r'"IOPlatformUUID" = "([^"]+)"', run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]) or "")
 
     def lookup(pids):
@@ -233,6 +234,8 @@ def exchange(hook, sid, process, ended, again=True):
         # not_yours, no answer or any other: kept
     if recent and again:
         time.sleep(wait())
+        if (load(sid) or {}).get("process") != process:
+            return  # the session ended or resumed meanwhile: the records wait for the next start
         exchange(hook, sid, process, [e for e in recent if (load(e[0]) or {}).get("process") == e[1]["process"]], False)
 
 

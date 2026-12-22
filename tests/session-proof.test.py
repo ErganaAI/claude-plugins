@@ -274,6 +274,16 @@ check("linux: zombie and gone ended, the live one kept",
 rec = record("own") or {}
 check("linux: own record from /proc", [rec.get(k) for k in ("start", "boot", "host", "ns")] == ["5000", "lboot", "lhost", NS],
       rec)
+# A Linux whose pid namespace cannot be read: two containers of one image share the host's boot and their
+# machine-id, so their pids cannot be compared. Unsure: nothing sent.
+fresh()
+os.remove(os.path.join(lin, "proc", "self", "ns", "pid"))
+put("othercontainer", 102, start="779", boot="lboot", host="lhost", ns="")
+os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
+run("start", ERGANA_PROOF_ROOT=lin)
+os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
+os.symlink(NS, os.path.join(lin, "proc", "self", "ns", "pid"))
+check("linux, no pid namespace: nothing sent", srv.calls == [] and records() == ["othercontainer"], (srv.calls, records()))
 fresh()
 run("start", ERGANA_PROOF_ROOT=lin, ERGANA_AUTH_TEST=None, ERGANA_ORIGIN=None)
 check("the fake root is read only in tests", (record("own") or {}).get("host") != "lhost", record("own"))
@@ -344,6 +354,25 @@ put("crashed", 100)
 srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": "recent"} for e in a["ended"]]}
 run("start")
 check("recent twice: two calls only, record kept", len(srv.calls) == 2 and "crashed" in records(), (srv.calls, records()))
+
+# The session ends during the wait (SessionEnd deleted its record): its process is not sent again, the record
+# waits for the next start.
+fresh()
+put("crashed", 100)
+srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": "recent"} for e in a["ended"]]}
+hook = json.dumps({"session_id": "own", "cwd": REPO, "hook_event_name": "SessionStart"})
+bg = subprocess.Popen([sys.executable, "-I", PROOF, "start", str(ME), "acme"], stdin=subprocess.PIPE,
+                      env=env(ERGANA_PROOF_WAIT="3"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+bg.stdin.write(hook)
+bg.stdin.close()
+for _ in range(100):
+    if srv.calls:
+        break
+    time.sleep(0.05)
+run("end")
+bg.wait(timeout=30)
+check("recent, then the session ended: not sent again", len(srv.calls) == 1 and "crashed" in records(),
+      (srv.calls, records()))
 
 fresh()
 put("old", 100)
