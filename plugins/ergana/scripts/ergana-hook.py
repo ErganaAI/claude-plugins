@@ -105,23 +105,28 @@ def git(cwd, args, until):
 
 
 def checkout_of(path, until):
-    """(top level, branch, origin) of the git checkout holding `path` (a file that may not exist yet): the branch
-    None when detached, the origin None when there is none, its credentials dropped. None outside a checkout."""
-    folder = path
+    """(top level, branch, origin, path) of the git checkout holding `path` (a file that may not exist yet): the
+    branch None when detached, the origin None when there is none, its credentials dropped, the path under git's
+    own spelling of the top level (symlinks, letter case and `..` resolved as the system does). None outside a
+    checkout."""
+    real = os.path.realpath(path)
+    folder = real
     while not os.path.isdir(folder):
         parent = os.path.dirname(folder)
         if parent == folder:
             return None
         folder = parent
-    out = git(folder, ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], until)
+    out = git(folder, ["rev-parse", "--show-toplevel", "--show-prefix", "--abbrev-ref", "HEAD"], until)
     lines = out.split("\n") if out else []
-    if len(lines) != 2 or not lines[0]:
+    if len(lines) != 3 or not lines[0]:
         return None
-    top, branch = lines
+    top, prefix, branch = lines
+    rest = os.path.relpath(real, folder)
+    inside = os.path.join(top, prefix, "" if rest == "." else rest)
     origin = git(top, ["remote", "get-url", "origin"], until)
     origin = re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", origin) if origin else None
     branch = branch if branch != "HEAD" and ONE_TOKEN.fullmatch(branch) else None
-    return top, branch, origin if origin and ONE_TOKEN.fullmatch(origin) else None
+    return top, branch, origin if origin and ONE_TOKEN.fullmatch(origin) else None, inside.rstrip("/") or "/"
 
 
 SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
@@ -284,7 +289,7 @@ def shell_checkout(arguments, found, until):
     checked = checkout_of(folder, until)
     if checked is None:
         return None
-    top, branch, origin = checked
+    top, branch, origin, _ = checked
     fill_checkout(arguments, top, branch, origin)
     arguments["shell"] = kind
     if named:
@@ -443,8 +448,9 @@ def edited_checkout(arguments, sid, until):
     found = checkout_of(path, until)
     if found is None:
         return
-    top, branch, origin = found
+    top, branch, origin, inside = found
     fill_checkout(arguments, top, branch, origin)
+    arguments["file_path"] = inside
     where = agents_file(sid, arguments.get("agent_id"))
     if where:
         remember(where, top)
@@ -464,7 +470,7 @@ def finished_checkouts(arguments, sid, here, until):
         found = checkout_of(top, until)
         if found is None:
             continue
-        _, branch, origin = found
+        _, branch, origin, _ = found
         script = os.path.join(here, "fingerprint.sh")
         left = max(until - time.monotonic(), 0.2)
         try:

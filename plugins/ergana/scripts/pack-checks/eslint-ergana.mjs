@@ -1,14 +1,17 @@
-// The React pack's `ergana/*` rules (DR-0402.D1): upstream rules wrapped to report only where the pack's items do.
-// pack-checks/eslint-run.mjs adds them on top of the project's own config when a check's rule_filter names one, and
-// the server's React bench config imports this same module, so the bench measures what ships:
+// The React and TypeScript packs' `ergana/*` rules (DR-0402.D1): upstream rules wrapped to report only where the packs'
+// items do. pack-checks/eslint-run.mjs adds them on top of the project's own config when a check's rule_filter names
+// one, and the server's bench configs import this same module, so the bench measures what ships:
 //
 //   import { erganaPlugin } from ".../pack-checks/eslint-ergana.mjs";
-//   const ergana = erganaPlugin({ reactHooks, eslintReact, builtinRules });   // then plugins: { ergana }
+//   const ergana = erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked });
+//   // then plugins: { ergana }
 //
-// It imports nothing: the caller passes eslint-plugin-react-hooks, @eslint-react/eslint-plugin and ESLint's
-// builtinRules (eslint/use-at-your-own-risk), the project's own. A wrapper whose upstream rule is absent (a plugin not
-// given, an older version without that rule) is left out of the plugin, so its id is unknown and the check that names
-// it reports it as not run, never as passed.
+// It imports nothing: the caller passes eslint-plugin-react-hooks, @eslint-react/eslint-plugin, ESLint's builtinRules
+// (eslint/use-at-your-own-risk) and @typescript-eslint/eslint-plugin, the project's own. unbound-method-outside-expect
+// reads types (typescript-eslint's unbound-method does): it is built only when typeChecked says the files it runs on
+// have a typed config (parserOptions.projectService or project). A wrapper whose upstream rule is absent (a plugin not
+// given, an older version without that rule, no type information) is left out of the plugin, so its id is unknown and
+// the check that names it reports it as not run, never as passed.
 
 // Some rules fire on more than their items cover, so each is wrapped to report only there (a
 // rule's own options cannot). The wrapper holds a rule's reports until the whole file is read,
@@ -239,8 +242,24 @@ const within = (node, ancestor) => {
 const browserSource = /\b(localStorage|sessionStorage|document|window|navigator|matchMedia)\b/;
 const noMemoOrCallback = /\b(?:React\.)?use(?:Memo|Callback|ImperativeHandle)\b/;
 
-export function erganaPlugin({ reactHooks, eslintReact, builtinRules } = {}) {
+// A field read through names only: a.b, a?.b.c or this.a, never computed (a[i]), with no call in
+// the chain (f().b, a.get()?.b), and never process.env.X.
+const fieldOfNames = (node) => {
+  let n = node?.type === "ChainExpression" ? node.expression : node;
+  if (n?.type !== "MemberExpression" || n.computed) return false;
+  const o = n.object;
+  if (o.type === "MemberExpression" && !o.computed && o.object.type === "Identifier" &&
+    o.object.name === "process" && o.property.name === "env") return false;
+  while (n.type === "MemberExpression") {
+    if (n.computed) return false;
+    n = n.object;
+  }
+  return n.type === "Identifier" || n.type === "ThisExpression";
+};
+
+export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked } = {}) {
   const hooks = reactHooks?.rules ?? {};
+  const ts = typescriptEslint?.rules ?? {};
   const upstream = {
     "array-callback-return-map": [
       builtinRules?.get("array-callback-return"),
@@ -531,6 +550,19 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules } = {}) {
         return !(a?.type === "JSXAttribute" && listed(STYLE_ATTRS, a.name?.name));
       });
     }],
+    // The TypeScript pack. unbound-method, not on a reference handed to a test's expect(), which
+    // reads it and never calls it, nor on one assigned as another object's property
+    // (a.toString = b.toString), which is called on that object.
+    "unbound-method-outside-expect": [typeChecked ? ts["unbound-method"] : undefined, (d) => {
+      const parent = d.node?.parent;
+      const expected = parent?.type === "CallExpression" && parent.callee.type === "Identifier" &&
+        parent.callee.name === "expect" && parent.arguments.includes(d.node);
+      const reattached = parent?.type === "AssignmentExpression" && parent.right === d.node &&
+        parent.left.type === "MemberExpression";
+      return !expected && !reattached;
+    }],
+    // no-non-null-assertion, only on a field read through a chain of names (shape.radius!).
+    "no-non-null-assertion-on-values": [ts["no-non-null-assertion"], (d) => fieldOfNames(d.node?.expression)],
   };
   const rules = {};
   for (const [id, [rule, keep]] of Object.entries(upstream)) if (rule) rules[id] = narrow(rule, keep);

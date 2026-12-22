@@ -63,6 +63,17 @@ refused env GH_HEAD=fork sh "$preflight" 1
 refused grep -q statuses "$GH_LOG" # nothing posted for a fork
 refused env GH_HEAD=$bad sh "$preflight" 1   # the head moved since gh read it
 
+# A reviewed commit: the head must be that commit, else nothing is fetched, run or posted.
+: >"$GH_LOG"
+refused env GH_HEAD=$good sh "$preflight" 1 "$bad"
+refused grep -q statuses "$GH_LOG"
+refused env GH_HEAD=$good sh "$preflight" 1 abc      # not a full sha
+refused env GH_HEAD=$good sh "$preflight" 1 "$good" extra   # one commit at most
+refused env GH_HEAD=$good sh "$preflight" 1 "$(echo "$good" | tr a-f g-l)" # 40 characters, not hex
+refused grep -q statuses "$GH_LOG"
+ok env GH_HEAD=$good sh "$preflight" 1 "$good"
+ok posted "$good" success "suites passed on macOS in 0m"
+
 ok env GH_HEAD=$good sh "$preflight" 1
 ok posted "$good" success "suites passed on macOS in 0m"
 ok test "$(git worktree list | wc -l)" -eq 1 # no worktree left behind

@@ -1032,6 +1032,75 @@ for why, rule in (("children on an engine 4 rule", dict(EMPTY, engine=4)), ("att
     check("abuse: %s is not run, the other check still runs" % why, "bad" not in by and "not_run" in out.get("notes", [])
           and by.get("e7", {}).get("outcome") == "failed", out)
 
+# -- unknown under lacks: a call or JSX attribute the engine cannot see leaves the file undecided, never reported ----
+SECURE_SET = {"call": {"callee": {"equals": "setCookie"}, "args": [arg(1, obj(prop("secure", lit(True))))]}}
+BLANK = {"attr": {"name": {"equals": "target"}, "is": lit("_blank")}}
+NO_REL = {"jsx": {"attrs": [{"name": {"equals": "rel"}, "present": False, "is": lit("noopener")}]}}
+ON_SET = {"node": {"call": {"callee": {"equals": "setCookie"}}}}
+ON_A = {"node": {"jsx": {"tag": {"equals": "a"}}}}
+
+
+def where(report, *preds):
+    return js(report, where=list(preds))
+
+
+for what, rule, code, want in (
+        ("lacks setCookie secure true", where(ON_SET, {"lacks": SECURE_SET}), 'setCookie("a", {secure: true, ...defaults})', False),
+        ("lacks setCookie secure true", where(ON_SET, {"lacks": SECURE_SET}), "setCookie(...xs)", False),
+        ("has setCookie secure true", where(ON_SET, {"has": SECURE_SET}), 'setCookie("a", {secure: true, ...defaults})', False),
+        ("lacks setCookie secure true", where(ON_SET, {"lacks": SECURE_SET}), 'setCookie("a", {secure: true})', False),
+        ("has setCookie secure true", where(ON_SET, {"has": SECURE_SET}), 'setCookie("a", {secure: true})', True),
+        ("lacks setCookie secure true", where(ON_SET, {"lacks": SECURE_SET}), 'setCookie("a", {secure: false})', True),
+        ("lacks setCookie secure true", where(ON_SET, {"lacks": SECURE_SET}), 'setCookie("a", {...defaults, secure: true})', False),
+        ("lacks an attr target _blank", where(ON_A, {"lacks": BLANK}), 'const C = () => <a target="_blank" {...props} />', False),
+        ("not has an attr target _blank", where(ON_A, {"not": {"has": BLANK}}), 'const C = () => <a target="_blank" {...props} />', False),
+        ("lacks an attr target _blank", where(ON_A, {"lacks": BLANK}), 'const C = () => <a target="_blank" />', False),
+        ("has an attr target _blank", where(ON_A, {"has": BLANK}), 'const C = () => <a target="_blank" />', True),
+        ("lacks an attr target _blank", where(ON_A, {"lacks": BLANK}), 'const C = () => <a href="/x" />', True),
+        ("not has an attr target _blank", where(ON_A, {"not": {"has": BLANK}}), 'const C = () => <a href="/x" />', True),
+        ("lacks a jsx without rel noopener", where(ON_A, {"lacks": NO_REL}), "const C = () => <a {...props} />", False),
+        ("lacks a jsx without rel noopener", where(ON_A, {"lacks": NO_REL}), "const C = () => <a />", False),
+        ("has a jsx without rel noopener", where(ON_A, {"has": NO_REL}), "const C = () => <a />", True),
+        ("lacks a jsx without rel noopener", where(ON_A, {"lacks": NO_REL}), 'const C = () => <a rel="noopener" />', True),
+        ("all of lacks and a known false", where(ON_A, {"all": [{"lacks": BLANK}, {"name": {"equals": "b.tsx"}}]}),
+         'const C = () => <a target="_blank" {...props} />', False),
+        ("any of lacks and a known true", where(ON_A, {"any": [{"lacks": BLANK}, {"name": {"equals": "a.tsx"}}]}),
+         'const C = () => <a target="_blank" {...props} />', True)):
+    got = probe(code, rule)
+    check("unknown under lacks: where %s on %s is %s" % (what, code, "reported" if want else "not reported"), got is want, got)
+
+# `modules` and `importers` keep an unknown: under `not`, a module or importer that may hold BLANK leaves A undecided,
+# while one that certainly holds it still decides
+def probe_files(files, report, checked="A.tsx"):
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    for name, code in files.items():
+        write(os.path.join(folder, name), code + "\n")
+    p = engine(folder, report, [checked])
+    return p.returncode == 1 if p.returncode in (0, 1) else p.returncode
+
+
+NOT_MODULES = where({"node": {"jsx": {}}}, {"not": {"modules": {"follow": "rendered", "depth": 1, "lacks": BLANK}}})
+NOT_IMPORTERS = where({"node": {"jsx": {}}}, {"not": {"importers": {"depth": 0, "reaches": {"lacks": BLANK}}}})
+RENDERS_CHILD = 'import Child from "./Child"\nexport default () => <Child />'
+for what, rule, files, want in (
+        ("not modules, a child that may hold target _blank", NOT_MODULES,
+         {"A.tsx": RENDERS_CHILD, "Child.tsx": 'export default (props) => <a target="_blank" {...props} />'}, False),
+        ("not modules, a child that holds target _blank", NOT_MODULES,
+         {"A.tsx": RENDERS_CHILD, "Child.tsx": 'export default () => <a target="_blank" />'}, True),
+        ("not importers, an importer that may hold target _blank", NOT_IMPORTERS,
+         {"A.tsx": "export default () => <i />",
+          "P.tsx": 'import A from "./A"\nexport default (props) => <a target="_blank" {...props}><A /></a>'}, False),
+        ("not importers, an importer that holds target _blank", NOT_IMPORTERS,
+         {"A.tsx": "export default () => <i />",
+          "P.tsx": 'import A from "./A"\nexport default () => <a target="_blank"><A /></a>'}, True),
+        # the checked file is never its own importer, through an import cycle (review R3)
+        ("importers in a cycle, the checked file alone holds target _blank",
+         where({"node": {"jsx": {}}}, {"importers": {"depth": 1, "reaches": {"has": BLANK}}}),
+         {"A.tsx": 'import B from "./B"\nexport default () => <a target="_blank"><B /></a>',
+          "B.tsx": 'import A from "./A"\nexport const b = () => <i />'}, False)):
+    got = probe_files(files, rule)
+    check("unknown under lacks: %s is %s" % (what, "reported" if want else "not reported"), got is want, got)
+
 # The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
 # outside this repository: the orchestrating session runs it, it is not part of this file.
 
