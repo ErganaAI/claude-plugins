@@ -815,6 +815,12 @@ def main():
             fail(unreadable)
         sys.stdout.write(json.dumps({"through": through}, separators=(",", ":")))
         return 0
+    if tool == "session_process":  # session-proof.py reads the answer's own fields, never its text
+        answered = res.get("structuredContent")
+        if not isinstance(answered, dict):
+            fail(unreadable)
+        sys.stdout.write(json.dumps(answered, separators=(",", ":")))
+        return 0
     if shell is not None and shell[0] == "push":
         text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"), start)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
