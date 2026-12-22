@@ -1241,6 +1241,12 @@ check("lines: an uncommitted edit counts as changed, line numbers as the tools r
 out, r = split_run(top_u, {"web/é.ts": [lm(4), lm(1)]}, lines=True)
 check("lines: an accented path is read, not a fallback", out.get("changed_lines") is True and lines_of(r) == [4]
       and lines_of(r, "older") == [1], (out, r))
+for key in ("diff.noprefix", "diff.mnemonicPrefix"):
+    git(top_u, "config", key, "true")
+    out, r = split_run(top_u, {"web/é.ts": [lm(4), lm(1)]}, lines=True)
+    git(top_u, "config", "--unset", key)
+    check("lines: %s in the user's config still splits" % key, out.get("changed_lines") is True and lines_of(r) == [4]
+          and lines_of(r, "older") == [1], (out, r))
 plain_out, plain = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]})
 check("no lines key: the output is today's (no changed_lines, no older)", "changed_lines" not in plain_out
       and "older" not in plain and "older_count" not in plain and lines_of(plain) == [3, 5] and plain.get("finding_count") == 2,
