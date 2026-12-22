@@ -681,6 +681,7 @@ function folderFiles() {
   for (const real of pushedCode) {
     const f = info(real);
     if (f) all.push(f);
+    else unread.add(real);
   }
   return all;
 }

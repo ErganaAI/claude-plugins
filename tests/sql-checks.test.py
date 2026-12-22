@@ -722,6 +722,12 @@ out, by = results(top, [pattern(NO_RLS, "no_rls")])
 check("unless over the folder: unknown, so not reported, when a file of it cannot be read, and noted unparsed",
       lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed"
       and "unparsed" in out.get("notes", []), out)
+NO_RLS_CODE = code_rule([".sql", ".ts"], NO_RLS["report"]["node"])
+BROKEN_RLS_TS = "const = (;\nsql`ALTER TABLE acct ENABLE ROW LEVEL SECURITY`;\n"
+for order in (["acct.sql", "z.ts"], ["z.ts", "acct.sql"]):
+    got = run_code({"acct.sql": "CREATE TABLE acct (a int);\n", "z.ts": BROKEN_RLS_TS}, NO_RLS_CODE, order)
+    check("unless over the folder: a pushed code file it cannot read makes it unknown, whatever the order (%s first)"
+          % order[0], got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 
 # DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
 # another language's strings included (lines are the host file's)
