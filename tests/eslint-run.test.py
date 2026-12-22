@@ -166,6 +166,12 @@ r = run_rules(plugin, ["vue/no-dupe-keys"])
 check("a plugin rule registered but never turned on is not run (tool_missing), not passed",
       r.get("outcome") == "tool_missing", r)
 
+vue = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": "import vue from 'eslint-plugin-vue';\n"
+           "export default [...vue.configs['flat/essential'], {files: ['**/*.js'], rules: {eqeqeq: 'error'}}]\n"})
+change(vue, "web/a.vue", "<template><p>{{ a }}</p></template>\n<script>\nexport default { data() { return { a: 1 } } }\n</script>\n")
+r = run_rules(vue, ["ergana/array-callback-return-map", "vue/no-dupe-keys"])
+check("a .vue-only push: the ergana/* rules have no file in their scope, not a missing tool", r.get("outcome") == "passed", r)
+
 
 def old_eslint(nm):
     """An ESLint module with no flat config for eslint-run.mjs; .bin/eslint is the real CLI, for the fallback."""

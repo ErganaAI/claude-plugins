@@ -120,7 +120,8 @@ async function main() {
     kept += r.messages.filter((m) => want.has(m.ruleId)).length;
   }
   process.stdout.write(JSON.stringify(results));
-  let missing = want.size && !kept ? wanted.filter((id) => !seen.has(id)) : [];
+  // with no changed JavaScript file the config lints (a .vue or .css push), no ergana/* rule had a file in its scope
+  let missing = want.size && !kept ? wanted.filter((id) => !seen.has(id) && (targets.size || !id.startsWith("ergana/"))) : [];
   const linted = [];
   for (const r of missing.length ? results : []) {
     const config = await eslint.calculateConfigForFile(r.filePath);
