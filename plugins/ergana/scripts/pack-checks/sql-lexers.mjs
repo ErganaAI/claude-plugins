@@ -350,9 +350,10 @@ export function tokens(src, lang, tick = () => {}) {
       if (c === '"') { str(quoted(src, i + 1, starts, { close: '"', esc: "c", hole: rubyHole })); continue; }
       if (c === "`") { other(quoted(src, i + 1, starts, { close: "`", esc: "c" }).end); continue; }
       const h = c === "<" && d === "<" && /^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/.exec(src.slice(i, i + 200));
-      // after a name, <<"text" appends; a heredoc's quoted name there is in capitals (<<"SQL")
+      // after a name, <<"text" appends unless a later line closes a heredoc named text
       const prev = out[out.length - 1];
-      const append = prev?.t === "id" && !RUBY_WORDS.has(prev.v) && !nl && !h?.[1] && !/^[A-Z_][A-Z0-9_]*$/.test(h?.[3] || "");
+      const append = h && prev?.t === "id" && !RUBY_WORDS.has(prev.v) && !nl && !h[1]
+        && !new RegExp("\\n" + h[3] + "[ \\t]*\\r?(\\n|$)").test(src.slice(i));
       if (h && !append && (h[1] || h[2] || valueNext())) {
         const eol = src.indexOf("\n", i);
         const from = heredocEnd > i ? heredocEnd : eol === -1 ? src.length : eol + 1;

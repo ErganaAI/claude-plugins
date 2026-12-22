@@ -544,7 +544,7 @@ got = run_code({"a.kt": 'val q = "SELECT * FROM users ${f("}")\nfun g() {}\n'}, 
 check("code strings a.kt: an interpolation never closed makes the file unreadable", got[0] == 2 and "cannot read" in got[2], got)
 for text, want in (('User.find_by_sql(%q{SELECT * FROM users})\n', 1), ('SQL = %Q[SELECT * FROM users]\n', 1),
                    ('x = cond ?\'a\' : \'b\'\narr <<"text"\nexecute("SELECT * FROM users")\n', 3),
-                   ('execute <<"SQL"\n  SELECT * FROM users\nSQL\n', 2)):
+                   ('execute <<"SQL"\n  SELECT * FROM users\nSQL\n', 2), ('execute <<"sql"\n  SELECT * FROM users\nsql\n', 2)):
     got = run_code({"a.rb": text}, code_rule([".rb"]), ["a.rb"])
     check("code strings a.rb: %%-literals of any delimiter, a ternary's ?'a' and an append's <<\"text\" read right: %r" % text,
           got == (1, [("a.rb", want)], ""), got)
