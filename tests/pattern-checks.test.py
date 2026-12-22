@@ -1134,7 +1134,7 @@ for code, want in (('<div onClick={(e) => e.stopPropagation()} />', True), ('<di
                    ('<div onClick={() => { if (on) el.focus(); }} />', False), ('<div onClick={() => { const el = get(); el.focus(); }} />', False),
                    ('<div onClick={() => (x = 1, el.focus())} />', False), ('<div onClick={() => el.focus(...args)} />', False),
                    ('<div onClick={() => el[k].focus()} />', True), ('<div onClick={() => el[go()].focus()} />', False),
-                   ('<div onClick={(() => el.focus())} />', False), ('<div onClick={(e, x = go()) => e.stopPropagation()} />', False),
+                   ('<div onClick={(() => el.focus())} />', False), ('<div onClick={() => focus()} />', False), ('<div onClick={(e, x = go()) => e.stopPropagation()} />', False),
                    ('<div onClick={({ a = go() }) => el.focus()} />', False), ('<div onClick={(e: E) => e.stopPropagation()} />', True),
                    ('<div onClick={() => (el as HTMLElement).focus()} />', True), ('<div onClick={() => (e.target as any).focus()} />', True),
                    ('<div onClick={() => (go() as HTMLElement).focus()} />', False), ('<div onMouseDown={(e) => e.stopPropagation()} />', False)):

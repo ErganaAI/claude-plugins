@@ -73,7 +73,7 @@
 // v-<name>[:<arg>] (@click is v-on:click, a dynamic argument is []), `{{ e }}` an expression child; scripts are the
 // program's statements; modules, importers, pairs, identifier free and the local_function_or_import kind are refused.
 // Engine 11 is engine 7 plus, on a jsx node, an element written between its tags, at any depth (descendant, present
-// false for none; descends()), and, on an attribute, an inline function that does nothing but call names S holds
+// false for none; descends()), and, on an attribute, an inline function that does nothing but call methods S names
 // (calls_only; callsOnly()): both read the tree's shape and names, never a text or a value.
 import fs from "node:fs";
 import path from "node:path";
@@ -339,7 +339,7 @@ function inert(node) {
   for (const [c, k] of children(node)) if (!TYPE_KEYS.has(k) && !inert(c)) return false;
   return true;
 }
-// Whether an attribute's value is an inline function whose body does nothing but call names `name` holds, each call
+// Whether an attribute's value is an inline function whose body does nothing but call methods `name` holds, each call
 // on names, members and literals only: (e) => e.stopPropagation(), () => { ref.current?.focus(); }. A named
 // handler (onClick={go}), a declaration, a condition, any other statement, or a parameter that is not a plain name
 // (a default runs on every call) is not.
@@ -351,9 +351,10 @@ function callsOnly(fn, name) {
   return steps.length > 0 && steps.every((e) => {
     tick();
     if (!e || !isCall(e) || !name(calleeName(e.callee))) return false;
+    // A method call only: a bare call (focus()) may be a local function of the same name that does anything.
     const c = e.callee;
-    return (c.type === "Identifier" || ((c.type === "MemberExpression" || c.type === "OptionalMemberExpression") &&
-      inert(c.object))) && e.arguments.every(inert);
+    return (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && inert(c.object) &&
+      e.arguments.every(inert);
   });
 }
 
