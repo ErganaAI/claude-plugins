@@ -24,7 +24,8 @@
 // body could not be parsed or bodies nest deeper than MAX_BODY_DEPTH.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
-//   rule  {engine: 9, language: "sql", files: {extensions: [".sql"], name?: S}, where?: [P...], report: R}
+//   rule  {engine: 9, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
+//   E     ".sql" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" | ".py"  (a code file: its SQL strings)
 //   R     {node: Q, outermost?: bool, once?: bool}
 //   P     {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //   Q     {node: N} | {any: [Q]}
