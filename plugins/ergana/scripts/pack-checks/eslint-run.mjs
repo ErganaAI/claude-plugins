@@ -21,8 +21,9 @@
 // from stdin. When the list names `ergana/*` rules, the wrappers of eslint-ergana.mjs are added on top of the project's
 // config, built from the react-hooks, @eslint-react, @typescript-eslint and jsx-a11y plugins the config registers (else
 // the folder's own), and ESLint's builtin rules; a wrapper whose upstream rule is absent is not built, and so is reported
-// not found. A wrapper that reads types (ergana/unbound-method-outside-expect) is built only when a changed file's
-// config is typed (parserOptions.projectService or project), and turned on for those files only.
+// not found. A wrapper that reads types (ergana/unbound-method-outside-expect, ergana/no-non-null-assertion-on-values) is
+// built only when a changed file's config is typed (parserOptions.projectService or project), and turned on for those
+// files only.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";

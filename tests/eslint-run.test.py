@@ -7,7 +7,7 @@ tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
 Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
 warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
 (pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript and RGAA packs' on their bench cases
-(unbound-method's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
+(the TypeScript pack's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
 import json
@@ -183,8 +183,11 @@ TS = ("import tseslint from 'typescript-eslint';\n"
       "export default tseslint.config(tseslint.configs.base, {files: ['**/*.ts', '**/*.tsx']%s});\n")
 TYPED = TS % ", languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}}"
 NON_NULL, UNBOUND = "ergana/no-non-null-assertion-on-values", "ergana/unbound-method-outside-expect"
-UNBOUND_FOUND = [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad-generic.ts", 10),
-                 ("web/unbound-bad-generic.ts", 11), ("web/unbound-bad.ts", 10)]
+UNBOUND_FOUND = [("web/unbound-bad-class-expression.ts", 8), ("web/unbound-bad-component.tsx", 10),
+                 ("web/unbound-bad-generic.ts", 10), ("web/unbound-bad-generic.ts", 11), ("web/unbound-bad.ts", 10)]
+# React's types, as @types/react declares a ref: a field null until set that the project's code cannot remodel
+write(os.path.join(MODULES, "@types", "react", "index.d.ts"),
+      "export interface RefObject<T> {\n  current: T | null;\n}\nexport declare function useRef<T>(initial: null): RefObject<T>;\n")
 
 
 def ts_repo(config):
@@ -203,28 +206,27 @@ def found_in(r):
 
 typed = ts_repo(TYPED)
 r = run_rules(typed, [NON_NULL])
-check("no-non-null-assertion-on-values: a field a variant may lack fails (optional, | undefined, .tsx), its 8 edge cases"
-      " (a React ref's current, DOM values) and good pass",
-      r.get("outcome") == "failed" and found_in(r) == [("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-undefined.ts", 8),
-                                                        ("web/non-null-bad.ts", 9), ("web/non-null-bad.ts", 11)], r)
+check("no-non-null-assertion-on-values: a field a variant may lack fails (optional, | undefined, the project's own"
+      " | null, a constrained type parameter, .tsx), its 8 edge cases (a React ref's current, DOM values) and good pass",
+      r.get("outcome") == "failed" and found_in(r) == [
+          ("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-null.ts", 5), ("web/non-null-bad-null.ts", 10),
+          ("web/non-null-bad-null.ts", 13), ("web/non-null-bad-undefined.ts", 8), ("web/non-null-bad.ts", 9),
+          ("web/non-null-bad.ts", 11)], r)
 r = run_rules(typed, [UNBOUND])
-check("unbound-method-outside-expect: a detached class method fails (.ts, .tsx, generic, destructured), expect(),"
+check("unbound-method-outside-expect: a detached class method fails (.ts, .tsx, generic, class expression, destructured), expect(),"
       " reattached, props and object-literal methods and good pass",
       r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
 r = run_rules(typed, [NON_NULL, UNBOUND, "@typescript-eslint/no-explicit-any"])
 check("both wrappers in one check beside an upstream rule: both findings",
-      r.get("outcome") == "failed" and len(found_in(r)) == 8, r)
+      r.get("outcome") == "failed" and len(found_in(r)) == 12, r)
 
 untyped = ts_repo(TS % "")
 r = run_rules(untyped, [UNBOUND])
 check("unbound-method-outside-expect without a typed config is not run (tool_missing), never passed nor a crash",
       r.get("outcome") == "tool_missing", r)
 r = run_rules(untyped, [NON_NULL])
-check("no-non-null-assertion-on-values without a typed config runs on names alone: a ref's current and DOM values too",
-      r.get("outcome") == "failed" and found_in(r) == [
-          ("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-undefined.ts", 8), ("web/non-null-bad.ts", 9),
-          ("web/non-null-bad.ts", 11), ("web/non-null-edge-dom.ts", 3), ("web/non-null-edge-dom.ts", 7),
-          ("web/non-null-edge-ref.tsx", 9)], r)
+check("no-non-null-assertion-on-values without a typed config is not run (tool_missing): names alone cannot tell a"
+      " ref's current or a DOM value from a variant's field", r.get("outcome") == "tool_missing", r)
 
 
 # typescript-eslint scoped to TypeScript files, its parserOptions on every file: a .js file (espree) gets no types

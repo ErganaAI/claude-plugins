@@ -9,7 +9,7 @@
 // It imports nothing: the caller passes eslint-plugin-react-hooks, @eslint-react/eslint-plugin, ESLint's builtinRules
 // (eslint/use-at-your-own-risk), @typescript-eslint/eslint-plugin and eslint-plugin-jsx-a11y, the project's own.
 // ergana/button-has-associated-label reads 5 levels deep (control-has-associated-label's depth) unless its options say
-// otherwise. unbound-method-outside-expect reads types (typescript-eslint's unbound-method does): it is built only when
+// otherwise. unbound-method-outside-expect and no-non-null-assertion-on-values read types: each is built only when
 // typeChecked says the files it runs on have a typed config (parserOptions.projectService or project). A wrapper whose
 // upstream rule is absent (a plugin not given, an older version without that rule, no type information) is left out of
 // the plugin, so its id is unknown and the check that names it reports it as not run, never as passed.
@@ -258,25 +258,33 @@ const fieldOfNames = (node) => {
   return n.type === "Identifier" || n.type === "ThisExpression";
 };
 
-// A field a variant may lack: fieldOfNames, and, when the file has types, a declared property that
-// is optional or holds undefined. Not one that is only null until set (a React ref's current, an
-// event's currentTarget, an input's form), nor an index signature's lookup (an element's dataset).
+// A field a variant may lack: fieldOfNames, declared optional or holding undefined, or holding null
+// where the project declares it (its own types are what the item asks to remodel). Not a field only
+// a library declares null until set (a React ref's current, an event's currentTarget, an input's
+// form), nor an index signature's lookup (an element's dataset). It reads types: names alone cannot
+// tell those apart, so it runs only on files with a typed config.
 const missingField = (node, context) => {
-  if (!fieldOfNames(node)) return false;
   const services = context.sourceCode.parserServices;
-  if (!services?.program) return true;
+  if (!fieldOfNames(node) || !services?.program) return false;
   const n = node.type === "ChainExpression" ? node.expression : node;
   const symbol = services.getSymbolAtLocation(n.property);
   if (!symbol?.declarations?.length) return false;
   if (symbol.declarations.some((decl) => decl.questionToken)) return true;
-  const checker = services.program.getTypeChecker();
+  const program = services.program;
+  const checker = program.getTypeChecker();
   const type = checker.getTypeOfSymbol(symbol);
-  const undef = checker.getUndefinedType();
-  return type === undef || (type.isUnion() && type.types.includes(undef));
+  const base = checker.getBaseConstraintOfType(type) ?? type;
+  const parts = base.isUnion() ? base.types : [base];
+  if (parts.includes(checker.getUndefinedType?.())) return true;
+  const own = symbol.declarations.some((decl) => {
+    const file = decl.getSourceFile();
+    return !program.isSourceFileDefaultLibrary(file) && !file.fileName.includes("/node_modules/");
+  });
+  return own && parts.includes(checker.getNullType?.());
 };
 
-// The method unbound-method reports (a.m, or m in const { m } = a) is a class's own, never one an
-// interface, a props type or an object literal declares.
+// The method unbound-method reports (a.m, or m in const { m } = a) is a class's own (declared or
+// expression), never one an interface, a props type or an object literal declares.
 const classMethod = (node, context) => {
   const services = context.sourceCode.parserServices;
   const checker = services.program.getTypeChecker();
@@ -286,8 +294,17 @@ const classMethod = (node, context) => {
     const type = services.getTypeAtLocation(node.parent.parent);
     symbols = (type.isUnion() ? type.types : [type]).map((t) => t.getProperty(node.name));
   }
-  return symbols.some((s) => s?.declarations?.some((decl) => checker.getTypeAtLocation(decl.parent).isClass()));
+  return symbols.some((s) => s?.declarations?.some((decl) => {
+    const owner = decl.parent.symbol; // the class, interface, type literal or object literal declaring it
+    return !!owner && checker.getDeclaredTypeOfSymbol(owner).isClass();
+  }));
 };
+
+// A typescript-eslint rule a wrapper runs only where a typed config gives it types (eslint-run.mjs
+// reads requiresTypeChecking), and leaves out without one, so its check is reported not run.
+const typedOnly = (rule, typeChecked) => rule && typeChecked
+  ? { ...rule, meta: { ...rule.meta, docs: { ...rule.meta?.docs, requiresTypeChecking: true } } }
+  : undefined;
 
 // The RGAA pack's jsx-a11y rules. An element whose content or label comes from elsewhere: a render
 // prop (`render={<a href="#" />}`, `render={(p) => <a {...p} />}`), which the parent component
@@ -720,7 +737,8 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
       return !expected && !reattached && classMethod(d.node, context);
     }],
     // no-non-null-assertion, only on a field a variant may lack (shape.radius!).
-    "no-non-null-assertion-on-values": [ts["no-non-null-assertion"], (d, context) => missingField(d.node?.expression, context)],
+    "no-non-null-assertion-on-values": [typedOnly(ts["no-non-null-assertion"], typeChecked),
+      (d, context) => missingField(d.node?.expression, context)],
     // The RGAA pack (eslint-plugin-jsx-a11y), each rule where the code can show the fault.
     "anchor-has-content": [a11y["anchor-has-content"], (d) => !filledElsewhere(d.node)],
     "heading-has-content": [a11y["heading-has-content"], (d) => !filledElsewhere(d.node)],
