@@ -160,7 +160,7 @@ has agent-id-record-step "$(sub a6fef1ed3ba23feb1 record_step '{"session_id":"x"
   '"agent_id":"a6fef1ed3ba23feb1"'
 # The change tools carry a subagent's agent_id too (Q59, 2 Dec 2026): the Sessions page folds a subagent and
 # the plan it drives from the change's events, even when it edits another repository or only through Bash.
-for tool in open_change report_change abandon_change; do
+for tool in report open_change report_change abandon_change; do
   has "agent-id-$tool" "$(sub a6fef1ed3ba23feb1 $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" \
     '"agent_id":"a6fef1ed3ba23feb1"'
   hasnt "agent-id-$tool-typed" "$(sub a6fef1ed3ba23feb1 $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" evil

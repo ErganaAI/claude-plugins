@@ -150,7 +150,7 @@ python3 - "$here/plugins/ergana/hooks/hooks.json" "$here/plugins/ergana/agents/c
 import json, re, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]
 tools = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent", "subagent_stop",
-         "report_step", "next_step", "record_step", "open_change", "report_change", "abandon_change", "get_messages",
+         "report_step", "next_step", "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages",
          "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks"]
 entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
 bad = []
@@ -168,7 +168,7 @@ for tool in tools:
 copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__report_step")]
 prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
-            "record_step", "open_change", "report_change", "abandon_change", "get_messages"]
+            "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
 else:

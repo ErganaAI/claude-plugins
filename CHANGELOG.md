@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.37.1 (2026-12-22)
+
+- Several reports your agent sends in one call keep the subagent that sent them, as when sent one by one.
+
 ## 0.37.0 (2026-12-18)
 
 - Ergana asks for the rules check once, when a change lands (its pull request is ready, or the work is finished without one): a stop while you work no longer costs your agent a turn.
