@@ -689,7 +689,8 @@ function resolve(spec, dir) {
 
 // ---- file predicates: a compiled predicate is (file) -> true, false or null (unknown) ----
 // `has` is unknown when no node matches but one may, `lacks` and `not` keep unknown, `all` and `any` are three-valued,
-// and a file is checked only when every `where` predicate is true. `modules` and `importers` hold only when proven.
+// `modules` and `importers` are unknown when an unknown decides them, and a file is checked only when every `where`
+// predicate is true.
 // The folders between the checked folder and a file; none for a file at the folder's root (as pack-checks.py).
 function segments(file) {
   const rel = path.relative(folder, path.dirname(file));
@@ -739,22 +740,31 @@ function predicate(pred) {
 }
 
 // True when every module the file renders (or imports), followed `depth` modules deep, lacks `lacks`: a module
-// `trusted` names is not followed, one `stop` holds for ends its branch, a package or a module it cannot resolve
-// inside the folder, an unparsable code file, a module that may hold `lacks` (unknown) or a chain past the depth makes
-// it false. A file without a code extension (an image, a stylesheet, JSON) is a leaf and holds.
+// `trusted` names is not followed, one `stop` holds for ends its branch. A module that holds `lacks`, a package or a
+// module it cannot resolve inside the folder, an unparsable code file or a chain past the depth makes it false. With
+// none of those, a module that may hold `lacks`, or a branch an unknown `stop` may have ended, makes it unknown (null).
+// A file without a code extension (an image, a stylesheet, JSON) is a leaf and holds.
 function modules(arg) {
   const lacks = query(arg.lacks);
   const trusted = arg.trusted ? str(arg.trusted) : () => false;
   const stop = arg.stop ? predicate(arg.stop) : () => false;
   return (root) => {
-    const seen = new Set();
+    // A file's verdict, kept so a second branch reaching it gets the same one (true while it is being walked: a cycle).
+    const seen = new Map();
     const clean = (file, depth) => {
-      if (seen.has(file)) return true;
-      seen.add(file);
+      if (seen.has(file)) return seen.get(file);
+      seen.set(file, true);
+      const verdict = walkModule(file, depth);
+      seen.set(file, verdict);
+      return verdict;
+    };
+    const walkModule = (file, depth) => {
       if (!CODE.test(file)) return true;
       const f = info(file);
       if (!f) return false;
-      if (depth > 0 && has(f, lacks) !== false) return false;
+      const self = depth > 0 ? values.not3(has(f, lacks)) : true;
+      if (self === false) return false;
+      const branches = [self];
       const specs = arg.follow === "imported" ? [...new Set([...f.imports.values()].map((i) => i.from))] : f.rendered;
       for (const spec of specs) {
         if (trusted(spec)) continue;
@@ -762,11 +772,15 @@ function modules(arg) {
         if (!where.local || !where.file) return false;
         const child = realOrNull(where.file);
         if (!child) return false;
-        if (CODE.test(child) && stop(child) === true) continue;
-        if (depth >= arg.depth) return false;
-        if (!clean(child, depth + 1)) return false;
+        const stopped = CODE.test(child) ? stop(child) : false;
+        if (stopped === true) continue;
+        const below = depth >= arg.depth ? false : clean(child, depth + 1);
+        // An unknown `stop` may have ended the branch: what lies below it can no longer make the file false.
+        const branch = stopped === null ? (below === true ? true : null) : below;
+        if (branch === false) return false;
+        branches.push(branch);
       }
-      return true;
+      return values.and3(branches);
     };
     return clean(root, 0);
   };
@@ -808,28 +822,43 @@ function importersIndex() {
 }
 
 // True when a file `reaches` holds for imports this one, directly or through files `through` holds for, `depth`
-// files deep (0: directly); an unknown `reaches` or `through` does not hold.
+// files deep (0: directly). With no such chain, one that goes through a file `through` may hold for, or ends at a
+// file `reaches` may hold for, makes it unknown (null); else false.
 function importers(arg) {
   const reaches = predicate(arg.reaches);
   const through = arg.through ? predicate(arg.through) : () => true;
   return (root) => {
     const all = importersIndex();
-    const seen = new Set([root]);
-    let level = [root];
+    // A file reached -> whether a certain chain reaches it; one first reached through an unknown is walked again
+    // once a certain chain reaches it.
+    const certain = new Map([[root, true]]);
+    const verdicts = new Map();
+    const verdict = (from) => {
+      if (!verdicts.has(from)) {
+        const t = through(from);
+        verdicts.set(from, { through: t, reaches: t === false ? false : reaches(from) });
+      }
+      return verdicts.get(from);
+    };
+    let unknown = false;
+    let level = [[root, true]];
     for (let depth = 0; depth <= arg.depth && level.length; depth++) {
       const next = [];
-      for (const file of level) {
+      for (const [file, sure] of level) {
         for (const from of all.get(file) || []) {
-          if (seen.has(from)) continue;
-          seen.add(from);
-          if (through(from) !== true) continue;
-          if (reaches(from) === true) return true;
-          next.push(from);
+          const v = verdict(from);
+          if (v.through === false) continue;
+          const chain = sure && v.through === true;
+          if (v.reaches === true && chain) return true;
+          if (v.reaches !== false) unknown = true;
+          if (certain.has(from) && (certain.get(from) || !chain)) continue;
+          certain.set(from, chain);
+          next.push([from, chain]);
         }
       }
       level = next;
     }
-    return false;
+    return unknown ? null : false;
   };
 }
 

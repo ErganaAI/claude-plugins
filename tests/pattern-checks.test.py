@@ -1069,6 +1069,33 @@ for what, rule, code, want in (
     got = probe(code, rule)
     check("unknown under lacks: where %s on %s is %s" % (what, code, "reported" if want else "not reported"), got is want, got)
 
+# `modules` and `importers` keep an unknown: under `not`, a module or importer that may hold BLANK leaves A undecided,
+# while one that certainly holds it still decides
+def probe_files(files, report, checked="A.tsx"):
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    for name, code in files.items():
+        write(os.path.join(folder, name), code + "\n")
+    p = engine(folder, report, [checked])
+    return p.returncode == 1 if p.returncode in (0, 1) else p.returncode
+
+
+NOT_MODULES = where({"node": {"jsx": {}}}, {"not": {"modules": {"follow": "rendered", "depth": 1, "lacks": BLANK}}})
+NOT_IMPORTERS = where({"node": {"jsx": {}}}, {"not": {"importers": {"depth": 0, "reaches": {"lacks": BLANK}}}})
+RENDERS_CHILD = 'import Child from "./Child"\nexport default () => <Child />'
+for what, rule, files, want in (
+        ("not modules, a child that may hold target _blank", NOT_MODULES,
+         {"A.tsx": RENDERS_CHILD, "Child.tsx": 'export default (props) => <a target="_blank" {...props} />'}, False),
+        ("not modules, a child that holds target _blank", NOT_MODULES,
+         {"A.tsx": RENDERS_CHILD, "Child.tsx": 'export default () => <a target="_blank" />'}, True),
+        ("not importers, an importer that may hold target _blank", NOT_IMPORTERS,
+         {"A.tsx": "export default () => <i />",
+          "P.tsx": 'import A from "./A"\nexport default (props) => <a target="_blank" {...props}><A /></a>'}, False),
+        ("not importers, an importer that holds target _blank", NOT_IMPORTERS,
+         {"A.tsx": "export default () => <i />",
+          "P.tsx": 'import A from "./A"\nexport default () => <a target="_blank"><A /></a>'}, True)):
+    got = probe_files(files, rule)
+    check("unknown under lacks: %s is %s" % (what, "reported" if want else "not reported"), got is want, got)
+
 # The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
 # outside this repository: the orchestrating session runs it, it is not part of this file.
 
