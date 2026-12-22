@@ -329,11 +329,13 @@ const charge = (n, tick) => {
 };
 
 // The test of a B: (facts) -> bool.
-function factsTest(b) {
+function factsTest(b, tick) {
   const flags = ["has_comma", "has_space", "untyped_variable", "joined_selector"].filter((k) => k in b);
   const lists = ["names", "units"].filter((k) => k in b).map((k) => [k, new Set(b[k].some || []), new Set(b[k].none || []), "some" in b[k]]);
   // The value's few names are looked up in the rule's sets: the work follows the code's value, never the lists' length.
+  // Each name costs a step, charged before the loop looks at any.
   const hit = (found, set) => {
+    charge(found.size, tick);
     for (const n of found) if (set.has(n)) return true;
     return false;
   };
@@ -344,11 +346,11 @@ function factsTest(b) {
 const bracketOfToken = (tok) => (tok.bracket === undefined ? (tok.bracket = bracketOf(tok.utility)) : tok.bracket);
 const variantValues = (tok) => (tok.variantFacts ??= tok.variants.filter((x) => x[0] === "[" && x.endsWith("]")).map(valueFacts));
 
-function tokenTest(t) {
+function tokenTest(t, tick) {
   const utility = t.utility ? new Set(t.utility) : null;
   const root = t.root ? new Set(t.root) : null;
-  const value = t.value ? factsTest(t.value) : null;
-  const variantValue = t.variant_value ? factsTest(t.variant_value) : null;
+  const value = t.value ? factsTest(t.value, tick) : null;
+  const variantValue = t.variant_value ? factsTest(t.variant_value, tick) : null;
   const v = t.variants;
   const some = v && typeof v === "object" && v.some ? new Set(v.some) : null;
   const exactly = v && typeof v === "object" && v.exactly ? v.exactly : null;
@@ -369,7 +371,7 @@ function tokenTest(t) {
 }
 
 function classesTest(list, tick) {
-  const conds = list.map((c) => ({ test: tokenTest(c.token), present: c.present !== false }));
+  const conds = list.map((c) => ({ test: tokenTest(c.token, tick), present: c.present !== false }));
   return (e) => {
     charge(conds.length * e.tokens.length, tick);
     return conds.map((c) => e.tokens.some(c.test) === c.present).every(Boolean);

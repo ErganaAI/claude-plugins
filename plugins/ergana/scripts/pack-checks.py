@@ -344,9 +344,11 @@ def _token_ok(t, eng):
     return ("utility" not in t or _names(t["utility"])) and variants_ok and _flag(t.get("important", False))
 
 
-def _classes_ok(v, eng):
-    """[{token, present?}]: what an element's class tokens hold, or lack."""
-    return _list(v, lambda c: _shape(c, ("token",), ("present",)) and _token_ok(c["token"], eng) and _flag(c.get("present", True)))
+def _classes_ok(v, eng, absent=True):
+    """[{token, present?}]: what an element's class tokens hold, or lack. An attr matcher's classes only hold
+    (absent=False): the attribute is looked at for what it has, a lacking one is the element's to say."""
+    return _list(v, lambda c: _shape(c, ("token",), ("present",)) and _token_ok(c["token"], eng) and _flag(c.get("present", True))
+                 and (absent or c.get("present", True)))
 
 
 def _relation_ok(v, eng, stop=False):
@@ -418,7 +420,7 @@ def _node_ok(q, lang, d, eng):
     if op == "attr":
         return _shape(a, (), ("name", "tag", "value", "is") + (("classes",) if lang == "js" and eng >= 5 else ())) \
             and all(s(a[k]) for k in ("name", "tag") if k in a) and a.get("value", "none") in kinds \
-            and ("is" not in a or _value(a["is"], 1)) and ("classes" not in a or _classes_ok(a["classes"], eng))
+            and ("is" not in a or _value(a["is"], 1)) and ("classes" not in a or _classes_ok(a["classes"], eng, absent=False))
     if op == "child":
         return _shape(a, ("value",)) and a["value"] in kinds
     if op == "identifier":
