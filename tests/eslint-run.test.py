@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""An ESLint check of the rule packs run by pack-checks.py through pack-checks/eslint-run.mjs, with the real ESLint of
+tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
+
+    python3 tests/eslint-run.test.py
+
+Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
+warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
+(pack-checks/eslint-ergana.mjs) run on the project's files; a rule defined nowhere is not run, never passed; an ESLint
+without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CHECKS = os.path.join(ROOT, "plugins", "ergana", "scripts", "pack-checks.py")
+RUNNER = os.path.join(ROOT, "plugins", "ergana", "scripts", "pack-checks", "eslint-run.mjs")
+TMP = os.path.realpath(tempfile.mkdtemp())
+HOME = os.path.join(TMP, "home")
+os.mkdir(HOME)
+ENV = {"PATH": os.environ["PATH"], "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null"}
+FLAGS = ["--format", "json", "--max-warnings", "0", "--no-fix"]
+CONFIG = ("export default [{files: ['**/*.js'], linterOptions: {reportUnusedDisableDirectives: 'error'},\n"
+          "  rules: {'no-unused-vars': 'error', 'no-console': 'warn', eqeqeq: 'error'}}]\n")
+failed = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("ok   " + name)
+    else:
+        print("FAIL %s: %s" % (name, str(detail)[:900]))
+        failed.append(name)
+
+
+def sh(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=True, env=ENV).stdout
+
+
+def git(top, *args):
+    return sh("git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args)
+
+
+def write(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def repo(node_modules, lockfile="package-lock.json", extra=None):
+    """A checkout with web/ (CONFIG, its node_modules made by `node_modules`) on main, pushed, then a branch."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    bare = top + ".git"
+    sh("git", "init", "-q", "--bare", "-b", "main", bare)
+    sh("git", "init", "-q", "-b", "main", top)
+    base = {".gitignore": "node_modules\n", "web/package.json": '{"name": "web", "private": true}\n',
+            "web/" + lockfile: "{}\n", "web/eslint.config.mjs": CONFIG}
+    base.update(extra or {})
+    for rel, text in base.items():
+        write(os.path.join(top, rel), text)
+    node_modules(os.path.join(top, "web", "node_modules"))
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "base")
+    git(top, "remote", "add", "origin", bare)
+    git(top, "push", "-q", "-u", "origin", "main")
+    git(top, "checkout", "-q", "-b", "feat")
+    return top
+
+
+def change(top, rel, text):
+    write(os.path.join(top, rel), text)
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "change")
+
+
+def run_rules(top, rules, env=None):
+    check_ = {"pack": "react", "check_id": "eslint-react", "kind": "tool", "tool": "eslint", "result": "eslint_json",
+              "folders": ["web"], "rule_filter": rules}
+    payload = {"top": top, "session_top": top, "checks": [check_], "budget": 120}
+    p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
+                       env=env or ENV, cwd=top, timeout=300)
+    try:
+        return (json.loads(p.stdout).get("results") or [{}])[0]
+    except ValueError:
+        return {"error": p.stdout + p.stderr}
+
+
+def found(r):
+    return sorted((f["rule_id"], f["line"]) for f in r.get("findings", []))
+
+
+TOOLS = os.path.join(TMP, "pack-tools")
+shutil.copytree(os.path.join(ROOT, "tests", "fixtures", "pack-tools"), TOOLS)
+ci = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=TOOLS, capture_output=True,
+                    text=True, env=dict(os.environ, HOME=HOME))
+if ci.returncode != 0:
+    if os.environ.get("CI"):
+        check("npm ci of tests/fixtures/pack-tools", False, ci.stderr[-500:])
+    else:
+        print("skip: npm ci of tests/fixtures/pack-tools failed (%s)" % ci.stderr.strip()[-200:])
+        sys.exit(0)
+MODULES = os.path.join(TOOLS, "node_modules")
+
+top = repo(lambda nm: os.symlink(MODULES, nm))
+change(top, "web/a.js", "const unused = 1;\nconsole.log(1 == 2);\n")
+cli = subprocess.run(["npm", "exec", "--no", "--", "eslint"] + FLAGS + ["--", "a.js"], cwd=os.path.join(top, "web"),
+                     capture_output=True, text=True, env=ENV)
+want = sorted((m["ruleId"], m["line"]) for m in json.loads(cli.stdout)[0]["messages"] if m["ruleId"] == "eqeqeq")
+r = run_rules(top, ["eqeqeq"])
+check("one rule gives the CLI call's findings for it, and only them",
+      r.get("outcome") == "failed" and found(r) == want == [("eqeqeq", 2)], (r, want, cli.stderr))
+r = run_rules(top, [])
+check("an empty rule list runs the whole config",
+      r.get("outcome") == "failed" and found(r) == [("eqeqeq", 2), ("no-console", 2), ("no-unused-vars", 1)], r)
+r = run_rules(top, ["no-console"])
+check("a warning fails the check", r.get("outcome") == "failed" and found(r) == [("no-console", 2)], r)
+r = run_rules(top, ["no-unused-vars", "no-such-rule"])
+check("a finding beside a rule defined nowhere stays failed", r.get("outcome") == "failed"
+      and found(r) == [("no-unused-vars", 1)], r)
+change(top, "web/a.js", "export const a = 1;\n")
+r = run_rules(top, ["eqeqeq", "no-console"])
+check("a clean file on core rules passes", r.get("outcome") == "passed" and r.get("exit_code") == 0, r)
+
+change(top, "web/a.js", "// eslint-disable-next-line no-console\nconsole.log(1);\nexport const y = 2; // eslint-disable-line\n")
+r = run_rules(top, ["eqeqeq"])
+check("eslint-disable comments for rules that do not run are no finding and exit 0",
+      r.get("outcome") == "passed" and r.get("exit_code") == 0, r)
+
+for rules in (["no-such-rule"], ["react-hooks/purity"], ["ergana/hooks-static"], ["ergana/no-such-wrapper"]):
+    r = run_rules(top, rules)
+    check("%s, defined nowhere, is not run (tool_missing)" % rules[0], r.get("outcome") == "tool_missing", r)
+
+change(top, "web/a.js", "export const z = [1].map((x) => { x; });\n")
+r = run_rules(top, ["ergana/array-callback-return-map"])
+check("an ergana/* rule (eslint-ergana.mjs) fires on the project's files",
+      r.get("outcome") == "failed" and found(r) == [("ergana/array-callback-return-map", 1)], r)
+r = run_rules(top, ["ergana/array-callback-return-map", "ergana/hooks-static"])
+check("an ergana/* rule whose plugin is absent beside one that fires: the finding stays",
+      r.get("outcome") == "failed" and found(r) == [("ergana/array-callback-return-map", 1)], r)
+
+
+def old_eslint(nm):
+    """An ESLint module with no flat config for eslint-run.mjs; .bin/eslint is the real CLI, for the fallback."""
+    write(os.path.join(nm, "eslint", "package.json"), '{"name": "eslint", "main": "index.js"}\n')
+    write(os.path.join(nm, "eslint", "index.js"), "exports.ESLint = class ESLint {};\n")
+    os.makedirs(os.path.join(nm, ".bin"))
+    os.symlink(os.path.join(MODULES, ".bin", "eslint"), os.path.join(nm, ".bin", "eslint"))
+
+
+old = repo(old_eslint)
+change(old, "web/a.js", "const unused = 1;\nconsole.log(1 == 2);\n")
+r = run_rules(old, ["eqeqeq"])
+check("an ESLint without flat config falls back to the CLI call, same findings",
+      r.get("outcome") == "failed" and found(r) == [("eqeqeq", 2)], r)
+change(old, "web/a.js", "export const a = 1;\n")
+r = run_rules(old, ["eqeqeq", "ergana/array-callback-return-map"])
+check("on the CLI fallback an ergana/* rule is not run, never passed", r.get("outcome") == "tool_missing", r)
+
+# Yarn PnP: no node_modules, a .pnp.cjs; a fake yarn logs what it is given
+BIN = os.path.join(TMP, "bin")
+LOG = os.path.join(TMP, "yarn.log")
+write(os.path.join(BIN, "yarn"), '#!/bin/sh\nfor a in "$@"; do echo "$a"; done >"%s"\necho "[]"\n' % LOG)
+os.chmod(os.path.join(BIN, "yarn"), 0o755)
+pnp = repo(lambda nm: None, lockfile="yarn.lock", extra={"web/.pnp.cjs": "// pnp\n"})
+change(pnp, "web/a.js", "export const a = 1;\n")
+r = run_rules(pnp, ["eqeqeq"], env=dict(ENV, PATH=BIN + os.pathsep + ENV["PATH"]))
+with open(LOG) as f:
+    args = f.read().split("\n")[:-1]
+check("Yarn PnP runs eslint-run.mjs with `yarn node`", args == ["node", RUNNER, "--", "a.js"]
+      and r.get("outcome") == "passed", (args, r))
+
+print()
+if failed:
+    print("FAILED: " + ", ".join(failed))
+    sys.exit(1)
+print("all ok")

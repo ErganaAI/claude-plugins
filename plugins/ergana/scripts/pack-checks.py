@@ -22,7 +22,10 @@ the hook's environment minus every ERGANA_* variable, its output cut at 1 MB, an
 as its time limit. Python 3.9, standard library only.
 
 Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs .vue and .css files, a .css file only where the project's config
-lints CSS) through the folder's package manager; Ruff
+lints CSS) with the project's own ESLint: pack-checks/eslint-run.mjs runs only the check's rule_filter rules (all of
+the config's when it is empty), and the React pack's `ergana/*` wrappers of pack-checks/eslint-ergana.mjs; with an ESLint
+it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
+and the `ergana/*` rules are not run. A rule that runs on no file (unknown, its plugin absent) is `tool_missing`; Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
@@ -195,6 +198,7 @@ TOKEN_VARIANTS = ("none", "any")
 CLASS_KEYS = ("classes", "parent", "earlier", "later")
 ENGINE_JS = os.path.join(HERE, "pack-checks", "pattern-engine.mjs")
 ENGINE_SQL = os.path.join(HERE, "pack-checks", "sql-engine.mjs")
+ESLINT_RUN = os.path.join(HERE, "pack-checks", "eslint-run.mjs")
 
 
 def _text(v):
@@ -806,13 +810,13 @@ def folder_of(top, folder):
     return real if inside(real, top) and os.path.isdir(real) else None
 
 
-def find_tool(top, folder, relative):
+def find_tool(top, folder, relative, executable=True):
     """The executable `relative` (a path such as .venv/bin/ruff) in `folder` or the nearest parent of it up to the checkout
-    `top`, or None. Its real path may be outside the checkout (a symlinked .venv)."""
+    `top`, or None; any file with executable False. Its real path may be outside the checkout (a symlinked .venv)."""
     here = folder
     while inside(here, top):
         path = os.path.join(here, relative)
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+        if os.path.isfile(path) and (not executable or os.access(path, os.X_OK)):
             return path
         if here == top:
             break
@@ -1073,6 +1077,24 @@ def findings_of(kind, text, top, folder, rules):
     return found, fatal, not_linted
 
 
+def run_eslint(check, folder, top, files, deadline):
+    """(exit code, stdout, stderr, timed out, rules not run) of an ESLint check. With the project's ESLint installed
+    (node_modules/.bin/eslint in the folder or a parent, or Yarn PnP's .pnp.cjs), pack-checks/eslint-run.mjs runs only
+    the check's rules with it; it answers exit 3 when that ESLint has no flat config or ruleFilter, and the command line
+    runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run."""
+    manager = manager_of(folder, top)
+    pnp = manager == "yarn" and find_tool(top, folder, ".pnp.cjs", executable=False)
+    lead = ["yarn", "node"] if pnp else ["node"] if find_tool(top, folder, os.path.join("node_modules", ".bin", "eslint")) \
+        else None
+    if lead:
+        code, out, err, timed_out = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
+                                        json.dumps({"rules": check["rules"]}).encode())
+        if code != 3 or timed_out:
+            return code, out, err, timed_out, []
+    code, out, err, timed_out = run(command(check, manager, files), folder, deadline - time.monotonic())
+    return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
+
+
 def judge(check, code, out, err, top, folder):
     """(outcome, findings, finding_count) of a finished run: the count is after the rule filter, before the cap."""
     if code is None or code == 127:
@@ -1164,12 +1186,18 @@ def run_all(payload):
                 results.append(result)
                 continue
             given = json.dumps({"check_id": check["check_id"], "rule": check["rule"]}).encode() if pattern else None
-            code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left, given)
+            unrun = []
+            if check["tool"] == "eslint" and check["kind"] == "tool":
+                code, out, err, timed_out, unrun = run_eslint(check, folder, top, mine, deadline)
+            else:
+                code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left, given)
             if timed_out:
                 result["outcome"] = "timed_out"
                 exhausted = True
             else:
                 result["outcome"], result["findings"], result["finding_count"] = judge(check, code, out, err, top, folder)
+                if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
+                    result["outcome"] = "tool_missing"
                 if code is not None:
                     result["exit_code"] = code
             results.append(result)
