@@ -31,6 +31,7 @@ PS, BOOTF, HOSTF = (os.path.join(TMP, f) for f in ("ps.table", "boot", "host"))
 EMPTY_ROOT = os.path.join(TMP, "noproc")  # no /proc under it: the macOS path, on Linux too
 HOST, BOOT = "HOST-UUID-1", "BOOT-UUID-1"
 ME = 4242  # this session's Claude, in the fakes
+GONE = 5000000  # above any pid_max (Linux: 4194304, macOS: 99999): the fakes' other pids never exist on the host
 START = "Tue Dec 22 15:59:28 2026"
 failed = []
 
@@ -199,18 +200,18 @@ silent("own", p)
 # --- judgements -------------------------------------------------------------------------------------------------
 def judged(name, rows, want, **kw):
     fresh(rows)
-    put("old", 100, **kw)
+    put("old", GONE + 100, **kw)
     run("start")
     check(name, ended() == want, srv.calls)
 
 
-judged("alive: same start, nothing ended", [(100, "S", START)], [])
+judged("alive: same start, nothing ended", [(GONE + 100, "S", START)], [])
 check("alive: its record kept", "old" in records(), records())
-judged("pid reused: another start", [(100, "S", "Tue Dec 22 16:30:00 2026")], [("old", "process_gone")])
+judged("pid reused: another start", [(GONE + 100, "S", "Tue Dec 22 16:30:00 2026")], [("old", "process_gone")])
 check("pid reused: record deleted once ended", "old" not in records(), records())
 judged("pid gone", [], [("old", "process_gone")])
-judged("zombie", [(100, "Z", START)], [("old", "process_gone")])
-judged("reboot", [(100, "S", START)], [("old", "reboot")], boot="BOOT-UUID-0")
+judged("zombie", [(GONE + 100, "Z", START)], [("old", "process_gone")])
+judged("reboot", [(GONE + 100, "S", START)], [("old", "reboot")], boot="BOOT-UUID-0")
 # ps blind to a live process (a sandbox): the kernel still has its pid, so unknown, never gone.
 fresh()
 put("hidden", os.getpid())
@@ -222,7 +223,7 @@ judged("an empty host: unknown", [], [], host="")
 judged("another pid namespace: unknown", [], [], ns="pid:[4026532000]")
 
 fresh()
-put("old", 100)
+put("old", GONE + 100)
 os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
 p = run("start", PATH=BIN)  # no ps anywhere on PATH
 os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
@@ -231,14 +232,14 @@ check("ps missing: logged", os.path.exists(LOG), LOG)
 silent("ps missing", p)
 
 fresh()
-table([(100, "S", START)])  # ps answers without this session's own process: broken, or blind to it
-put("old", 100)
+table([(GONE + 100, "S", START)])  # ps answers without this session's own process: broken, or blind to it
+put("old", GONE + 100)
 run("start")
 check("ps without own process: nothing sent", srv.calls == [] and records() == ["old"], (srv.calls, records()))
 
 # French locale and Paris time: what one session writes, the next reads the same.
-fresh([(100, "S", START)])
-run("start", sid="fr", owner=100, LC_ALL="fr_FR.UTF-8", LANG="fr_FR.UTF-8", TZ="Europe/Paris")
+fresh([(GONE + 100, "S", START)])
+run("start", sid="fr", owner=GONE + 100, LC_ALL="fr_FR.UTF-8", LANG="fr_FR.UTF-8", TZ="Europe/Paris")
 srv.calls.clear()
 run("start")
 check("French locale: writer and reader agree, alive", ended() == [] and "fr" in records(), (srv.calls, records()))
@@ -314,12 +315,12 @@ check("the fake root is read only in tests", (record("own") or {}).get("host") !
 
 # --- records ----------------------------------------------------------------------------------------------------
 fresh()
-put("other", 100, workspace="globex")
+put("other", GONE + 100, workspace="globex")
 run("start")
 check("another workspace: not sent, kept", ended() == [] and "other" in records(), (srv.calls, records()))
 
 fresh()
-put("ancient", 100, at=time.time() - 31 * 86400, workspace="globex")
+put("ancient", GONE + 100, at=time.time() - 31 * 86400, workspace="globex")
 run("start")
 check("older than 30 days: dropped whatever its workspace, not sent", "ancient" not in records() and ended() == [],
       (records(), srv.calls))
@@ -327,7 +328,7 @@ check("older than 30 days: dropped whatever its workspace, not sent", "ancient" 
 fresh()
 now = time.time()
 for i in range(21):
-    put("s%02d" % i, 200 + i, at=now - 1000 + i)
+    put("s%02d" % i, GONE + 200 + i, at=now - 1000 + i)
 run("start")
 check("21 records: 20 sent, newest first", [s for s, _ in ended() or []] == ["s%02d" % i for i in range(20, 0, -1)], srv.calls)
 check("21 records: the oldest waits for the next start", "s00" in records() and "s20" not in records(), records())
@@ -346,8 +347,8 @@ fresh()
 answers = {"a_ended": "ended", "a_already": "already_ended", "a_mismatch": "mismatch", "a_notfound": "not_found",
            "a_notyours": "not_yours", "a_odd": "something_new", "a_missing": None}
 for i, sid in enumerate(answers):
-    put(sid, 300 + i)
-put("never_sent", 999, workspace="globex")
+    put(sid, GONE + 300 + i)
+put("never_sent", GONE + 999, workspace="globex")
 srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": answers[e["session_id"]]}
                                                    for e in a["ended"] if answers[e["session_id"]]]
                         + [{"session_id": "never_sent", "answer": "ended"}]}
@@ -359,7 +360,7 @@ check("answers: not_yours, an unknown answer and no answer keep", {"a_notyours",
 check("answers: a record not sent in this call is never touched", "never_sent" in left, left)
 
 fresh()
-put("crashed", 100)
+put("crashed", GONE + 100)
 seen = []
 
 
@@ -374,7 +375,7 @@ run("start")
 check("recent: re-sent once, then ended", seen == [["crashed"], ["crashed"]] and "crashed" not in records(), (seen, records()))
 
 fresh()
-put("crashed", 100)
+put("crashed", GONE + 100)
 srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": "recent"} for e in a["ended"]]}
 run("start")
 check("recent twice: two calls only, record kept", len(srv.calls) == 2 and "crashed" in records(), (srv.calls, records()))
@@ -382,7 +383,7 @@ check("recent twice: two calls only, record kept", len(srv.calls) == 2 and "cras
 # The session ends during the wait (SessionEnd deleted its record): its process is not sent again, the record
 # waits for the next start.
 fresh()
-put("crashed", 100)
+put("crashed", GONE + 100)
 srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": "recent"} for e in a["ended"]]}
 hook = json.dumps({"session_id": "own", "cwd": REPO, "hook_event_name": "SessionStart"})
 bg = subprocess.Popen([sys.executable, "-I", PROOF, "start", str(ME), "acme"], stdin=subprocess.PIPE,
@@ -399,7 +400,7 @@ check("recent, then the session ended: not sent again", len(srv.calls) == 1 and 
       (srv.calls, records()))
 
 fresh()
-put("old", 100)
+put("old", GONE + 100)
 srv.unknown = True
 p = run("start")
 check("unknown tool: everything kept, own not marked sent", {"old", "own"} <= set(records())
@@ -407,7 +408,7 @@ check("unknown tool: everything kept, own not marked sent", {"old", "own"} <= se
 silent("unknown tool", p)
 
 fresh()
-put("old", 100)
+put("old", GONE + 100)
 p = run("start", ERGANA_ORIGIN="http://127.0.0.1:9")  # nothing listens there
 check("unreachable: everything kept", {"old", "own"} <= set(records()) and (record("own") or {}).get("sent") is False,
       records())
@@ -415,7 +416,7 @@ silent("unreachable", p)
 
 # --- session events ---------------------------------------------------------------------------------------------
 fresh()
-put("own", 100, start="Mon Dec 21 09:00:00 2026")  # this session, resumed in a new Claude
+put("own", GONE + 100, start="Mon Dec 21 09:00:00 2026")  # this session, resumed in a new Claude
 run("start")
 rec = record("own") or {}
 check("resume: own record rewritten for the new process", rec.get("pid") == ME and rec.get("start") == START, rec)
