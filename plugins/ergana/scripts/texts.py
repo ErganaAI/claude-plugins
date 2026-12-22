@@ -221,6 +221,10 @@ MESSAGES = {
         "en": 'Ergana › rule pack checks cover the first 2,000 changed files only',
         "fr": 'Ergana › les vérifications des packs de règles ne couvrent que les 2 000 premiers fichiers modifiés',
     },
+    'hook.pack_files_unparsed': {
+        "en": "Ergana › SQL checks skipped files PostgreSQL's parser cannot read (another dialect, psql variables)",
+        "fr": "Ergana › les vérifications SQL ont ignoré des fichiers que le parseur de PostgreSQL ne sait pas lire (autre dialecte, variables psql)",
+    },
     'hook.redirected_request_not_followed': {
         "en": 'Ergana › redirected, request not followed',
         "fr": 'Ergana › réponse redirigée, requête non suivie',

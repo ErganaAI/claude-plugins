@@ -19,10 +19,11 @@
 //
 // The tree is libpg_query's JSON parse tree: a node is an object {Type: {field: value}}, Type a PostgreSQL parse node
 // (CreateStmt, ColumnDef, Constraint, FuncCall, A_Const...); a field holding its default (false, 0, "", an empty list)
-// is left out of it. The engine adds one field: on CREATE FUNCTION and DO whose language is sql or plpgsql, `body` =
-// {Body: {quote: "dollar"|"single", parsed: bool, stmts: [...]}}: the body's SQL statements, or libpg_query's
-// PLpgSQL_function tree, each of whose PLpgSQL_expr gets `stmts`, its SQL parsed. `parsed` is false when a part of the
-// body could not be parsed or bodies nest deeper than MAX_BODY_DEPTH.
+// is left out of it. The engine adds one field: on CREATE FUNCTION and DO whose body is one string (AS '...' or AS
+// $$...$$, never AS 'file', 'symbol'), `body` = {Body: {quote: "dollar"|"single", parsed: bool, stmts: [...]}}. In sql
+// or plpgsql, stmts are the body's SQL statements, or libpg_query's PLpgSQL_function tree, each of whose PLpgSQL_expr
+// gets `stmts`, its SQL parsed; `parsed` is false when a part of the body could not be parsed or bodies nest deeper
+// than MAX_BODY_DEPTH. In any other language the body is opaque text: parsed false, no stmts.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
@@ -37,15 +38,25 @@
 //       | {path: K, name: S}              only on a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
 //       | {path: K, present: bool}        a value is there (an empty list is not)
 //       | {path: K, count: {min?, max?}}  the number of items of the lists there
-//   H     {match: Q, same?: [[K, K]]}     a node inside this one (has: one at least; lacks: none) that matches and, for
-//                                         each pair, holds at its path a value this node holds at its own
-//   J     {match: Q, scope: "file"|"folder", same: [[K, K]]}   another node of the file, or of any .sql file of the
-//                                         folder, the same way (also: one at least; unless: none)
-//   K     [key...]: field names and node types walked into, a list on the way walked item by item
-//   S     lib/strings.mjs's matcher, on names only
+//   H     {match: Q, same?: [[K, K]], differs?: [[K, K]]}   a node inside this one (has: one at least; lacks: none)
+//                                         that matches and, for each `same` pair, holds at its path a value this node
+//                                         holds at its own; for each `differs` pair, both hold a value there and none
+//                                         of the other's is one of this node's (differs: in has only)
+//   J     {match: Q, scope: "file"|"folder", same: [[K, K]], differs?: [[K, K]]}   another node of the file, or of
+//                                         any .sql file of the folder, the same way (also: one at least; unless:
+//                                         none; differs: in also only)
+//   K     [step...]: a field name or node type walked into, a list on the way walked item by item; or an integer i,
+//         the item at position i of a list there (0 the first, -1 the last; none when the list is shorter, nothing
+//         on a value that is not a list)
+//   S     lib/strings.mjs's matcher, on names only: a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
+//         or in [L, "String", "sval"], L a name list (SQL_NAME_LISTS), integer steps aside
+// When the engine cannot tell (a value missing on either side of a `differs` pair, a position past a list's end), the
+// test is false: `differs` is refused in lacks and unless, so an unknown never reports.
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
 // inside it; else its statement's first line after blanks and comments. Exit 1 with findings (ESLint's JSON shape), 0
-// with none, 2 on an error (a limit hit, the parser failing, a pushed file it cannot read and no finding).
+// with none, 2 on an error (a limit hit, the parser failing, or pushed files it cannot read and none it can). A pushed
+// file the parser cannot read (another dialect, psql's :VAR) is skipped and never counts as checked; the answer's
+// stderr then says "skipped: N file(s) the parser cannot read".
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -409,7 +420,7 @@ function sourceOffsets(unit, start, escapes, value) {
 const BODY_LANGUAGES = new Set(["sql", "plpgsql"]);
 
 // When `raw` (a statement of the text `unit`, whose byte offsets `toFile` turns into the file's) is a CREATE FUNCTION or
-// DO statement in SQL or PL/pgSQL, parses its body into its `body` field.
+// DO statement with a one-string body, gives it its `body` field: parsed in SQL or PL/pgSQL, opaque in any other.
 function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   const w = wrapper(raw.stmt);
   if (!w || (w[0] !== "CreateFunctionStmt" && w[0] !== "DoStmt")) return;
@@ -421,7 +432,7 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   const language = lang ? String((lang.arg && lang.arg.String && lang.arg.String.sval) || "").toLowerCase()
     : type === "DoStmt" ? "plpgsql" : "";
   const items = as && as.arg ? (as.arg.List ? as.arg.List.items || [] : [as.arg]) : [];
-  if (!BODY_LANGUAGES.has(language) || items.length !== 1 || !items[0].String) return;
+  if (items.length !== 1 || !items[0].String) return;
   const source = items[0].String.sval || "";
   const at = typeof as.arg_location === "number" ? as.arg_location : -1;
   if (at < 0 || at >= unit.length) return;
@@ -429,7 +440,7 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
   const body = { quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
-  if (depth >= MAX_BODY_DEPTH) return;
+  if (!BODY_LANGUAGES.has(language) || depth >= MAX_BODY_DEPTH) return;
   if (language === "sql") {
     const inner = source.trim() ? parseSql(source) : [];
     if (!inner) return;
@@ -505,7 +516,10 @@ function at(obj, keys) {
     const next = [];
     for (const v of level) {
       spend();
-      if (Array.isArray(v)) {
+      if (typeof key === "number") {
+        const item = Array.isArray(v) ? v[key < 0 ? v.length + key : key] : undefined;
+        if (item !== undefined) next.push(item);
+      } else if (Array.isArray(v)) {
         for (const item of v) if (own(item, key)) next.push(item[key]);
       } else if (own(v, key)) {
         next.push(v[key]);
@@ -550,6 +564,18 @@ function shares(pairs, mine, other) {
   });
 }
 
+// True when, for each pair of paths, both nodes hold a value there and none the other holds is one this one holds.
+function differs(pairs, mine, other) {
+  return pairs.every(([a, b]) => {
+    const left = new Set(scalars(at(mine, a)));
+    const right = scalars(at(other, b));
+    return left.size > 0 && right.length > 0 && right.every((v) => {
+      spend();
+      return !left.has(v);
+    });
+  });
+}
+
 // A compiled query: (type, object, file) -> bool; every matcher it calls gets the file too.
 function query(q) {
   if (q.any) {
@@ -561,8 +587,9 @@ function query(q) {
   const inside = (list, want) => (list || []).map((h) => {
     const match = query(h.match);
     const same = h.same || [];
+    const diff = h.differs || [];
     return (obj, f) => {
-      for (const [t, o] of nodes(obj)) if (o !== obj && match(t, o, f) && shares(same, obj, o)) return want;
+      for (const [t, o] of nodes(obj)) if (o !== obj && match(t, o, f) && shares(same, obj, o) && differs(diff, obj, o)) return want;
       return !want;
     };
   });
@@ -574,6 +601,7 @@ function query(q) {
 function joins(list, want) {
   return (list || []).map((j) => {
     const match = query(j.match);
+    const diff = j.differs || [];
     const cache = new Map();
     const hits = (f) => {
       if (!cache.has(f)) {
@@ -585,7 +613,7 @@ function joins(list, want) {
     };
     return (obj, f) => {
       for (const other of j.scope === "file" ? [f] : folderFiles()) {
-        for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o)) return want;
+        for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o) && differs(diff, obj, o)) return want;
       }
       return !want;
     };
@@ -696,6 +724,7 @@ function run(rule, files) {
   const match = query(rule.report.node);
   const results = [];
   let unparsed = 0;
+  let checked = 0;
   const chosen = [];
   for (const file of files) {
     const real = realOrNull(path.resolve(folder, file));
@@ -709,6 +738,7 @@ function run(rule, files) {
       unparsed += 1;
       continue;
     }
+    checked += 1;
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
@@ -718,7 +748,7 @@ function run(rule, files) {
       results.push({ filePath: real, messages: [...seen].map((n) => ({ ruleId: null, severity: 2, line: n })) });
     }
   }
-  return { results, unparsed };
+  return { results, unparsed, checked };
 }
 
 // One check on its files: { code, out, err } as the engine's exit code, stdout and stderr (the header's).
@@ -743,10 +773,10 @@ function check(input, files) {
     return { code: 2, out: "", err: error instanceof Limit ? "capped: limit" : error instanceof RangeError ? "capped: depth" : "error: engine" };
   }
   for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
-  if (!outcome.results.length && outcome.unparsed) {
-    return { code: 2, out: "", err: "error: " + outcome.unparsed + " file(s) the parser cannot read" };
-  }
-  return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err: "" };
+  const unread = outcome.unparsed + " file(s) the parser cannot read";
+  if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + unread };
+  const err = outcome.unparsed ? "skipped: " + unread : "";
+  return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err };
 }
 
 let input;
