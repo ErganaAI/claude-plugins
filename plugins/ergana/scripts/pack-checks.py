@@ -1134,7 +1134,9 @@ def run_all(payload):
             continue
         pattern = check["kind"] == "pattern"
         # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
+        # (an sql check routes each file as its language's own checks do: .py by folder, the rest by package.json)
         ruff = check["tool"] == "ruff" or (pattern and check["rule"]["language"] == "python")
+        py_sql = pattern and check["rule"]["language"] == "sql"
         extensions = CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
             if pattern else EXTENSIONS[check["tool"]]
         pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
@@ -1148,7 +1150,8 @@ def run_all(payload):
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
             here = name.strip("/") or "."
             mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
-                    and (deepest(pack_folders, f) if ruff else home.get(f)) in ((here,) if ruff else (None, here))]
+                    and ((deepest(pack_folders, f) == here) if ruff or (py_sql and f.lower().endswith(LANGUAGES["python"]))
+                         else home.get(f) in (None, here))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if not mine:
                 continue
