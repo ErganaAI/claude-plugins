@@ -531,7 +531,7 @@ subprocess.run(["git", "-C", wt, "checkout", "-q", "fix/login"], check=True, env
 # The edit gate places a file under the root's own spelling: a symlink to the checkout, another letter case and a
 # `..` are all resolved, so the file is sent as git's top level plus its prefix, with that root's hash.
 def edit_path(path):
-    run(srv.origin, r, SUB, hook=dict(sub_edit, agent_id="a2", tool_input={"file_path": path}),
+    run(srv.origin, r, SUB, hook=dict(sub_edit, agent_id="spelling", tool_input={"file_path": path}),
         extra_env={"CLAUDE_PLUGIN_DATA": data})
     return last(srv)["body"]["params"]["arguments"]
 
