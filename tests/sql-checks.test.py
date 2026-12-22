@@ -533,6 +533,19 @@ for name, text, want in (("a.java", 'interface R {\n  @Query(value = "SELECT * F
                          ("a.rb", 'n = s.count(?")\nx = $" + y\nexecute("SELECT * FROM users")\n', 3)):
     got = run_code({name: text}, code_rule([name[1:]]), [name])
     check("code strings %s: an annotation, @ or a ?\" character does not hide the call" % name, got == (1, [(name, want)], ""), got)
+for name, text in (("a.php", '<?php\n$q = "SELECT * FROM users;\nfoo();\n'), ("a.go", 'package x\nvar q = "SELECT * FROM users"\n/* never closed\n'),
+                   ("a.rb", 'x = <<~SQL\n  SELECT * FROM users\n')):
+    got = run_code({name: text}, code_rule([name[1:]]), [name])
+    check("code strings %s: a string, comment or heredoc never closed makes the file unreadable, not a pass" % name,
+          got[0] == 2 and "cannot read" in got[2], got)
+got = run_code({"a.rb": 'avg = total /\n  count\nexecute("SELECT * FROM users")\nhalf = n / 2\n'}, code_rule([".rb"]), ["a.rb"])
+check("code strings a.rb: a / ending a line after a name divides, it opens no regex", got == (1, [("a.rb", 3)], ""), got)
+got = run_code({"a.kt": 'val q = "SELECT * FROM users ${f("}")\nfun g() {}\n'}, code_rule([".kt"]), ["a.kt"])
+check("code strings a.kt: an interpolation never closed makes the file unreadable", got[0] == 2 and "cannot read" in got[2], got)
+RB_HOLE = ('x = "#{t(\n  a, # the article\'s title\n)}"\nR = /\n  a \\/ b\n/x\nexecute("SELECT * FROM users")\n')
+got = run_code({"a.rb": RB_HOLE}, code_rule([".rb"]), ["a.rb"])
+check("code strings a.rb: a comment in an interpolation and a multi-line /x regex do not hide the call",
+      got == (1, [("a.rb", 7)], ""), got)
 got = run_code({"a.go": "package x\nvar _ = " + "db.Query(" * 200000 + '"SELECT 1"'}, code_rule([".go"]), ["a.go"])
 check("code strings: calls never closed stop at the node limit, not quadratic", got[0] == 2 and got[2] == "capped: limit", got)
 folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -555,6 +568,18 @@ except (ValueError, KeyError):
 check("one engine process runs several checks in their folders: same findings, a crashing check fails alone",
       p.returncode == 0 and got == [(1, [(os.path.join(folder, "a.go"), 6)], ""), (2, [], "error: engine"),
                                     (1, [(os.path.join(other, "b.sql"), 1)], "")], got)
+# Jobs of one process stay apart: each reads only its own folder and gets a fresh node budget (600 holds 20 statements,
+# not 40, so a budget carried over caps the second job).
+write(os.path.join(other, "t.sql"), "CREATE TABLE a (x int);\n" * 20)
+jobs = [{"check_id": "t%d" % i, "rule": TABLES, "folder": other, "files": ["t.sql"]} for i in range(3)]
+jobs.insert(1, {"check_id": "out", "rule": code_rule([".go"]), "folder": other,
+                "files": [os.path.join("..", os.path.basename(folder), "a.go")]})
+e = dict(ENV, ERGANA_PATTERN_LIMITS="600")
+p = subprocess.run(["node", ENGINE], input=json.dumps({"jobs": jobs}), capture_output=True, text=True, env=e, cwd=TMP,
+                   timeout=300)
+got = [(a["code"], a["err"]) for a in map(json.loads, p.stdout.splitlines())] if p.returncode == 0 else p.stderr
+check("one engine process: a job never reads another job's folder, and each starts with its own node budget",
+      got == [(1, ""), (0, ""), (1, ""), (1, "")], got)
 got = run_code({"a.ts": 'db.query("SELECT *\\n\\nFROM users");\nx();\n'}, code_rule([".ts"]), ["a.ts"])
 check("code strings: a \\n escape in a JS string does not move the finding past its file line", got == (1, [("a.ts", 1)], ""), got)
 got = run_code({"a.ts": 'db.query("SELECT * \\\nFROM users");\n'}, code_rule([".ts"]), ["a.ts"])

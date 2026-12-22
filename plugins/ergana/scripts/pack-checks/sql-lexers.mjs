@@ -7,8 +7,9 @@
 // space), raw strings keep their backslashes, and a line continuation starts the next part on its own line.
 // Read: Go's "" and `` strings; Java's "" and text blocks; Kotlin's "" and """ with $x and ${x}; Ruby's '', "" with
 // #{x}, %q %Q %() and heredocs (<<~X, <<-X, <<X, quoted or not); PHP's '', "" with $x and {$x}, heredocs and nowdocs,
-// inside <?php only; C#'s "", @"", $"", raw """ strings and their $ forms. A lexer never refuses a file: a string it
-// cannot close runs to the file's end, and a Ruby regular expression is told from a division by what comes before it.
+// inside <?php only; C#'s "", @"", $"", raw """ strings and their $ forms. A string, heredoc, interpolation or comment
+// that runs unclosed to the file's end makes the file unreadable (lexedLiterals answers null), never a silent pass; a
+// Ruby regular expression is told from a division by what comes before it.
 
 export const KEYWORDS = "select|insert|update|delete|with|create|alter|drop|truncate|merge|grant|revoke|explain|copy|call|" +
   "values|begin|vacuum|reindex|comment|lock|set";
@@ -72,12 +73,15 @@ function escapeOf(e) {
   return /[\n\r\u2028\u2029]/.test(c) ? " " : c;
 }
 
-// The index after the brace that closes the one at `at`, skipping the strings inside.
-function closeBrace(src, at) {
+// The index after the brace that closes the one at `at`, skipping the strings and the comments inside (`#` ones in
+// Ruby, `//` ones elsewhere).
+function closeBrace(src, at, ruby = false) {
   let depth = 0;
   for (let i = at; i < src.length; i++) {
     const c = src[i];
-    if (c === "{") depth++;
+    if (ruby ? c === "#" && src[i + 1] !== "{" : c === "/" && src[i + 1] === "/") {
+      while (i + 1 < src.length && src[i + 1] !== "\n") i++;
+    } else if (c === "{") depth++;
     else if (c === "}" && --depth === 0) return i + 1;
     else if (c === '"' || c === "'") {
       for (i++; i < src.length && src[i] !== c; i++) if (src[i] === "\\") i++;
@@ -89,7 +93,7 @@ function closeBrace(src, at) {
 // Interpolations: each answers, at a string's index, null, { end } for a hole, or { end, text } for text.
 const kotlinHole = (src, i) => src[i] !== "$" ? null : src[i + 1] === "{" ? { end: closeBrace(src, i + 1) }
   : /[A-Za-z_]/.test(src[i + 1] || "") ? { end: i + 1 + /^[A-Za-z_]\w*/.exec(src.slice(i + 1, i + 200))[0].length } : null;
-const rubyHole = (src, i) => src[i] === "#" && src[i + 1] === "{" ? { end: closeBrace(src, i + 1) } : null;
+const rubyHole = (src, i) => src[i] === "#" && src[i + 1] === "{" ? { end: closeBrace(src, i + 1, true) } : null;
 function phpHole(src, i) {
   if (src[i] === "{" && src[i + 1] === "$") return { end: closeBrace(src, i) };
   if (src[i] !== "$") return null;
@@ -161,6 +165,7 @@ function quoted(src, from, starts, o) {
     if (h) {
       if (h.text !== undefined) add(h.text, i);
       else flush(), parts.push(hole);
+      if (h.end >= src.length) unclosed = true;
       i = Math.min(h.end, until);
       continue;
     }
@@ -168,11 +173,13 @@ function quoted(src, from, starts, o) {
     else add(c, i);
     i++;
   }
+  if (o.close && !o.oneLine && i >= src.length) unclosed = true;
   return { parts: done(), end: i };
 }
 
-// The index of a Ruby %-literal's or regular expression's closing delimiter, nesting paired ones.
-function delimited(src, i, open) {
+// The index of a Ruby %-literal's or regular expression's closing delimiter, nesting paired ones. A regular expression
+// ends at its line's end (a division misread stops there), unless `lines` (it opened at a line's end: a /x one).
+function delimited(src, i, open, lines = false) {
   const close = { "(": ")", "[": "]", "{": "}", "<": ">" }[open] || open;
   let depth = 0;
   for (; i < src.length; i++) {
@@ -181,8 +188,9 @@ function delimited(src, i, open) {
     else if (c === close && depth === 0) return i;
     else if (c === close) depth--;
     else if (c === open && open !== close) depth++;
-    else if (c === "\n" && open === "/") return i;
+    else if (c === "\n" && open === "/" && !lines) return i;
   }
+  unclosed = true;
   return src.length;
 }
 
@@ -246,17 +254,22 @@ export function tokens(src, lang, tick = () => {}) {
           i += 2;
         } else if (src.startsWith("*/", i)) {
           i += 2;
-          if (lang !== "kotlin" || --depth === 0) break;
+          if (lang !== "kotlin" || --depth === 0) {
+            depth = -1;
+            break;
+          }
         } else {
           if (src[i] === "\n") nl = true;
           i++;
         }
       }
+      if (depth !== -1) unclosed = true;
       continue;
     }
     if (lang === "ruby" && (i === 0 || src[i - 1] === "\n")) {
       if (src.startsWith("=begin", i)) {
         const end = src.indexOf("\n=end", i);
+        if (end === -1) unclosed = true;
         i = end === -1 ? src.length : end + 5;
         continue;
       }
@@ -317,6 +330,7 @@ export function tokens(src, lang, tick = () => {}) {
         const close = new RegExp("^[ \\t]*" + m[2] + "(?!\\w)", "m");
         const found = close.exec(src.slice(from));
         // the line break before the closing name is not the string's
+        if (!found) unclosed = true;
         const until = found ? Math.max(from, from + found.index - 1) : src.length;
         const nowdoc = m[1] === "'";
         push({ t: "str", parts: quoted(src, from, starts, { until, esc: nowdoc ? null : "c", hole: nowdoc ? null : phpHole }).parts });
@@ -336,6 +350,7 @@ export function tokens(src, lang, tick = () => {}) {
         const from = heredocEnd > i ? heredocEnd : eol === -1 ? src.length : eol + 1;
         const close = new RegExp("^" + (h[1] ? "[ \\t]*" : "") + h[3] + "[ \\t]*\\r?$", "m");
         const found = close.exec(src.slice(from));
+        if (!found) unclosed = true;
         const until = found ? from + found.index : src.length;
         const plain = h[2] === "'";
         push({ t: h[2] === "`" ? "other" : "str",
@@ -357,7 +372,10 @@ export function tokens(src, lang, tick = () => {}) {
         continue;
       }
       if (c === "/" && valueNext()) {
-        other(delimited(src, i + 1, "/") + 1);
+        // a / at a line's end opens a multi-line regex only after an operator or a keyword: after a name it divides
+        const last = out[out.length - 1];
+        const lines = (d === "\n" || d === "\r") && !(last?.t === "id" && !RUBY_WORDS.has(last.v));
+        other(delimited(src, i + 1, "/", lines) + 1);
         continue;
       }
     }
@@ -498,12 +516,17 @@ function afterGenerics(toks, at) {
   return -1;
 }
 
-// The SQL string literals (lists of parts) of a file of language `lang`, in source order; `tick` counts the tokens.
+// The SQL string literals (lists of parts) of a file of language `lang`, in source order, or null when a string,
+// heredoc or comment runs unclosed to the file's end (the lexer misread it, so the rest of the file was not read);
+// `tick` counts the tokens.
 let spend = () => {};
+let unclosed = false;
 
 export function lexedLiterals(src, lang, tick = () => {}) {
   spend = tick;
+  unclosed = false;
   const toks = tokens(src, lang, tick);
+  if (unclosed) return null;
   const calls = CALLS[lang];
   const used = new Set();
   const found = [];
