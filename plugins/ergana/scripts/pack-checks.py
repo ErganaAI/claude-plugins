@@ -16,7 +16,12 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
 --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
-changes. Listing the deleted files and that diff take min(10 s, budget / 4) at most together, out of the checks' budget. A pure deletion marks the lines either side, a pure rename has no changed line, a
+changes. When that base is not the merge-base D of HEAD with the default branch's remote-tracking ref (origin/HEAD, else
+origin/main, origin/master; no local branch, no network), the working tree is diffed against D too and only the lines both
+diffs report are changed, so the lines a merge or rebase took from the default branch are not the push's (a path the second
+diff does not list is identical to the default branch: no changed line; with no ref, no D, or D the base or its ancestor,
+there is no second diff). Listing the deleted files, the ref lookup, the merge-base and ancestry tests and both diffs take
+min(10 s, budget / 4) at most together, out of the checks' budget; when any of the second set fails, times out or is cut, the first diff stands alone. A pure deletion marks the lines either side, a pure rename has no changed line, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A finding spans from its line to its end line (ESLint's endLine, Ruff's end_location, an SQL node's last
 line) and counts as changed when any of them is. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
@@ -1332,9 +1337,68 @@ def budget_seconds(payload):
     return float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0 else 0.0
 
 
+def git_within(top, args, ends):
+    """(exit code, stdout) of a git call that must finish before the monotonic time `ends`, or None when it cannot
+    run, times out or is cut."""
+    left = ends - time.monotonic()
+    if left <= 0:
+        return None
+    code, out, _err, timed_out, cut = run(["git", "-C", top] + args, top, left)
+    return None if code is None or timed_out or cut else (code, out)
+
+
+def trunk_base(top, base, ends):
+    """The merge-base of HEAD with the default branch's remote-tracking ref (origin/HEAD, else origin/main, origin/master;
+    no local branch, no network), or None when there is none, `base` already has it, or git fails or runs out of time."""
+    refs = ["origin/main", "origin/master"]
+    named = git_within(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ends)
+    if named is None:
+        return None
+    if named[0] == 0 and named[1].strip():
+        refs.insert(0, named[1].strip())
+    for ref in refs:
+        found = git_within(top, ["merge-base", ref, "HEAD"], ends)
+        if found is None:
+            return None
+        if found[0] != 0 or not found[1].strip():
+            continue  # no such ref, or no common history: the next one
+        trunk = found[1].strip()
+        if trunk == base:
+            return None
+        inside = git_within(top, ["merge-base", "--is-ancestor", trunk, base], ends)
+        return trunk if inside is not None and inside[0] == 1 else None
+    return None
+
+
+def _intersect(x, y):
+    """The (starts, ends) of the lines both (starts, ends) range lists hold."""
+    spans, i, j = [], 0, 0
+    while i < len(x[0]) and j < len(y[0]):
+        first, last = max(x[0][i], y[0][j]), min(x[1][i], y[1][j])
+        if first <= last:
+            spans.append((first, last))
+        if x[1][i] < y[1][j]:
+            i += 1
+        else:
+            j += 1
+    return _ranges(spans)
+
+
+def merged_out(mine, trunk):
+    """The lines in both diffs: `mine` (since the push's base) and `trunk` (since the default branch's merge-base). A path
+    missing from `trunk` is identical to the default branch: no changed line, never a missing key (it counts as changed)."""
+    kept = {}
+    for path, a in mine.items():
+        b = trunk.get(path, ([], []))
+        kept[path] = b if a is None else a if b is None else _intersect(a, b)
+    return kept
+
+
 def changed_lines_of(top, base, files, budget, capped):
     """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
-    or None with no base or no way to know. Both git calls together take at most min(10 s, budget / 4)."""
+    or None with no base or no way to know. When the push's base is not the default branch's merge-base with HEAD (the
+    branch took the default branch in), only the lines that differ from that merge-base too are kept: the lines the
+    default branch brought are not the push's. Every git call together takes at most min(10 s, budget / 4)."""
     if base is None:
         return None
     ends = time.monotonic() + min(10, budget / 4)
@@ -1346,7 +1410,21 @@ def changed_lines_of(top, base, files, budget, capped):
             return None
         deleted = [n for n in raw.decode("utf-8", "replace").split("\0") if n]
     left = ends - time.monotonic()
-    return changed_lines(top, base, files + deleted, left) if left > 0 else None
+    mine = changed_lines(top, base, files + deleted, left) if left > 0 else None
+    if mine is None:
+        return None
+    trunk = trunk_base(top, base, ends)
+    if trunk is None:
+        return mine
+    gone = []
+    if not capped:
+        raw = git_within(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", trunk, "HEAD"], ends)
+        if raw is None or raw[0] != 0:
+            return mine
+        gone = [n for n in raw[1].split("\0") if n]
+    left = ends - time.monotonic()
+    theirs = changed_lines(top, trunk, list(dict.fromkeys(files + deleted + gone)), left) if left > 0 else None
+    return mine if theirs is None else merged_out(mine, theirs)
 
 
 def is_sql(check):

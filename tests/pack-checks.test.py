@@ -1341,6 +1341,123 @@ out, r = split_run(top_c, {"web/h.ts": [lm(3)]}, lines=True)
 check("lines: a git output cut at its cap: changed_lines false, today's findings, no older",
       out.get("changed_lines") is False and lines_of(r) == [3] and "older" not in r, (out, r))
 
+# -- changed lines: lines merged from the default branch are not the push's (#240) ----------------------------------
+def edited(n, prefix, repl):
+    return "".join(("%s\n" % repl[i]) if i in repl else "%s %d\n" % (prefix, i) for i in range(1, n + 1))
+
+
+def git_rc(top, *args):
+    return subprocess.run(["git", "-C", top, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True).returncode
+
+
+def found_of(r, key="findings"):
+    return sorted((os.path.basename(f.get("file", "")), f.get("line")) for f in r.get(key, []))
+
+
+def trunk_scenario(trunk="main", conflict=False, how="merge", local_only=False, rename_after=False):
+    """feat/x with a first commit pushed; the default branch moves on (an edit, a new file, a renamed file) and is pushed;
+    the branch takes it in (merge or rebase), then the author edits more. Returns the checkout."""
+    top = new_repo(base_files={"web/e.ts": numbered(10), "web/r.ts": numbered(10, "ren")})
+    mine = {8: "author"}
+    theirs = {2: "trunk"}
+    if conflict:
+        mine[4], theirs[4] = "author four", "trunk four"
+    commit(top, {"web/e.ts": edited(10, "line", mine)})
+    git(top, "push", "-q", "-u", "origin", "feat/x")
+    if trunk == "main":
+        git(top, "checkout", "-q", "main")
+    else:
+        git(top, "checkout", "-q", "-b", trunk, "main")
+    os.remove(os.path.join(top, "web", "r.ts"))
+    commit(top, {"web/e.ts": edited(10, "line", theirs), "web/new.ts": numbered(6, "new"),
+                 "web/r2.ts": edited(10, "ren", {5: "trunk ren"})})
+    if not local_only:
+        git(top, "push", "-q", "origin", trunk)
+        if trunk != "main":
+            git(top, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + trunk)
+    git(top, "checkout", "-q", "feat/x")
+    src = trunk if local_only else "origin/" + trunk
+    if how == "rebase":
+        git(top, "rebase", "-q", src)
+    else:
+        rc = git_rc(top, "merge", "-q", "--no-edit", src)
+        if conflict:
+            assert rc != 0
+            write(os.path.join(top, "web", "e.ts"), edited(10, "line", {2: "trunk", 4: "resolved", 8: "author"}))
+            git(top, "add", "-A")
+            git(top, "commit", "-q", "--no-edit")
+        else:
+            assert rc == 0
+    if rename_after:
+        git(top, "mv", "web/new.ts", "web/new2.ts")
+        write(os.path.join(top, "web", "new2.ts"), edited(6, "new", {4: "renamed edit"}))
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "rename")
+    with open(os.path.join(top, "web", "e.ts")) as f:
+        later = f.read().replace("line 9", "author later")
+    commit(top, {"web/e.ts": later})
+    return top
+
+
+def trunk_run(top):
+    found = {"web/e.ts": [lm(2), lm(4), lm(8), lm(9)], "web/new.ts": [lm(2), lm(4)], "web/new2.ts": [lm(2), lm(4)],
+             "web/r2.ts": [lm(5), lm(1)]}
+    return split_run(top, {k: v for k, v in found.items() if os.path.exists(os.path.join(top, k))}, lines=True)
+
+
+top_t = trunk_scenario()
+out, r = trunk_run(top_t)
+check("merged default branch: only the author's line is a finding, the lines main brought are older",
+      out.get("changed_lines") is True and found_of(r) == [("e.ts", 9)]
+      and {("e.ts", 2), ("new.ts", 2), ("r2.ts", 5), ("e.ts", 8)} <= set(found_of(r, "older")), (out, r))
+top_t = trunk_scenario(conflict=True)
+out, r = trunk_run(top_t)
+check("merged default branch: a line the author resolved in a conflict is a finding, main's own line is older",
+      found_of(r) == [("e.ts", 4), ("e.ts", 9)] and ("e.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario(trunk="develop")
+out, r = trunk_run(top_t)
+check("merged default branch: origin/HEAD names the branch when it is not main (origin/main stale)",
+      found_of(r) == [("e.ts", 9)] and ("e.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario(how="rebase")
+out, r = trunk_run(top_t)
+check("rebased branch: main's lines are older, the author's lines since the old fork point are changed",
+      found_of(r) == [("e.ts", 8), ("e.ts", 9)] and {("e.ts", 2), ("r2.ts", 5)} <= set(found_of(r, "older")), (out, r))
+top_t = trunk_scenario(rename_after=True)
+out, r = trunk_run(top_t)
+check("merged default branch: a file main brought and the author renamed after keeps only the author's edit",
+      found_of(r) == [("e.ts", 9), ("new2.ts", 4)] and ("new2.ts", 2) in found_of(r, "older"), (out, r))
+top_t = trunk_scenario()
+git(top_t, "push", "-q", "origin", "feat/x")
+with open(os.path.join(top_t, "web", "e.ts")) as f:
+    after_push = f.read().replace("line 7", "after push")
+commit(top_t, {"web/e.ts": after_push})
+out, r = split_run(top_t, {"web/e.ts": [lm(2), lm(7), lm(9)]}, lines=True)
+check("main already merged and pushed on the branch: only the new commit's line is a finding",
+      found_of(r) == [("e.ts", 7)] and found_of(r, "older") == [("e.ts", 2), ("e.ts", 9)], (out, r))
+
+# the splits that stay as today: no usable default branch ref, a local main the remote never had, a push on main
+top_t = trunk_scenario()
+git(top_t, "update-ref", "refs/remotes/origin/main", git(top_t, "rev-parse", "origin/main~1").strip())
+out, r = trunk_run(top_t)
+check("stale origin/main: main's newer lines still count as changed (today's split)",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_t = trunk_scenario()
+git(top_t, "update-ref", "-d", "refs/remotes/origin/main")
+out, r = trunk_run(top_t)
+check("no origin/main: today's split, main's lines count as changed",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_t = trunk_scenario(local_only=True)
+out, r = trunk_run(top_t)
+check("a local main the remote never had: its lines count as changed",
+      out.get("changed_lines") is True and ("e.ts", 2) in found_of(r) and ("e.ts", 9) in found_of(r), (out, r))
+top_m = new_repo(base_files={"web/e.ts": numbered(10)})
+git(top_m, "checkout", "-q", "main")
+commit(top_m, {"web/e.ts": edited(10, "line", {3: "pushed"})})
+out, r = split_run(top_m, {"web/e.ts": [lm(3), lm(6)]}, lines=True)
+check("a push on the default branch: the commit's lines are changed, the rest older",
+      out.get("changed_lines") is True and found_of(r) == [("e.ts", 3)] and found_of(r, "older") == [("e.ts", 6)], (out, r))
+
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
 import hashlib  # noqa: E402
 
