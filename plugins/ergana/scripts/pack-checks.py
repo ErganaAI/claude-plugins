@@ -776,12 +776,17 @@ def valid(check):
         return None
     kind = check.get("kind")
     if kind == "tool":
-        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or not isinstance(check.get("tool"), str) \
+        if set(check) - COMMON_KEYS - {"tool", "rule_filter", "by_message"} or not isinstance(check.get("tool"), str) \
                 or check["tool"] not in TOOLS \
                 or check.get("result") != TOOLS[check["tool"]][0]:
             return None
         rules = check.get("rule_filter", [])
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
+            return None
+        by_message = check.get("by_message", {})
+        if not isinstance(by_message, dict) or not all(
+                r in rules and isinstance(ids, list) and len(ids) <= 500 and all(isinstance(i, str) and NAME.fullmatch(i) for i in ids)
+                for r, ids in by_message.items()):
             return None
     elif kind == "coded":
         if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in tuple(CODED) or check.get("result") != "exit_code":
@@ -800,7 +805,8 @@ def valid(check):
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
     return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
-            "name": check.get("name"), "rules": rules, "rule": check.get("rule")}
+            "name": check.get("name"), "rules": rules, "rule": check.get("rule"),
+            "by_message": by_message if kind == "tool" else {}}
 
 
 def inside(path, top):
@@ -1055,10 +1061,17 @@ def squawk_entries(data):
 READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries, "squawk_json": squawk_entries}
 
 
-def findings_of(kind, text, top, folder, rules):
+def names(item_id, message):
+    """Whether `message` names the pack item `item_id` as a whole word (the server's _names)."""
+    return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(item_id), message) is not None
+
+
+def findings_of(kind, text, top, folder, rules, by_message=None):
     """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
-    an entry with a rule id the filter keeps (judge caps them); the file is repo-relative, and only when its real path is
-    inside the checkout. Nothing else of the output is kept."""
+    an entry with a rule id the filter keeps (judge caps them); one of a `by_message` rule (a rule several pack items
+    share, which the project's own config may use too) only when its message names one of the rule's items, as the
+    server files it. The file is repo-relative, and only when its real path is inside the checkout. Nothing else of the
+    output is kept."""
     try:
         read = READERS[kind](json.loads(text))
     except ValueError:
@@ -1072,6 +1085,8 @@ def findings_of(kind, text, top, folder, rules):
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
+        if by_message and rule in by_message and not any(names(i, item["message"]) for i in by_message[rule]):
+            continue
         if isinstance(path, str) and path:
             real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
             if inside(real, top):
@@ -1116,7 +1131,7 @@ def judge(check, code, out, err, top, folder):
             # a crash exits 1 too: never a refusal
             return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if found else ("error", [], 0)
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0
-    read = findings_of(check["result"], out, top, folder, check["rules"]) if code in (0, 1) else None
+    read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
         found, fatal, not_linted = read
         if code == 1 and found:

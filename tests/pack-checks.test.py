@@ -321,6 +321,28 @@ r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
 check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
 check("finding_count after the rule filter: 3, not 25", r.get("finding_count") == 3, r)
+own = [dict(msg("no-restricted-syntax", i + 1), message="The project bans this.") for i in range(20)]
+ours = dict(msg("no-restricted-syntax", 40), message="custom-variant-directive: use @custom-variant")
+reset()
+env = {"FAKE_RC": "1", "FAKE_OUT": out_file(eslint_output(own + [ours])), "FAKE_ERR": out_file("")}
+by = {"no-restricted-syntax": ["custom-variant-directive", "custom-variant"]}
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message applies before the 20-finding cap: 20 project findings, the pack's one kept",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [40] and r.get("finding_count") == 1, r)
+reset()
+env["FAKE_OUT"] = out_file(eslint_output(own))
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message: only the project's own findings: passed", r.get("outcome") == "passed", r)
+reset()
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"])], env=env)[1].get("results") or [{}])[0]
+check("no by_message (an older server): every finding of the rule, as before",
+      r.get("outcome") == "failed" and r.get("finding_count") == 20, r)
+for bad in ({"other/rule": ["x"]}, {"no-restricted-syntax": "x"}, {"no-restricted-syntax": ["a b"]}, ["x"]):
+    reset()
+    p, out = run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=bad)], env=env)
+    check("a malformed by_message runs nothing: %r" % (bad,), "not_run" in out.get("notes", []) and not out.get("results"), out)
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
 check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
