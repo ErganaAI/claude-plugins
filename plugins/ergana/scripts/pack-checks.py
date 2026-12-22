@@ -16,7 +16,12 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
 --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
-changes. Listing the deleted files and that diff take min(10 s, budget / 4) at most together, out of the checks' budget. A pure deletion marks the lines either side, a pure rename has no changed line, a
+changes. When that base is not the merge-base D of HEAD with the default branch's remote-tracking ref (origin/HEAD, else
+origin/main, origin/master; no local branch, no network), the working tree is diffed against D too and only the lines both
+diffs report are changed, so the lines a merge or rebase took from the default branch are not the push's (a path the second
+diff does not list is identical to the default branch: no changed line; with no ref, no D, or D the base or its ancestor,
+there is no second diff). Listing the deleted files, the ref lookup, the merge-base and ancestry tests and both diffs take
+min(10 s, budget / 4) at most together, out of the checks' budget; when any of the second set fails, times out or is cut, the first diff stands alone. A pure deletion marks the lines either side, a pure rename has no changed line, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A finding spans from its line to its end line (ESLint's endLine, Ruff's end_location, an SQL node's last
 line) and counts as changed when any of them is. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
@@ -40,7 +45,13 @@ the config's when it is empty), and the React, TypeScript and RGAA packs' `ergan
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
 config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
-(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
+(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
+with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
+the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
+enables, and a rule enabled for no changed file is `tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
+(a file the project excludes) or exits 0 with no `linter.rules.enabled` list (another Ruff version's) proves nothing, so a
+rule no other call lists is `tool_missing`, and one that
+runs out of the time left is `timed_out`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
@@ -150,6 +161,9 @@ CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
+RUFF_SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
+RUFF_ENABLED = re.compile(r"^linter\.rules\.enabled = \[\n(.*?)^\]", re.M | re.S)
+RUFF_CODE = re.compile(r"\(([A-Za-z0-9_-]+)\)\s*,?\s*$", re.M)
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
 SQUAWK_EXTENSIONS = (".sql",)
@@ -1280,6 +1294,32 @@ def run_eslint(check, folder, top, files, deadline):
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
 
+def ruff_unrun(check, tool, folder, files, deadline):
+    """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
+    run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
+    it that Ruff answers for, stopping once every rule is found) lists the rules enabled for that file as
+    `linter.rules.enabled`. A call that exits non-zero (a file the project excludes, a configuration Ruff cannot read)
+    proves nothing for that file, so the folder's next file is asked; one that exits 0 without that list (another Ruff
+    version's output) proves nothing for its folder."""
+    unrun = set(check["rules"])
+    read = set()
+    for f in files:
+        if posixpath.dirname(f) in read:
+            continue
+        code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
+        if timed_out:
+            return unrun, True
+        if code != 0:  # not launched, or a file the project excludes
+            continue
+        read.add(posixpath.dirname(f))
+        block = RUFF_ENABLED.search(out)
+        if block:
+            unrun -= set(RUFF_CODE.findall(block.group(1)))
+        if not unrun:
+            break
+    return unrun, False
+
+
 def judge(check, code, out, err, top, folder, lines=None):
     """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
     the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
@@ -1332,9 +1372,68 @@ def budget_seconds(payload):
     return float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0 else 0.0
 
 
+def git_within(top, args, ends):
+    """(exit code, stdout) of a git call that must finish before the monotonic time `ends`, or None when it cannot
+    run, times out or is cut."""
+    left = ends - time.monotonic()
+    if left <= 0:
+        return None
+    code, out, _err, timed_out, cut = run(["git", "-C", top] + args, top, left)
+    return None if code is None or timed_out or cut else (code, out)
+
+
+def trunk_base(top, base, ends):
+    """The merge-base of HEAD with the default branch's remote-tracking ref (origin/HEAD, else origin/main, origin/master;
+    no local branch, no network), or None when there is none, `base` already has it, or git fails or runs out of time."""
+    refs = ["origin/main", "origin/master"]
+    named = git_within(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ends)
+    if named is None:
+        return None
+    if named[0] == 0 and named[1].strip():
+        refs.insert(0, named[1].strip())
+    for ref in refs:
+        found = git_within(top, ["merge-base", ref, "HEAD"], ends)
+        if found is None:
+            return None
+        if found[0] != 0 or not found[1].strip():
+            continue  # no such ref, or no common history: the next one
+        trunk = found[1].strip()
+        if trunk == base:
+            return None
+        inside = git_within(top, ["merge-base", "--is-ancestor", trunk, base], ends)
+        return trunk if inside is not None and inside[0] == 1 else None
+    return None
+
+
+def _intersect(x, y):
+    """The (starts, ends) of the lines both (starts, ends) range lists hold."""
+    spans, i, j = [], 0, 0
+    while i < len(x[0]) and j < len(y[0]):
+        first, last = max(x[0][i], y[0][j]), min(x[1][i], y[1][j])
+        if first <= last:
+            spans.append((first, last))
+        if x[1][i] < y[1][j]:
+            i += 1
+        else:
+            j += 1
+    return _ranges(spans)
+
+
+def merged_out(mine, trunk):
+    """The lines in both diffs: `mine` (since the push's base) and `trunk` (since the default branch's merge-base). A path
+    missing from `trunk` is identical to the default branch: no changed line, never a missing key (it counts as changed)."""
+    kept = {}
+    for path, a in mine.items():
+        b = trunk.get(path, ([], []))
+        kept[path] = b if a is None else a if b is None else _intersect(a, b)
+    return kept
+
+
 def changed_lines_of(top, base, files, budget, capped):
     """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
-    or None with no base or no way to know. Both git calls together take at most min(10 s, budget / 4)."""
+    or None with no base or no way to know. When the push's base is not the default branch's merge-base with HEAD (the
+    branch took the default branch in), only the lines that differ from that merge-base too are kept: the lines the
+    default branch brought are not the push's. Every git call together takes at most min(10 s, budget / 4)."""
     if base is None:
         return None
     ends = time.monotonic() + min(10, budget / 4)
@@ -1346,7 +1445,21 @@ def changed_lines_of(top, base, files, budget, capped):
             return None
         deleted = [n for n in raw.decode("utf-8", "replace").split("\0") if n]
     left = ends - time.monotonic()
-    return changed_lines(top, base, files + deleted, left) if left > 0 else None
+    mine = changed_lines(top, base, files + deleted, left) if left > 0 else None
+    if mine is None:
+        return None
+    trunk = trunk_base(top, base, ends)
+    if trunk is None:
+        return mine
+    gone = []
+    if not capped:
+        raw = git_within(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", trunk, "HEAD"], ends)
+        if raw is None or raw[0] != 0:
+            return mine
+        gone = [n for n in raw[1].split("\0") if n]
+    left = ends - time.monotonic()
+    theirs = changed_lines(top, trunk, list(dict.fromkeys(files + deleted + gone)), left) if left > 0 else None
+    return mine if theirs is None else merged_out(mine, theirs)
 
 
 def is_sql(check):
@@ -1517,6 +1630,14 @@ def run_all(payload):
                     check, code, out, err, top, folder, lines)
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
+                if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":
+                    # a rule the project's Ruff enables for no changed file did not run, as with ESLint below
+                    unrun, timed_out = ruff_unrun(check, tool, folder, mine, deadline)
+                    if timed_out:
+                        result["outcome"], result["findings"], result["finding_count"] = "timed_out", [], 0
+                        result.pop("older", None)
+                        result.pop("older_count", None)
+                        exhausted = True
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
                 if code is not None:
