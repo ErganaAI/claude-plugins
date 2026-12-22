@@ -14,8 +14,8 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 -M --text --no-relative --no-color --no-ext-diff
---no-textconv <base> -- <changed + deleted files>`, bounded at min(10 s, budget / 4) and 16 MB of output) says which
-lines the push adds or changes. A pure deletion marks the lines either side, a pure rename has no changed line, a
+--no-textconv <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
+changes. Listing the deleted files and that diff take min(10 s, budget / 4) at most together, out of the checks' budget. A pure deletion marks the lines either side, a pure rename has no changed line, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
 `older_count`. When the lines are unknown (no base, git fails, times out or is cut, a quoted path), `changed_lines`
@@ -1258,14 +1258,19 @@ def budget_seconds(payload):
 
 def changed_lines_of(top, base, files, budget, capped):
     """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
-    or None with no base or no way to know."""
+    or None with no base or no way to know. Both git calls together take at most min(10 s, budget / 4)."""
     if base is None:
         return None
+    ends = time.monotonic() + min(10, budget / 4)
     deleted = []
     if not capped:
-        raw = git(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, "HEAD"])
-        deleted = [n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n]
-    return changed_lines(top, base, files + deleted, min(10, budget / 4))
+        raw = git(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, "HEAD"],
+                  timeout=max(ends - time.monotonic(), 0.01))
+        if raw is None:  # failed or timed out: without the deleted files a rename reads as a new file
+            return None
+        deleted = [n for n in raw.decode("utf-8", "replace").split("\0") if n]
+    left = ends - time.monotonic()
+    return changed_lines(top, base, files + deleted, left) if left > 0 else None
 
 
 def run_all(payload):
@@ -1278,7 +1283,6 @@ def run_all(payload):
         return {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
-    asked = time.monotonic()
     base = base_of(top)
     files = changed_files(top, base)
     known = {}
@@ -1288,9 +1292,8 @@ def run_all(payload):
         notes.append("capped")
     lines = None
     if payload.get("lines") is True and files:
-        # the diff's time is nobody's: it never marks a check timed out nor the budget exhausted
+        # its time comes out of the checks' budget, like the base's and the file list's
         lines = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
-        deadline += time.monotonic() - asked
     patterns = 0
     for raw in checks:
         check = valid(raw)

@@ -1249,6 +1249,21 @@ for odd in (False, "yes", 1):
     out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=odd)
     check("lines %r (not true): the output is today's" % (odd,), out == plain_out, (out, plain_out))
 
+# a slow git on the deleted-files diff: the changed lines' reading comes out of the budget, never past it
+SLOWGIT = os.path.join(TMP, "slow-git")
+os.mkdir(SLOWGIT)
+with open(os.path.join(SLOWGIT, "git"), "w") as f:
+    f.write('#!/bin/sh\ncase " $* " in *" --diff-filter=D "*) exec sleep 6;; esac\nexec "%s" "$@"\n' % shutil.which("git"))
+os.chmod(os.path.join(SLOWGIT, "git"), 0o755)
+reset()
+began = time.monotonic()
+p, out = run_checks(top_l, [eslint_check()], budget=4, lines=True, path=SLOWGIT + os.pathsep + FAKE_PATH,
+                    env={"FAKE_SLEEP": "30"})
+took = time.monotonic() - began
+check("lines: a slow git on the deleted files does not push the checks past the budget (run %.1f s, budget 4 s)" % took,
+      took < 6.5 and out.get("time_budget_exhausted") is True
+      and [r.get("outcome") for r in out.get("results", [])] == ["timed_out"], (took, out, p.stderr[-500:]))
+
 top_n = os.path.realpath(tempfile.mkdtemp(dir=TMP))
 sh("git", "init", "-q", "-b", "trunk", top_n)
 write(os.path.join(top_n, "web", "package.json"), "{}")
