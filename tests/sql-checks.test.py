@@ -268,6 +268,11 @@ BAD = {
     "sql rule of engine 1": dict(sql(N("CreateStmt")), engine=1),
     "js rule of engine 9": {"engine": 9, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": {"jsx": {}}}},
     "js extension": dict(sql(N("CreateStmt")), files={"extensions": [".ts"]}),
+    "a folder unless under where not": sql(N("CreateStmt"), where=[{"not": {"has": N("CreateStmt", unless=[
+        dict(ENABLES, scope="folder")])}}]),
+    "a folder also under lacks": sql(N("CreateStmt", lacks=[{"match": N("ColumnDef", also=[dict(ENABLES, scope="folder")])}])),
+    "a folder unless inside an unless": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="file", match=N(
+        "AlterTableStmt", unless=[dict(ENABLES, scope="folder")]))])),
     "differs under lacks": sql(N("ColumnDef", lacks=[{"match": N("ColumnRef"), "differs": [[["colname"], ["fields", -1, "String", "sval"]]]}])),
     "differs under unless": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="file", differs=ENABLES["same"])])),
     "differs under where lacks": sql(N("CreateStmt"), where=[{"lacks": N("ColumnDef", has=[
@@ -714,8 +719,9 @@ check("unless over the folder: reported when every file reads", lines(by.get("no
 top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n",
                 "db/rls.sql": "\\set ON_ERROR_STOP on\nALTER TABLE acct ENABLE ROW LEVEL SECURITY;\n"})
 out, by = results(top, [pattern(NO_RLS, "no_rls")])
-check("unless over the folder: unknown, so not reported, when a file of it cannot be read",
-      lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed", out)
+check("unless over the folder: unknown, so not reported, when a file of it cannot be read, and noted unparsed",
+      lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed"
+      and "unparsed" in out.get("notes", []), out)
 
 # DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
 # another language's strings included (lines are the host file's)

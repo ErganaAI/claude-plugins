@@ -58,13 +58,16 @@
 //         name: its value is read only by `in`, exact equality.
 // When the engine cannot tell (a value missing on either side of a `differs` pair, a position past a list's end, the
 // path's node missing), the test is false: `differs` is refused in lacks and unless, so an unknown never reports. An
-// `unless` over the folder that finds nothing is unknown, so false, when a .sql file of the folder cannot be read.
+// `unless` over the folder that finds nothing is unknown, so false, when a .sql file of the folder cannot be read; that
+// file is counted in the answer's "skipped:" line, and a join over the folder (also, unless) is refused under a
+// negation (lacks, unless, a file predicate's lacks or not), which would turn its unknown into a finding.
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
 // inside it; else its statement's first line after blanks and comments. Its end line (endLine): the line before the
 // next line of its statement holding a node, else the statement's last line, blank and comment lines left out. Exit 1
 // with findings (ESLint's JSON shape), 0 with none, 2 on an error (a limit hit, the parser failing, or pushed files it
 // cannot read and none it can). A pushed file the parser cannot read (another dialect, psql's :VAR) is skipped and never
-// counts as checked; the answer's stderr then says "skipped: N file(s) the parser cannot read".
+// counts as checked; the answer's stderr then says "skipped: N file(s) the parser cannot read", N counting too the
+// folder's .sql files a join over the folder could not read.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -640,13 +643,13 @@ function joins(list, want) {
         for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o) && differs(diff, obj, o)) return want;
       }
       // none found: unknown for `unless` when a .sql file of the folder could not be read
-      return !want && !(j.scope === "folder" && blind);
+      return !want && !(j.scope === "folder" && unread.size);
     };
   });
 }
 
 let all = null;
-let blind = false; // a .sql file of the folder the parser cannot read: an `unless` over the folder cannot tell
+let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let pushedCode = [];
 // Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order, then the pushed code
 // files the rule reads (their SQL strings; V5): a folder-wide join sees both.
@@ -670,7 +673,7 @@ function folderFiles() {
         const real = realOrNull(full);
         const f = real && info(real);
         if (f) all.push(f);
-        else if (real) blind = true;
+        else if (real) unread.add(real);
       }
     }
   };
@@ -783,6 +786,7 @@ function run(rule, files) {
     const f = info(real);
     if (!f) {
       unparsed += 1;
+      unread.add(real);
       continue;
     }
     checked += 1;
@@ -808,7 +812,7 @@ function check(input, files) {
   visited = 0;
   parsed = new Map();
   all = null;
-  blind = false;
+  unread = new Set();
   pushedCode = [];
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
     return { code: 2, out: "", err: "no file given" };
@@ -825,9 +829,10 @@ function check(input, files) {
     return { code: 2, out: "", err: error instanceof Limit ? "capped: limit" : error instanceof RangeError ? "capped: depth" : "error: engine" };
   }
   for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
-  const unread = outcome.unparsed + " file(s) the parser cannot read";
-  if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + unread };
-  const err = outcome.unparsed ? "skipped: " + unread : "";
+  // A folder file a join could not read is skipped too: its note says the check did not see everything.
+  const said = " file(s) the parser cannot read";
+  if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + outcome.unparsed + said };
+  const err = unread.size ? "skipped: " + unread.size + said : "";
   return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err };
 }
 

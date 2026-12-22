@@ -80,7 +80,8 @@ in an integer step, a list position (0 the first, -1 the last). `name` reads onl
 conname... and `newname`, the new name of a RENAME) and the qualified-name lists of functions, types and domains, never a
 literal. A function or DO body in sql or plpgsql is parsed and its statements are searched too; a body in another
 language is opaque text (parsed false, no statements). A pushed file the SQL engine cannot parse (another dialect,
-psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A finding carries the
+psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A
+join over the folder that meets a .sql file it cannot read gives the same note, and is refused under a negation. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -540,13 +541,16 @@ def _sql_node_ok(n, d):
             or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
         return False
     q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
+    # a folder join only outside any negation: a .sql file of the folder the parser cannot read makes it unknown,
+    # which a negation would turn into a finding
+    outer = _SQL_NEGATED[0]
     # differs only where an unknown (a value missing) cannot report: never under lacks, unless, or a file
     # predicate's lacks or not (_SQL_NEGATED counts those around the node being checked)
     pairs = lambda x: ("differs" not in x or (not _SQL_NEGATED[0] and _sql_same_ok(x["differs"]))) \
         and ("same" not in x or _sql_same_ok(x["same"]))  # noqa: E731
     inner = lambda h: _shape(h, ("match",), ("same", "differs")) and pairs(h) and q(h["match"])  # noqa: E731
     beside = lambda j: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in ("file", "folder") \
-        and pairs(j) and q(j["match"])  # noqa: E731
+        and (j["scope"] == "file" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
     return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
         and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], inner if k in ("has", "lacks") else beside))
                 for k in ("has", "lacks", "also", "unless"))
