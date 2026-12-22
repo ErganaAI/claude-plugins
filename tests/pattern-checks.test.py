@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rule packs' pattern checks (kind pattern, engines 1 to 10): rules served as data, run by pack-checks.py with
+"""The rule packs' pattern checks (kind pattern, engines 1 to 11): rules served as data, run by pack-checks.py with
 pack-checks/pattern-engine.mjs (JavaScript and TypeScript on the vendored Babel parser; Python engine 10 on the
 vendored Lezer parser through pack-checks/python.mjs; Python engine 1 on the stdlib ast), with a real `node` and git:
 
@@ -1100,6 +1100,106 @@ for what, rule, files, want in (
           "B.tsx": 'import A from "./A"\nexport const b = () => <i />'}, False)):
     got = probe_files(files, rule)
     check("unknown under lacks: %s is %s" % (what, "reported" if want else "not reported"), got is want, got)
+
+# -- 10 engine 11: descendant (an element written inside another) and calls_only (a handler that only calls names) ---
+def e11(**jsx):
+    return dict(js({"node": {"jsx": dict({"tag": {"equals": "div"}}, **jsx)}}), engine=11)
+
+
+NATIVE = {"jsx": {"tag": {"in": ["input", "select", "textarea", "button", "label"]}}}
+HOLDS = e11(descendant={"node": NATIVE})
+LACKS = e11(descendant={"node": NATIVE, "present": False})
+# (code, found by HOLDS, found by LACKS): a component tag is not read through, an <i> is not the rule's div
+for code, holds, lacks in (('<div><input /></div>', True, False), ('<div><p><span><label>Name</label></span></p></div>', True, False),
+                           ('<div>{on && <select />}</div>', True, False), ('<div>{xs.map((x) => <button key={x} />)}</div>', True, False),
+                           ('<div><Field /></div>', False, True), ('<div>Name</div>', False, True), ('<div />', False, True),
+                           ('<div><span>{label}</span></div>', False, True), ('<i><input /></i>', False, False)):
+    check("descendant: %s is %s, %s" % (code, holds, lacks),
+          probe("const C = () => " + code, HOLDS) is holds and probe("const C = () => " + code, LACKS) is lacks)
+# the matched element itself is not its own descendant; an inner element that matches stays found on its own line
+check("descendant: an element is not its own descendant", probe('const C = () => <div id="a"><span /></div>',
+      e11(descendant={"node": {"jsx": {"tag": {"equals": "div"}, "attrs": [{"name": {"equals": "id"}}]}}})) is False)
+check("descendant: the inner Q's attributes are compared", probe('const C = () => <div><input type="checkbox" /></div>',
+      e11(descendant={"node": {"jsx": {"tag": {"equals": "input"}, "attrs": [{"name": {"equals": "type"}}]}}})) is True
+      and probe('const C = () => <div><input /></div>',
+                e11(descendant={"node": {"jsx": {"tag": {"equals": "input"}, "attrs": [{"name": {"equals": "type"}}]}}})) is False)
+ONLY = {"name": {"equals": "onClick"}, "calls_only": {"in": ["stopPropagation", "focus"]}}
+STOPS = e11(attrs=[ONLY])
+for code, want in (('<div onClick={(e) => e.stopPropagation()} />', True), ('<div onClick={function (e) { e.stopPropagation(); }} />', True),
+                   ('<div onClick={() => { ref.current?.focus(); }} />', True), ('<div onClick={() => ref.current!.focus({ preventScroll: true })} />', True),
+                   ('<div onClick={(e) => { e.stopPropagation(); e.preventDefault(); }} />', False),
+                   ('<div onClick={(e) => { e.stopPropagation(); go(); }} />', False), ('<div onClick={() => go()} />', False),
+                   ('<div onClick={() => {}} />', False), ('<div onClick={stop} />', False), ('<div onClick={on && stop} />', False),
+                   ('<div onClick={() => find().focus()} />', False), ('<div onClick={() => el.focus(go())} />', False),
+                   ('<div onClick={() => { if (on) el.focus(); }} />', False), ('<div onClick={() => { const el = get(); el.focus(); }} />', False),
+                   ('<div onClick={() => (x = 1, el.focus())} />', False), ('<div onClick={() => el.focus(...args)} />', False),
+                   ('<div onClick={() => el[k].focus()} />', True), ('<div onClick={() => el[go()].focus()} />', False),
+                   ('<div onClick={(() => el.focus())} />', False), ('<div onClick={(e, x = go()) => e.stopPropagation()} />', False),
+                   ('<div onClick={({ a = go() }) => el.focus()} />', False), ('<div onClick={(e: E) => e.stopPropagation()} />', True),
+                   ('<div onClick={() => (el as HTMLElement).focus()} />', True), ('<div onClick={() => (e.target as any).focus()} />', True),
+                   ('<div onClick={() => (go() as HTMLElement).focus()} />', False), ('<div onMouseDown={(e) => e.stopPropagation()} />', False)):
+    check("calls_only: %s is %s" % (code, "only calls" if want else "not"), probe("const C = () => " + code, STOPS) is want)
+# the WCAG 2.2 and RGAA keyboard rule this engine serves: a static element clicked with no key handler, no native
+# control inside and a handler that does more than stop the event or move the focus
+KEYS = {"name": {"in": ["onKeyDown", "onKeyUp", "onKeyPress"]}, "present": False}
+CLICK = dict(js({"node": {"jsx": {"tag": {"in": ["div", "span", "li"]}, "attrs": [
+    {"name": {"equals": "onClick"}}, KEYS, dict(ONLY, present=False)], "descendant": {"node": NATIVE, "present": False}}}},
+    extensions=(".tsx", ".jsx")), engine=11)
+for code, want in (('<div onClick={open}>More</div>', True), ('<div onClick={onAddon && onAddon}><span>{children}</span></div>', True),
+                   ('<div onClick={open} onKeyDown={key}>More</div>', False), ('<div onClick={(e) => e.stopPropagation()}><A /></div>', False),
+                   ('<div onClick={pick}><input type="checkbox" /><label>Pick</label></div>', False),
+                   ('<li onClick={() => { e.stopPropagation(); open(); }}>Go</li>', True)):
+    check("keyboard rule: %s is %s" % (code, "found" if want else "passed"), probe("const C = () => " + code, CLICK) is want)
+top = repo(WEB, {"web/a.tsx": 'export const C = () => <div onClick={open}>More</div>\n'})
+out, by = results(top, [pattern(CLICK, "e11", engine=11)])
+check("engine 11: pack-checks.py runs an engine 11 rule", by.get("e11", {}).get("outcome") == "failed"
+      and lines(by["e11"]) == [("web/a.tsx", 1)], out)
+for why, rule in (("descendant on an engine 7 rule", dict(HOLDS, engine=7)), ("calls_only on an engine 7 rule", dict(STOPS, engine=7)),
+                  ("descendant on a python rule", dict(HOLDS, language="python", extensions=[".py"])),
+                  ("a descendant that is not a jsx node", e11(descendant={"node": {"call": {"callee": {"equals": "f"}}}})),
+                  ("a descendant with no node", e11(descendant={"present": False})), ("a null descendant", e11(descendant=None)),
+                  ("a descendant with an unknown field", e11(descendant={"node": NATIVE, "depth": 2})),
+                  ("a non-boolean descendant present", e11(descendant={"node": NATIVE, "present": "no"})),
+                  ("a descendant given as a bare node", e11(descendant=NATIVE)),
+                  ("a calls_only regular expression", e11(attrs=[{"name": {"equals": "onClick"}, "calls_only": {"regex": "stop.*"}}])),
+                  ("a calls_only bare string", e11(attrs=[{"name": {"equals": "onClick"}, "calls_only": "stopPropagation"}])),
+                  ("calls_only on an attr node", dict(js({"node": {"attr": {"name": {"equals": "onClick"},
+                                                                            "calls_only": {"equals": "focus"}}}}), engine=11))):
+    out, by = results(top, [pattern(rule, "bad", engine=rule["engine"]), pattern(CLICK, "e11", engine=11)])
+    check("abuse: %s is not run, the other check still runs" % why, "bad" not in by and "not_run" in out.get("notes", [])
+          and by.get("e11", {}).get("outcome") == "failed", out)
+# engine 11 keeps an unknown (#229): a handler a later spread may override, or an element inside whose attribute a
+# spread may override, leaves the element undecided under has and lacks alike, never reported
+TYPED = {"jsx": {"tag": {"equals": "input"}, "attrs": [{"name": {"equals": "type"}, "is": lit("checkbox")}]}}
+for what, rule, code, want in (
+        ("calls_only before a spread", STOPS, '<div onClick={(e) => e.stopPropagation()} {...p} />', False),
+        ("calls_only absent, before a spread", e11(attrs=[dict(ONLY, present=False)]), '<div onClick={open} {...p} />', False),
+        ("calls_only after a spread", STOPS, '<div {...p} onClick={(e) => e.stopPropagation()} />', True),
+        ("calls_only absent, after a spread", e11(attrs=[dict(ONLY, present=False)]), '<div {...p} onClick={open} />', True),
+        ("keyboard rule, a handler before a spread", CLICK, '<div onClick={open} {...p}>More</div>', False),
+        ("descendant whose attribute a spread may override", e11(descendant={"node": TYPED}),
+         '<div><input type="checkbox" {...p} /></div>', False),
+        ("no descendant whose attribute a spread may override", e11(descendant={"node": TYPED, "present": False}),
+         '<div><input type="checkbox" {...p} /></div>', False),
+        ("descendant, one undecided and one certain", e11(descendant={"node": TYPED}),
+         '<div><input type="checkbox" {...p} /><input type="checkbox" /></div>', True),
+        ("no descendant, one undecided and one certain", e11(descendant={"node": TYPED, "present": False}),
+         '<div><input type="checkbox" {...p} /><input type="checkbox" /></div>', False),
+        ("no descendant, none can match", e11(descendant={"node": TYPED, "present": False}),
+         '<div><input type="text" /></div>', True),
+        ("lacks a descendant that may match", dict(js({"node": {"jsx": {}}}, where=[{"lacks": {"jsx": {
+            "tag": {"equals": "div"}, "descendant": {"node": TYPED}}}}]), engine=11),
+         '<div><input type="checkbox" {...p} /></div>', False)):
+    got = probe("const C = () => " + code, rule)
+    check("engine 11 unknown: %s, %s is %s" % (what, code, "reported" if want else "not reported"), got is want, got)
+# descendant walks inside each clicked element: past the node budget the run is an error, never a pass
+deep = "<div onClick={f}>" * 300 + "</div>" * 300
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "a.tsx"), "const C = () => " + deep + "\n")
+p = engine(folder, CLICK, ["a.tsx"], env={"ERGANA_PATTERN_LIMITS": "20000"})
+check("descendant: past the node budget the run is an error", p.returncode == 2, (p.returncode, p.stderr[:200]))
+p = engine(folder, CLICK, ["a.tsx"])
+check("descendant: 300 nested clicked elements stay within the default budget", p.returncode == 1, (p.returncode, p.stderr[:200]))
 
 # The parity of the three coded Next.js checks with their rules (parity.py, parity_cases.py on the bench repos) lives
 # outside this repository: the orchestrating session runs it, it is not part of this file.
