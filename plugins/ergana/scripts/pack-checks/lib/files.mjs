@@ -23,7 +23,12 @@ export const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "
 // The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).
 export const MAX_NODES = Math.min(20000000, Number(process.env.ERGANA_PATTERN_LIMITS) > 0 ? Number(process.env.ERGANA_PATTERN_LIMITS) : Infinity);
 
-export const folder = fs.realpathSync(process.cwd());
+export let folder = fs.realpathSync(process.cwd());
+// Makes `dir` the checked folder and the current one: sql-engine.mjs runs the checks of several folders in one process.
+export const enter = (dir) => {
+  process.chdir(dir);
+  folder = fs.realpathSync(process.cwd());
+};
 export const within = (p) => p === folder || p.startsWith(folder + path.sep);
 export const dotted = (p) => path.relative(folder, p).split(path.sep).some((part) => part.startsWith("."));
 export const realOrNull = (file) => {
