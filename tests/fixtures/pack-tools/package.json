@@ -5,6 +5,7 @@
   "description": "The real linters pack-checks.test.py runs pack-checks.py against (npm ci --ignore-scripts).",
   "devDependencies": {
     "eslint": "9.39.1",
+    "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-vue": "10.12.1",
     "squawk-cli": "2.74.0",
     "typescript": "5.9.3",

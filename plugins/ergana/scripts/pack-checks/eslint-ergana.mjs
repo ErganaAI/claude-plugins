@@ -1,13 +1,15 @@
-// The React and TypeScript packs' `ergana/*` rules (DR-0402.D1): upstream rules wrapped to report only where the packs'
-// items do. pack-checks/eslint-run.mjs adds them on top of the project's own config when a check's rule_filter names
-// one, and the server's bench configs import this same module, so the bench measures what ships:
+// The React, TypeScript and RGAA packs' `ergana/*` rules (DR-0402.D1): upstream rules wrapped to report only where the
+// packs' items do. pack-checks/eslint-run.mjs adds them on top of the project's own config when a check's rule_filter
+// names one, and the server's bench configs import this same module, so the bench measures what ships:
 //
 //   import { erganaPlugin } from ".../pack-checks/eslint-ergana.mjs";
-//   const ergana = erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked });
+//   const ergana = erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked, jsxA11y });
 //   // then plugins: { ergana }
 //
 // It imports nothing: the caller passes eslint-plugin-react-hooks, @eslint-react/eslint-plugin, ESLint's builtinRules
-// (eslint/use-at-your-own-risk) and @typescript-eslint/eslint-plugin, the project's own. unbound-method-outside-expect
+// (eslint/use-at-your-own-risk), @typescript-eslint/eslint-plugin and eslint-plugin-jsx-a11y, the project's own.
+// ergana/button-has-associated-label reads 5 levels deep (control-has-associated-label's depth) unless its options
+// say otherwise. unbound-method-outside-expect
 // reads types (typescript-eslint's unbound-method does): it is built only when typeChecked says the files it runs on
 // have a typed config (parserOptions.projectService or project). A wrapper whose upstream rule is absent (a plugin not
 // given, an older version without that rule, no type information) is left out of the plugin, so its id is unknown and
@@ -257,9 +259,124 @@ const fieldOfNames = (node) => {
   return n.type === "Identifier" || n.type === "ThisExpression";
 };
 
-export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked } = {}) {
+// The RGAA pack's jsx-a11y rules. An element whose content or label comes from elsewhere: a render
+// prop (`render={<a href="#" />}`, `render={(p) => <a {...p} />}`), which the parent component
+// fills, or a self-closing element that spreads its props, a wrapper whose children and htmlFor
+// arrive through them.
+const PASS_THROUGH = [
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "ReturnStatement",
+  "BlockStatement",
+  "JSXExpressionContainer",
+  "ConditionalExpression",
+  "LogicalExpression",
+];
+// The JSX attribute an element is given to, through functions, returns and conditions, or null.
+const givenTo = (opening) => {
+  let n = opening.parent?.parent;
+  while (n && listed(PASS_THROUGH, n.type)) n = n.parent;
+  return n?.type === "JSXAttribute" ? n : null;
+};
+const filledElsewhere = (opening) =>
+  !!givenTo(opening) ||
+  (opening.selfClosing && opening.attributes.some((a) => a.type === "JSXSpreadAttribute"));
+// A label that holds a component (`<CheckboxField />`) may hold its field there.
+const holdsComponent = (opening) => {
+  const walk = (el) =>
+    (el.children ?? []).some(
+      (c) =>
+        c.type === "JSXElement" &&
+        (/^[A-Z]/.test(c.openingElement.name?.name ?? "") ||
+          c.openingElement.name?.type === "JSXMemberExpression" ||
+          walk(c)),
+    );
+  return walk(opening.parent);
+};
+// An image given to an icon slot (`customIcon={<img />}`), which criterion 1.2 (decorative images) judges.
+const inIconSlot = (opening) => /icon/i.test(givenTo(opening)?.name?.name ?? "");
+const attrValue = (opening, name) =>
+  opening.attributes.find((a) => a.type === "JSXAttribute" && a.name?.name === name)?.value?.value;
+const hasAttr = (opening, names) =>
+  opening.attributes.some((a) => a.type === "JSXAttribute" && listed(names, a.name?.name));
+// Criterion 11.9's buttons: a link's name is 6.2's anchor-has-content.
+const isButton = (opening) => {
+  const tag = opening.name?.name;
+  if (tag === "button" || attrValue(opening, "role") === "button") return true;
+  return tag === "input" && listed(["button", "submit", "reset", "image"], attrValue(opening, "type"));
+};
+// 7.3's rules report elements the keyboard still works: a handler that only stops the event, a
+// label or wrapper holding a focusable control (its own keyboard path), an option or menu item
+// whose widget owns the keyboard, a named region given tabIndex 0 so the keyboard can scroll it.
+const FOCUSABLE = ["button", "input", "select", "textarea"];
+const OWNED_ROLES = ["option", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "gridcell", "tab"];
+const isHandler = (a) => a.type === "JSXAttribute" && /^on[A-Z]/.test(a.name?.name ?? "");
+// A handler that only stops the event or moves focus to another element (looking it up first):
+// every call it makes is one of these, so the element's action is the target's own.
+const FOCUS_CALLS = ["stopPropagation", "preventDefault", "focus", "closest", "querySelector", "getElementById"];
+const onlyStops = (a) => {
+  const fn = a.value?.expression;
+  if (!listed(["ArrowFunctionExpression", "FunctionExpression"], fn?.type)) return false;
+  const made = [];
+  eachNode(fn.body, (n) => {
+    if (n.type === "CallExpression") made.push(n.callee?.property?.name ?? n.callee?.name);
+  });
+  return made.length > 0 && made.every((name) => listed(FOCUS_CALLS, name));
+};
+const focusable = (opening) => {
+  const tag = opening.name?.name ?? "";
+  const tab = opening.attributes.find((a) => a.type === "JSXAttribute" && a.name?.name === "tabIndex");
+  const tabValue = tab?.value?.expression?.value ?? tab?.value?.value;
+  return listed(FOCUSABLE, tag) ||
+    (tag === "a" && attrValue(opening, "href") !== undefined) || (tab && Number(tabValue) >= 0) ||
+    hasAttr(opening, ["contentEditable"]);
+};
+const holdsFocusable = (opening) => {
+  const walk = (el) => (el.children ?? []).some(
+    (c) => c.type === "JSXElement" && (focusable(c.openingElement) || walk(c)),
+  );
+  return walk(opening.parent);
+};
+// Events no person triggers to act (a load, a scroll, a hover effect): no keyboard path is owed.
+const NOT_ACTIONS = /^on(Load|Error|Scroll|Wheel|Touch(Move|Start|End)|Mouse(Enter|Leave|Over|Out|Move)|Animation|Transition)/;
+// A key handler on an element given a tabIndex is its keyboard path.
+const ownKeys = (opening, a) => /^onKey/.test(a.name.name) && hasAttr(opening, ["tabIndex"]);
+// A wrapper whose children are mapped components (a menu's items): its click is the items' own.
+const holdsMappedItems = (opening) =>
+  (opening.parent.children ?? []).some((c) => {
+    const e = c.type === "JSXExpressionContainer" ? c.expression : null;
+    if (e?.type !== "CallExpression" || e.callee?.property?.name !== "map") return false;
+    const fn = e.arguments[0];
+    const body = fn?.body?.type === "BlockStatement" ? null : fn?.body;
+    return body?.type === "JSXElement" && /^[A-Z]/.test(body.openingElement.name?.name ?? "");
+  });
+const keyboardWorks = (opening) =>
+  opening.attributes
+    .filter(isHandler)
+    .filter((a) => !NOT_ACTIONS.test(a.name.name) && !ownKeys(opening, a))
+    .every(onlyStops) ||
+  holdsMappedItems(opening) ||
+  holdsFocusable(opening) ||
+  listed(OWNED_ROLES, attrValue(opening, "role"));
+const scrollRegion = (node) => {
+  const opening = node.type === "JSXAttribute" ? node.parent : node;
+  return attrValue(opening, "role") === "region" && hasAttr(opening, ["aria-label", "aria-labelledby"]);
+};
+// The rule with its first options object's defaults set, the caller's own options over them.
+const withDefaults = (rule, defaults) =>
+  rule && {
+    ...rule,
+    create: (context) =>
+      rule.create(
+        Object.create(context, { options: { value: [{ ...defaults, ...context.options?.[0] }] } }),
+      ),
+  };
+
+export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescriptEslint, typeChecked, jsxA11y } = {}) {
   const hooks = reactHooks?.rules ?? {};
   const ts = typescriptEslint?.rules ?? {};
+  const a11y = jsxA11y?.rules ?? {};
+  const notKeyboard = (d) => !keyboardWorks(d.node);
   const upstream = {
     "array-callback-return-map": [
       builtinRules?.get("array-callback-return"),
@@ -563,6 +680,23 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
     }],
     // no-non-null-assertion, only on a field read through a chain of names (shape.radius!).
     "no-non-null-assertion-on-values": [ts["no-non-null-assertion"], (d) => fieldOfNames(d.node?.expression)],
+    // The RGAA pack (eslint-plugin-jsx-a11y), each rule where the code can show the fault.
+    "anchor-has-content": [a11y["anchor-has-content"], (d) => !filledElsewhere(d.node)],
+    "heading-has-content": [a11y["heading-has-content"], (d) => !filledElsewhere(d.node)],
+    "label-has-associated-control": [
+      a11y["label-has-associated-control"],
+      (d) => !filledElsewhere(d.node) && !holdsComponent(d.node),
+    ],
+    "alt-text": [a11y["alt-text"], (d) => !inIconSlot(d.node)],
+    "click-events-have-key-events": [a11y["click-events-have-key-events"], notKeyboard],
+    "no-static-element-interactions": [a11y["no-static-element-interactions"], notKeyboard],
+    "no-noninteractive-element-interactions": [a11y["no-noninteractive-element-interactions"], notKeyboard],
+    "no-noninteractive-tabindex": [a11y["no-noninteractive-tabindex"], (d) => !scrollRegion(d.node)],
+    // control-has-associated-label on buttons only, reading 5 levels deep unless told otherwise.
+    "button-has-associated-label": [
+      withDefaults(a11y["control-has-associated-label"], { depth: 5 }),
+      (d) => isButton(d.node) && !filledElsewhere(d.node),
+    ],
   };
   const rules = {};
   for (const [id, [rule, keep]] of Object.entries(upstream)) if (rule) rules[id] = narrow(rule, keep);

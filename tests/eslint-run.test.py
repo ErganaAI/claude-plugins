@@ -6,8 +6,8 @@ tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
 
 Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
 warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
-(pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript pack's on its bench cases (unbound-method's
-only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
+(pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript and RGAA packs' on their bench cases
+(unbound-method's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
 import json
@@ -229,18 +229,72 @@ r = run_rules(mixed, [UNBOUND])
 check("unbound-method-outside-expect runs on the typed .ts files only: a .js file under typed parserOptions is no crash",
       r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
 
-def without_typescript_eslint(nm):
-    os.mkdir(nm)
-    for name in os.listdir(MODULES):
-        if name not in ("typescript-eslint", "@typescript-eslint", "typescript"):
-            os.symlink(os.path.join(MODULES, name), os.path.join(nm, name))
+def without(*left_out):
+    def node_modules(nm):
+        os.mkdir(nm)
+        for name in os.listdir(MODULES):
+            if name not in left_out:
+                os.symlink(os.path.join(MODULES, name), os.path.join(nm, name))
+    return node_modules
 
 
-bare_js = repo(without_typescript_eslint)
+bare_js = repo(without("typescript-eslint", "@typescript-eslint", "typescript"))
 change(bare_js, "web/a.js", "export const a = 1;\n")
 for rules in ([NON_NULL], [UNBOUND]):
     r = run_rules(bare_js, rules)
     check("%s on a project without typescript-eslint is not run (tool_missing)" % rules[0], r.get("outcome") == "tool_missing", r)
+
+
+# The RGAA pack's jsx-a11y wrappers, on the pack's bench cases (tests/fixtures/rgaa-wrappers, copied from ErganaAI/server's
+# bench/rgaa41/cases: each rule's bad, good and edge cases, 7.3's 14 keyboard edges among them) and extra/: the two
+# rules no bench case catches, button-has-associated-label's depth of 5 (its text 4 levels deep), and odd JSX. The
+# findings are the bench config's own (bench/rgaa41/fixtures/eslint.config.mjs) on the same files.
+RGAA_CASES = os.path.join(ROOT, "tests", "fixtures", "rgaa-wrappers")
+A11Y = ("import jsxA11y from 'eslint-plugin-jsx-a11y';\nimport tseslint from 'typescript-eslint';\n"
+        "export default [{files: ['**/*.tsx'], languageOptions: {parser: tseslint.parser}}, jsxA11y.flatConfigs.recommended];\n")
+KEYBOARD = [("web/script-keyboard-pointer-bad.tsx", 3), ("web/script-keyboard-pointer-edge-click-only-with-icon.tsx", 7),
+            ("web/script-keyboard-pointer-edge-click-over-mapped-text.tsx", 6),
+            ("web/script-keyboard-pointer-edge-click-then-focus.tsx", 3),
+            ("web/script-keyboard-pointer-edge-link-no-href.tsx", 2)]
+RGAA = {
+    "ergana/click-events-have-key-events": KEYBOARD + [("web/extra-noninteractive-bad.tsx", 4), ("web/extra-odd-jsx.tsx", 10),
+                                                       ("web/extra-odd-jsx.tsx", 11)],
+    "ergana/no-static-element-interactions": KEYBOARD + [("web/extra-odd-jsx.tsx", 9), ("web/extra-odd-jsx.tsx", 11)],
+    "ergana/no-noninteractive-element-interactions": [("web/extra-noninteractive-bad.tsx", 4)],
+    "ergana/no-noninteractive-tabindex": [("web/extra-tabindex-bad.tsx", 2)],
+    "ergana/anchor-has-content": [("web/links-have-name-bad.tsx", 3)],
+    "ergana/heading-has-content": [("web/structure-headings-bad.tsx", 4)],
+    "ergana/label-has-associated-control": [("web/extra-odd-jsx.tsx", 12), ("web/forms-field-label-bad.tsx", 4)],
+    "ergana/alt-text": [("web/extra-odd-jsx.tsx", 14), ("web/images-informative-alt-bad.tsx", 3)],
+    "ergana/button-has-associated-label": [("web/forms-button-name-bad.tsx", 6)],
+}
+rgaa = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": A11Y})
+for case in os.listdir(RGAA_CASES):
+    for name in os.listdir(os.path.join(RGAA_CASES, case)):
+        shutil.copy(os.path.join(RGAA_CASES, case, name), os.path.join(rgaa, "web", case + "-" + name))
+git(rgaa, "add", "-A")
+git(rgaa, "commit", "-q", "-m", "cases")
+for rule, want in RGAA.items():
+    r = run_rules(rgaa, [rule])
+    check("%s: the bench config's findings on the RGAA cases, every other case passes" % rule,
+          r.get("outcome") == "failed" and found_in(r) == sorted(want), r)
+r = run_rules(rgaa, list(RGAA))
+check("the nine RGAA wrappers in one check: every finding", r.get("outcome") == "failed"
+      and r.get("finding_count") == sum(map(len, RGAA.values())), r)
+
+bare_a11y = repo(without("eslint-plugin-jsx-a11y"))
+change(bare_a11y, "web/a.js", "export const z = [1].map((x) => { x; });\n")
+r = run_rules(bare_a11y, ["ergana/alt-text", "ergana/array-callback-return-map"])
+check("without eslint-plugin-jsx-a11y its wrappers are not built; the other ergana/* rules still run",
+      r.get("outcome") == "failed" and found(r) == [("ergana/array-callback-return-map", 1)], r)
+r = run_rules(bare_a11y, ["ergana/alt-text"])
+check("ergana/alt-text on a project without eslint-plugin-jsx-a11y is not run (tool_missing)",
+      r.get("outcome") == "tool_missing", r)
+ids = subprocess.run(["node", "--input-type=module", "-e", "import { erganaPlugin } from %s;\n"
+                      "console.log(JSON.stringify(Object.keys(erganaPlugin({ builtinRules: new Map() }).rules)))"
+                      % json.dumps(os.path.join(os.path.dirname(RUNNER), "eslint-ergana.mjs"))],
+                     capture_output=True, text=True)
+check("erganaPlugin() without jsxA11y builds no RGAA wrapper, as before", ids.stdout.strip() == "[]", ids)
 
 
 def old_eslint(nm):
