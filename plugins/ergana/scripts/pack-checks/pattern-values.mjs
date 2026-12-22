@@ -76,9 +76,9 @@ const flag = (v, what) => {
 };
 
 // ---- three-valued logic: true, false, or null for unknown ----
-const and3 = (results) => (results.includes(false) ? false : results.includes(null) ? null : true);
+export const and3 = (results) => (results.includes(false) ? false : results.includes(null) ? null : true);
 export const or3 = (results) => (results.includes(true) ? true : results.includes(null) ? null : false);
-const not3 = (r) => (r === null ? null : !r);
+export const not3 = (r) => (r === null ? null : !r);
 
 // ---- what an expression is, syntactically ----
 const WRAPPERS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "ParenthesizedExpression"]);
@@ -307,6 +307,7 @@ export function property(spec, t) {
     if (!objects.has(p)) objects.set(p, definition(p.properties, set));
     const last = objects.get(p);
     const value = valueOf(n);
-    return last.found !== n || last.overridden || value === null ? null : is(value);
+    if (last.found !== n) return false; // a later property of its name overrides it
+    return last.overridden || value === null ? null : is(value);
   };
 }

@@ -18,6 +18,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import npm_fixture  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN = os.path.join(ROOT, "plugins", "ergana")
 SCRIPTS = os.path.join(PLUGIN, "scripts")
@@ -383,12 +385,9 @@ check("no package manager on PATH: tool_missing", (out.get("results") or [{}])[0
 
 # -- 7 coded checks through pack-checks.py: the exit code is the outcome --------------------
 # typescript for the Tailwind coded checks (and, next to them, the helper that runs one script directly)
-TS = os.environ.get("ERGANA_TEST_TYPESCRIPT") or "/Users/john/Projects/server/web/node_modules/typescript"
-if not os.path.isfile(os.path.join(TS, "package.json")):
-    TS = os.path.join(TMP, "ts", "node_modules", "typescript")
-    subprocess.run(["npm", "install", "--silent", "--no-audit", "--no-fund", "--prefix", os.path.join(TMP, "ts"),
-                    "typescript@5"], capture_output=True)
-have_ts = os.path.isfile(os.path.join(TS, "package.json"))
+TS_DIR = npm_fixture.install("typescript", check, os.path.join(TMP, "ts"))
+TS = os.path.join(TS_DIR or "", "node_modules", "typescript")
+have_ts = TS_DIR is not None
 
 
 def coded(script, folder, *files):
@@ -692,15 +691,7 @@ check("a link that is not a pull request is refused before any call", p.returnco
 # -- real tools: ESLint with eslint-plugin-vue from tests/fixtures/pack-tools (npm ci --ignore-scripts) ---------------
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pack-tools")
 TOOLS = os.path.join(TMP, "pack-tools")
-shutil.copytree(FIXTURE, TOOLS)
-ci = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=TOOLS, capture_output=True,
-                    text=True, env={**os.environ, "HOME": HOME})
-TOOLS_OK = ci.returncode == 0
-if not TOOLS_OK:
-    if os.environ.get("CI"):
-        check("npm ci of tests/fixtures/pack-tools", False, ci.stderr[-500:])
-    else:
-        print("skip real-tool cases: npm ci of tests/fixtures/pack-tools failed (%s)" % ci.stderr.strip()[-200:])
+TOOLS_OK = npm_fixture.install("pack-tools", check, TOOLS) is not None
 
 
 def real_run(top, folder="web"):
@@ -1152,8 +1143,6 @@ if have_ts:
           (p.returncode, p.stderr))
     p = coded(os.path.join(SCRIPTS, "pack-checks", "tailwind-no-tailwind-directives.mjs"), bare, "a.css")
     check("tailwind stylesheet check needs no typescript", p.returncode == 1, (p.returncode, p.stderr))
-else:
-    print("skip Tailwind check fixtures: no typescript package (set ERGANA_TEST_TYPESCRIPT)")
 
 # the probe reports no state for a detect file it cannot read (a TOML file without tomllib)
 topq = gate_repo()
