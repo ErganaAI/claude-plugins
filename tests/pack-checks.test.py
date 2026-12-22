@@ -324,6 +324,35 @@ r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
 check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
 check("finding_count after the rule filter: 3, not 25", r.get("finding_count") == 3, r)
+own = [dict(msg("no-restricted-syntax", i + 1), message="The project bans this.") for i in range(20)]
+ours = dict(msg("no-restricted-syntax", 40), message="custom-variant-directive: use @custom-variant")
+reset()
+env = {"FAKE_RC": "1", "FAKE_OUT": out_file(eslint_output(own + [ours])), "FAKE_ERR": out_file("")}
+by = {"no-restricted-syntax": ["custom-variant-directive", "custom-variant"]}
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message applies before the 20-finding cap: 20 project findings, the pack's one kept",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [40] and r.get("finding_count") == 1, r)
+reset()
+env["FAKE_OUT"] = out_file(eslint_output(own))
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=by)], env=env)[1].get("results")
+     or [{}])[0]
+check("by_message: only the project's own findings: passed", r.get("outcome") == "passed", r)
+reset()
+r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"])], env=env)[1].get("results") or [{}])[0]
+check("no by_message (an older server): every finding of the rule, as before",
+      r.get("outcome") == "failed" and r.get("finding_count") == 20, r)
+long = "plugin/" + "x" * 90  # a rule id past 80 characters: the server's by_message key is it cut at 80
+reset()
+env["FAKE_OUT"] = out_file(eslint_output([dict(msg(long, 7), message="custom-variant: use @custom-variant")]))
+r = (run_checks(top3, [eslint_check(rule_filter=[long], by_message={long[:80]: ["custom-variant"]})], env=env)[1]
+     .get("results") or [{}])[0]
+check("by_message keyed by a rule id cut at 80: runs and keeps the pack's finding",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [7], r)
+for bad in ({"other/rule": ["x"]}, {"no-restricted-syntax": "x"}, {"no-restricted-syntax": ["a b"]}, ["x"]):
+    reset()
+    p, out = run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=bad)], env=env)
+    check("a malformed by_message runs nothing: %r" % (bad,), "not_run" in out.get("notes", []) and not out.get("results"), out)
 r = eslint(1, eslint_output([msg("r%d" % i, i + 1) for i in range(25)]))
 check("no filter: at most 20 findings", len(r.get("findings", [])) == 20, r)
 check("finding_count is the count before the cap, after the filter", r.get("finding_count") == 25, r)
@@ -1210,6 +1239,25 @@ out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=True)
 check("lines: a finding on a changed line is kept, one on another line goes to older, both counted",
       out.get("changed_lines") is True and lines_of(r) == [3] and lines_of(r, "older") == [5] and r.get("finding_count") == 1
       and r.get("older_count") == 1 and r.get("outcome") == "failed", (out, r))
+# where by_message (the pack's own findings of a shared rule) meets changed lines: the project's finding on a changed
+# line is neither shown nor counted, kept or older; the pack's are split on the changed lines as any other
+def by_run(found):
+    reset()
+    data = [{"filePath": os.path.join(top_l, "web/e.ts"), "messages": found}]
+    env = {"FAKE_RC": "1", "FAKE_OUT": out_file(json.dumps(data)), "FAKE_ERR": out_file("")}
+    check_ = eslint_check(rule_filter=["no-restricted-syntax"], by_message={"no-restricted-syntax": ["custom-variant"]})
+    return (run_checks(top_l, [check_], env=env, lines=True)[1].get("results") or [{}])[0]
+
+
+project = dict(lm(3, rule="no-restricted-syntax"), message="The project bans this.")
+pack = dict(lm(3, rule="no-restricted-syntax"), message="custom-variant: use @custom-variant")
+r = by_run([project])
+check("by_message and changed lines: the project's finding on a changed line neither shows nor refuses",
+      r.get("outcome") == "passed" and not r.get("findings") and not r.get("older") and not r.get("finding_count"), r)
+r = by_run([project, pack, dict(pack, line=5)])
+check("by_message and changed lines: the pack's findings split on changed lines, the project's left out",
+      r.get("outcome") == "failed" and lines_of(r) == [3] and lines_of(r, "older") == [5]
+      and r.get("finding_count") == 1 and r.get("older_count") == 1, r)
 out, r = split_run(top_l, {"web/big.ts": [lm(i) for i in range(1, 26)] + [lm(40)]}, lines=True)
 check("lines: 25 older findings before one changed: the changed one is kept, 20 older shown, 25 counted",
       lines_of(r) == [40] and r.get("finding_count") == 1 and len(r.get("older", [])) == 20 and r.get("older_count") == 25, r)

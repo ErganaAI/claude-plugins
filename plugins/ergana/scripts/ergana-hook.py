@@ -389,7 +389,8 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
         pass
     if not isinstance(found, dict):
         found = {"results": [], "notes": ["not_run"]}
-    lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped")}
+    lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped"),
+             "unparsed": say("hook.pack_files_unparsed")}
     shown = [lines[n] for n in found.get("notes", []) if n in lines]
     results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
     answer = {}

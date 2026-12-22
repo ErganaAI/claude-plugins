@@ -9,8 +9,9 @@
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
-stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped"],
+stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true}
+        (unparsed: an SQL check skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
@@ -71,8 +72,16 @@ and compares them only with closed lists of names and yes or no facts (DR-0466.D
 of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
 .sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
-a count), looks for nodes inside it (has, lacks, with `same` pairs of values) and for others in the file or the folder
-(also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A finding carries the
+a count), looks for nodes inside it (has, lacks, with `same` and `differs` pairs of values) and for others in the file
+or the folder (also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A `differs`
+pair holds only when both paths hold a value and none of one is one of the other's; when the engine cannot tell (a value
+missing, a list position past the end, a node missing) the test is false, so an unknown never reports. A path may end
+in an integer step, a list position (0 the first, -1 the last). `name` reads only name fields (relname, colname,
+conname... and `newname`, the new name of a RENAME) and the qualified-name lists of functions, types and domains, never a
+literal. A function or DO body in sql or plpgsql is parsed and its statements are searched too; a body in another
+language is opaque text (parsed false, no statements). A pushed file the SQL engine cannot parse (another dialect,
+psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A
+join over the folder that meets a .sql file it cannot read gives the same note, and is refused under a negation. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
@@ -470,7 +479,11 @@ def _node_ok(q, lang, d, eng):
 #: option, setting or PL/pgSQL variable): the only ones a string matcher (`name`) may read. Any other value, a
 #: literal's included, is compared only by exact equality with the rule's list (DR-0459.D1).
 SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname", "idxname", "indexname", "policy_name",
-                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod")
+                   "trigname", "rulename", "rolename", "typname", "defname", "name", "refname", "accessMethod",
+                   "newname")
+#: The lists of String nodes that hold a qualified name (a function's, a type's, a domain's): a path ending in
+#: [list, "String", "sval"] reads a name too. A string literal (A_Const) is never one of them.
+SQL_NAME_LISTS = ("funcname", "names", "defnames", "typeName", "domainname")
 #: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
 SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
 SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -478,10 +491,22 @@ SQL_MAX_PATH = 8
 SQL_MAX_COUNT = 100000
 
 
+def _sql_step(k):
+    if isinstance(k, int) and not isinstance(k, bool):  # a list position: 0 first, -1 last
+        return True
+    return isinstance(k, str) and bool(SQL_KEY.fullmatch(k)) and k not in SQL_HIDDEN and not k.startswith("__") \
+        and k not in ("constructor", "prototype")
+
+
 def _sql_path(v):
-    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and all(
-        isinstance(k, str) and SQL_KEY.fullmatch(k) and k not in SQL_HIDDEN and not k.startswith("__")
-        and k not in ("constructor", "prototype") for k in v)
+    return isinstance(v, list) and 1 <= len(v) <= SQL_MAX_PATH and any(isinstance(k, str) for k in v) \
+        and all(_sql_step(k) for k in v)
+
+
+def _sql_name_path(path):
+    """A path ending in a name: a name field, or the String of a name list (position steps aside)."""
+    keys = [k for k in path if isinstance(k, str)]
+    return keys[-1] in SQL_NAME_FIELDS or (len(keys) >= 3 and keys[-3] in SQL_NAME_LISTS and keys[-2:] == ["String", "sval"])
 
 
 def _sql_scalar(v):
@@ -496,7 +521,7 @@ def _sql_field_ok(f, d):
     if op == "in":
         return _list(a, _sql_scalar)
     if op == "name":
-        return f["path"][-1] in SQL_NAME_FIELDS and _str_ok(a, d + 1)
+        return _sql_name_path(f["path"]) and _str_ok(a, d + 1)
     if op == "present":
         return _flag(a)
     if op == "count":
@@ -516,12 +541,32 @@ def _sql_node_ok(n, d):
             or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
         return False
     q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
-    inner = lambda h: _shape(h, ("match",), ("same",)) and q(h["match"]) and ("same" not in h or _sql_same_ok(h["same"]))  # noqa: E731
-    beside = lambda j: _shape(j, ("match", "scope", "same")) and j["scope"] in ("file", "folder") and q(j["match"]) \
-        and _sql_same_ok(j["same"])  # noqa: E731
+    # a folder join only outside any negation: a .sql file of the folder the parser cannot read makes it unknown,
+    # which a negation would turn into a finding
+    outer = _SQL_NEGATED[0]
+    # differs only where an unknown (a value missing) cannot report: never under lacks, unless, or a file
+    # predicate's lacks or not (_SQL_NEGATED counts those around the node being checked)
+    pairs = lambda x: ("differs" not in x or (not _SQL_NEGATED[0] and _sql_same_ok(x["differs"]))) \
+        and ("same" not in x or _sql_same_ok(x["same"]))  # noqa: E731
+    inner = lambda h: _shape(h, ("match",), ("same", "differs")) and pairs(h) and q(h["match"])  # noqa: E731
+    beside = lambda j: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in ("file", "folder") \
+        and (j["scope"] == "file" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
     return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
-        and all(k not in n or _list(n[k], inner) for k in ("has", "lacks")) \
-        and all(k not in n or _list(n[k], beside) for k in ("also", "unless"))
+        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], inner if k in ("has", "lacks") else beside))
+                for k in ("has", "lacks", "also", "unless"))
+
+
+#: How many negations (lacks, unless, not) surround the SQL node being checked: `differs` needs none.
+_SQL_NEGATED = [0]
+
+
+def _negated(yes, check):
+    """check(), counted under one more negation when `yes`."""
+    _SQL_NEGATED[0] += yes
+    try:
+        return check()
+    finally:
+        _SQL_NEGATED[0] -= yes
 
 
 def _depth(v, low, high):
@@ -536,9 +581,9 @@ def _file_ok(p, lang, d, eng):
     if op in ("name", "segment"):
         return _str_ok(a, d + 1)
     if op in ("has", "lacks"):
-        return _node_ok(a, lang, d + 1, eng)
+        return _negated(op == "lacks", lambda: _node_ok(a, lang, d + 1, eng))
     if op == "not":
-        return _file_ok(a, lang, d + 1, eng)
+        return _negated(True, lambda: _file_ok(a, lang, d + 1, eng))
     if op in ("all", "any"):
         return _list(a, lambda x: _file_ok(x, lang, d + 1, eng))
     if op == "lang":
@@ -801,12 +846,17 @@ def valid(check):
         return None
     kind = check.get("kind")
     if kind == "tool":
-        if set(check) - COMMON_KEYS - {"tool", "rule_filter"} or not isinstance(check.get("tool"), str) \
+        if set(check) - COMMON_KEYS - {"tool", "rule_filter", "by_message"} or not isinstance(check.get("tool"), str) \
                 or check["tool"] not in TOOLS \
                 or check.get("result") != TOOLS[check["tool"]][0]:
             return None
         rules = check.get("rule_filter", [])
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
+            return None
+        by_message, cut = check.get("by_message", {}), {r[:80] for r in rules}  # its keys: rule ids cut as the server reads them
+        if not isinstance(by_message, dict) or not all(
+                r in cut and isinstance(ids, list) and len(ids) <= 500 and all(isinstance(i, str) and NAME.fullmatch(i) for i in ids)
+                for r, ids in by_message.items()):
             return None
     elif kind == "coded":
         if set(check) - COMMON_KEYS - {"name"} or check.get("name") not in tuple(CODED) or check.get("result") != "exit_code":
@@ -825,7 +875,8 @@ def valid(check):
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
     return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
-            "name": check.get("name"), "rules": rules, "rule": check.get("rule")}
+            "name": check.get("name"), "rules": rules, "rule": check.get("rule"),
+            "by_message": by_message if kind == "tool" else {}}
 
 
 def inside(path, top):
@@ -1172,10 +1223,17 @@ def squawk_entries(data):
 READERS = {"eslint_json": eslint_entries, "ruff_json": ruff_entries, "squawk_json": squawk_entries}
 
 
-def findings_of(kind, text, top, folder, rules):
+def names(item_id, message):
+    """Whether `message` names the pack item `item_id` as a whole word (the server's _names)."""
+    return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(item_id), message) is not None
+
+
+def findings_of(kind, text, top, folder, rules, by_message=None):
     """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
-    an entry with a rule id the filter keeps (judge caps them); the file is repo-relative, and only when its real path is
-    inside the checkout. Nothing else of the output is kept."""
+    an entry with a rule id the filter keeps (judge caps them); one of a `by_message` rule (a rule several pack items
+    share, which the project's own config may use too) only when its message names one of the rule's items, as the
+    server files it. The file is repo-relative, and only when its real path is inside the checkout. Nothing else of the
+    output is kept."""
     try:
         read = READERS[kind](json.loads(text))
     except ValueError:
@@ -1189,6 +1247,9 @@ def findings_of(kind, text, top, folder, rules):
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
+        ids = (by_message or {}).get(item["rule_id"])  # the rule id as the server reads it, cut
+        if ids is not None and not any(names(i, item["message"]) for i in ids):
+            continue
         if isinstance(path, str) and path:
             real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
             if inside(real, top):
@@ -1245,7 +1306,7 @@ def judge(check, code, out, err, top, folder, lines=None):
             # a crash exits 1 too: never a refusal
             return failed(found) if found else ("error", [], 0, None, 0)
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
-    read = findings_of(check["result"], out, top, folder, check["rules"]) if code in (0, 1) else None
+    read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
         found, fatal, not_linted = read
         if code == 1 and found:
@@ -1296,10 +1357,11 @@ def unit_result(check, name):
     return {"pack": check["pack"], "check_id": check["check_id"], "folder": name, "findings": [], "finding_count": 0}
 
 
-def run_sql(units, top, left, lines):
+def run_sql(units, top, left, lines, notes):
     """(results, timed out) of a push's SQL checks, run in one sql-engine.mjs process (its parser starts once, Q275),
-    each judged (and split on `lines`) as its own run would be. When the process ends before a check answers, that
-    check is an error (a crash) or timed out, and the checks after it run in a new process."""
+    each judged (and split on `lines`) as its own run would be; a check that skipped files its parser cannot read adds
+    the note `unparsed`. When the process ends before a check answers, that check is an error (a crash) or timed out,
+    and the checks after it run in a new process."""
     deadline = time.monotonic() + left
     results = []
     while units:
@@ -1323,6 +1385,8 @@ def run_sql(units, top, left, lines):
             if older is not None:
                 result["older"], result["older_count"] = older, older_count
             result["exit_code"] = job_code
+            if job_code in (0, 1) and job_err.startswith("skipped: "):
+                notes.append("unparsed")
             results.append(result)
             answered += 1
             if answered == len(units):
@@ -1421,7 +1485,7 @@ def run_all(payload):
             if left < 0.05:
                 exhausted = True
                 break
-            done, exhausted = run_sql(units, top, left, lines)
+            done, exhausted = run_sql(units, top, left, lines, notes)
             results += done
             if exhausted:
                 break
