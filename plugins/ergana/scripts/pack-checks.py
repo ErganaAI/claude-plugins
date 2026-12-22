@@ -49,7 +49,8 @@ config, which the runner cannot read, a rule the config defines counts as run) o
 with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
 until every rule is found) lists the rules the project's configuration enables, and a rule enabled for no changed file is
 `tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
-counts as run, one that exits 0 with no `linter.rules.enabled` list (another Ruff version's) is `tool_missing`, and one that
+(a file the project excludes) or exits 0 with no `linter.rules.enabled` list (another Ruff version's) proves nothing, so a
+rule no other call lists is `tool_missing`, and one that
 runs out of the time left is `timed_out`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
@@ -1297,8 +1298,8 @@ def ruff_unrun(check, tool, folder, files, deadline):
     """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
     run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
     it, stopping once every rule is found) lists the rules enabled for that file as `linter.rules.enabled`. A call that
-    exits non-zero (a file Ruff skips, a configuration it cannot read) counts as run, as ESLint's unreadable configs do;
-    one that exits 0 without that list (another Ruff version's output) proves nothing."""
+    exits non-zero (a file the project excludes, a configuration Ruff cannot read) or exits 0 without that list (another
+    Ruff version's output) proves nothing for that folder."""
     unrun = set(check["rules"])
     firsts = {}
     for f in files:
@@ -1307,10 +1308,8 @@ def ruff_unrun(check, tool, folder, files, deadline):
         code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
         if timed_out:
             return unrun, True
-        if code is None:
+        if code != 0:  # not launched, or a file the project excludes
             continue
-        if code != 0:
-            return set(), False
         block = RUFF_ENABLED.search(out)
         if block:
             unrun -= set(RUFF_CODE.findall(block.group(1)))

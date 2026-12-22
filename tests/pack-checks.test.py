@@ -883,8 +883,8 @@ r, out = fake_filtered(settings_out("E501"))
 c = settings_calls()
 check("ruff rule_filter: one settings call per folder of the changed files while the rule is not found, then tool_missing",
       r.get("outcome") == "tool_missing" and [x["args"] for x in c] == [SETTINGS + ["sub/z.py"], SETTINGS + ["x.py"]], (calls(), r))
-r, out = fake_filtered(settings_out("E501"), rc="2")
-check("ruff rule_filter: settings exiting non-zero count as run: passed", r.get("outcome") == "passed", (r, out))
+r, out = fake_filtered(settings_out("FAST002"), rc="2")
+check("ruff rule_filter: settings exiting non-zero prove nothing: tool_missing", r.get("outcome") == "tool_missing", (r, out))
 for name, body in {"empty": "", "another version's output": "Resolved settings for: x\nlinter.rules = [E501]\n"}.items():
     r, out = fake_filtered(body)
     check("ruff rule_filter: settings exiting 0 with no rule list (%s) is tool_missing, never a pass" % name,
@@ -992,6 +992,13 @@ if RUFF_OK:
                                {"api/routes.py": FASTIC}))
     check("real Ruff, rule_filter: a per-file ignore of the changed file stays the project's choice: passed",
           r.get("outcome") == "passed", r)
+    excl = {"api/pyproject.toml": lint('select = ["FAST"]').replace("[tool.ruff.lint]", '[tool.ruff]\nextend-exclude = ["gen"]\n\n[tool.ruff.lint]'),
+            "api/sub/ruff.toml": '[lint]\nselect = ["E"]\n'}
+    r = filtered_run(ruff_repo(excl, {"api/gen/a.py": "a = 1\n", "api/sub/n.py": "n = 1\n"}))
+    check("real Ruff, rule_filter: a file the project excludes proves nothing, the other folder without FAST gives tool_missing",
+          r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo(excl, {"api/gen/a.py": "a = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: a file the project excludes beside a file with FAST passes", r.get("outcome") == "passed", r)
 
 # -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
 def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
