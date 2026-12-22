@@ -832,9 +832,9 @@ def valid(check):
         rules = check.get("rule_filter", [])
         if not isinstance(rules, list) or len(rules) > 500 or not all(isinstance(r, str) and len(r) <= 120 for r in rules):
             return None
-        by_message = check.get("by_message", {})
+        by_message, cut = check.get("by_message", {}), {r[:80] for r in rules}  # its keys: rule ids cut as the server reads them
         if not isinstance(by_message, dict) or not all(
-                r in rules and isinstance(ids, list) and len(ids) <= 500 and all(isinstance(i, str) and NAME.fullmatch(i) for i in ids)
+                r in cut and isinstance(ids, list) and len(ids) <= 500 and all(isinstance(i, str) and NAME.fullmatch(i) for i in ids)
                 for r, ids in by_message.items()):
             return None
     elif kind == "coded":

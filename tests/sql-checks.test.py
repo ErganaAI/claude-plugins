@@ -651,6 +651,8 @@ FAR_PATH = sql(N("VariableSetStmt", fields=[F(["args", 5000, "A_Const"], present
 CHAR_STEP = sql(N("VariableSetStmt", fields=[F(["name", 0], present=True)]))
 PG_FUNC = sql(N("CreateFunctionStmt", fields=[F(["funcname", -1, "String", "sval"], name={"prefix": "pg_"})]))
 PG_RENAME = sql(N("RenameStmt", fields=[F(["newname"], name={"prefix": "pg_"})]))
+ROUND_ZERO = sql(N("FuncCall", fields=[F(["funcname", -1, "String", "sval"], **{"in": ["round"]}),
+                                       F(["args", 1, "A_Const", "ival", "ival"], **{"in": [0]})]))
 files = {
     "db/check.sql": "CREATE TABLE c1 (\n  a int CHECK (a > 0),\n  b int CHECK (a > 0),\n  c int CHECK (c > d)\n);\n",
     "db/alters.sql": "ALTER TABLE t5 ADD COLUMN a int;\nALTER TABLE t5 ADD COLUMN a int;\nALTER TABLE t6 ADD COLUMN a int;\n"
@@ -661,12 +663,15 @@ files = {
                     "ALTER TABLE t1 RENAME TO pg_t1;\nALTER TABLE t2 RENAME TO t3;\n",
     "db/bodies.sql": "CREATE FUNCTION v1() RETURNS int LANGUAGE plv8\n  AS 'return 1';\n"
                      "CREATE FUNCTION v2() RETURNS int LANGUAGE c AS 'lib', 'sym';\n"
-                     "CREATE FUNCTION v3() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;\n",
+                     "CREATE FUNCTION v3() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;\n"
+                     "CREATE FUNCTION v4() RETURNS int LANGUAGE c AS 'v4';\n",
+    "db/round.sql": "SELECT round(x) FROM t;\nSELECT round(x, y) FROM t;\nSELECT round(x, 0) FROM t;\n",
 }
 top = repo(DB, files)
 checks = [("other_column", OTHER_COLUMN), ("same_alters", SAME_ALTERS), ("last_path", LAST_PATH), ("first_path", FIRST_PATH),
           ("far_path", FAR_PATH), ("char_step", CHAR_STEP), ("pg_func", PG_FUNC), ("pg_rename", PG_RENAME),
-          ("quoted", SINGLE_QUOTED), ("opaque", sql(N("Body", fields=[F(["parsed"], **{"in": [False]})])))]
+          ("quoted", SINGLE_QUOTED), ("opaque", sql(N("Body", fields=[F(["parsed"], **{"in": [False]})]))),
+          ("plv8", sql(N("Body", fields=[F(["language"], **{"in": ["plv8"]})]))), ("round_zero", ROUND_ZERO)]
 out, by = results(top, [pattern(rule, cid) for cid, rule in checks])
 expected = {
     "other_column": [("db/check.sql", 3), ("db/check.sql", 4)],
@@ -678,7 +683,9 @@ expected = {
     "pg_func": [("db/names.sql", 1)],
     "pg_rename": [("db/names.sql", 3)],
     "quoted": [("db/bodies.sql", 1)],
-    "opaque": [("db/bodies.sql", 1), ("db/bodies.sql", 4)],
+    "opaque": [("db/bodies.sql", 1), ("db/bodies.sql", 4)],  # a C function (lines 3 and 5) has no body
+    "plv8": [("db/bodies.sql", 1), ("db/bodies.sql", 4)],
+    "round_zero": [("db/round.sql", 3)],  # no second argument, or another node there: not the default 0
 }
 for cid, want in expected.items():
     check("engine 9 additions: %s" % cid, lines(by.get(cid, {})) == want, by.get(cid))
@@ -699,6 +706,16 @@ check("skipped: when no file parsed the check is an error, not a pass", by.get("
 top = repo(DB, {"db/ok.sql": "SELECT 1;\n"})
 out, by = results(top, [pattern(TABLES, "tables")])
 check("skipped: no note when every file parsed", "unparsed" not in out.get("notes", []), out)
+NO_RLS = sql(N("CreateStmt", unless=[{"match": N("AlterTableStmt"), "scope": "folder",
+                                      "same": [[["relation", "relname"], ["relation", "relname"]]]}]))
+top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n"})
+out, by = results(top, [pattern(NO_RLS, "no_rls")])
+check("unless over the folder: reported when every file reads", lines(by.get("no_rls", {})) == [("db/acct.sql", 1)], out)
+top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n",
+                "db/rls.sql": "\\set ON_ERROR_STOP on\nALTER TABLE acct ENABLE ROW LEVEL SECURITY;\n"})
+out, by = results(top, [pattern(NO_RLS, "no_rls")])
+check("unless over the folder: unknown, so not reported, when a file of it cannot be read",
+      lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed", out)
 
 print()
 if failed:

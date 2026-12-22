@@ -339,6 +339,13 @@ reset()
 r = (run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"])], env=env)[1].get("results") or [{}])[0]
 check("no by_message (an older server): every finding of the rule, as before",
       r.get("outcome") == "failed" and r.get("finding_count") == 20, r)
+long = "plugin/" + "x" * 90  # a rule id past 80 characters: the server's by_message key is it cut at 80
+reset()
+env["FAKE_OUT"] = out_file(eslint_output([dict(msg(long, 7), message="custom-variant: use @custom-variant")]))
+r = (run_checks(top3, [eslint_check(rule_filter=[long], by_message={long[:80]: ["custom-variant"]})], env=env)[1]
+     .get("results") or [{}])[0]
+check("by_message keyed by a rule id cut at 80: runs and keeps the pack's finding",
+      r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [7], r)
 for bad in ({"other/rule": ["x"]}, {"no-restricted-syntax": "x"}, {"no-restricted-syntax": ["a b"]}, ["x"]):
     reset()
     p, out = run_checks(top3, [eslint_check(rule_filter=["no-restricted-syntax"], by_message=bad)], env=env)

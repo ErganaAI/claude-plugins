@@ -20,7 +20,8 @@
 // The tree is libpg_query's JSON parse tree: a node is an object {Type: {field: value}}, Type a PostgreSQL parse node
 // (CreateStmt, ColumnDef, Constraint, FuncCall, A_Const...); a field holding its default (false, 0, "", an empty list)
 // is left out of it. The engine adds one field: on CREATE FUNCTION and DO whose body is one string (AS '...' or AS
-// $$...$$, never AS 'file', 'symbol'), `body` = {Body: {quote: "dollar"|"single", parsed: bool, stmts: [...]}}. In sql
+// $$...$$, never AS 'file', 'symbol', never in c or internal), `body` = {Body: {language: S, quote: "dollar"|"single",
+// parsed: bool, stmts: [...]}}, S the language in lower case ("plpgsql" for a DO without one, "" when unnamed). In sql
 // or plpgsql, stmts are the body's SQL statements, or libpg_query's PLpgSQL_function tree, each of whose PLpgSQL_expr
 // gets `stmts`, its SQL parsed; `parsed` is false when a part of the body could not be parsed or bodies nest deeper
 // than MAX_BODY_DEPTH. In any other language the body is opaque text: parsed false, no stmts.
@@ -33,8 +34,9 @@
 //   P     {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //   Q     {node: N} | {any: [Q]}
 //   N     {type: T, fields?: [F], has?: [H], lacks?: [H], also?: [J], unless?: [J]}
-//   F     {path: K, in: [scalar]}          a value at the path equals one of the list (exact equality, DR-0459.D1); an
-//                                         absent value equals false, 0 and ""
+//   F     {path: K, in: [scalar]}          a value at the path equals one of the list (exact equality, DR-0459.D1); a
+//                                         value absent from a node that holds the path's last field name equals
+//                                         false, 0 and ""
 //       | {path: K, name: S}              only on a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
 //       | {path: K, present: bool}        a value is there (an empty list is not)
 //       | {path: K, count: {min?, max?}}  the number of items of the lists there
@@ -50,8 +52,9 @@
 //         on a value that is not a list)
 //   S     lib/strings.mjs's matcher, on names only: a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
 //         or in [L, "String", "sval"], L a name list (SQL_NAME_LISTS), integer steps aside
-// When the engine cannot tell (a value missing on either side of a `differs` pair, a position past a list's end), the
-// test is false: `differs` is refused in lacks and unless, so an unknown never reports.
+// When the engine cannot tell (a value missing on either side of a `differs` pair, a position past a list's end, the
+// path's node missing), the test is false: `differs` is refused in lacks and unless, so an unknown never reports. An
+// `unless` over the folder that finds nothing is unknown, so false, when a .sql file of the folder cannot be read.
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
 // inside it; else its statement's first line after blanks and comments. Exit 1 with findings (ESLint's JSON shape), 0
 // with none, 2 on an error (a limit hit, the parser failing, or pushed files it cannot read and none it can). A pushed
@@ -432,13 +435,13 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   const language = lang ? String((lang.arg && lang.arg.String && lang.arg.String.sval) || "").toLowerCase()
     : type === "DoStmt" ? "plpgsql" : "";
   const items = as && as.arg ? (as.arg.List ? as.arg.List.items || [] : [as.arg]) : [];
-  if (items.length !== 1 || !items[0].String) return;
+  if (items.length !== 1 || !items[0].String || language === "c" || language === "internal") return;
   const source = items[0].String.sval || "";
   const at = typeof as.arg_location === "number" ? as.arg_location : -1;
   if (at < 0 || at >= unit.length) return;
   const quote = unit[at] === 36 ? "dollar" : "single";
   const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
-  const body = { quote, parsed: false, stmts: [] };
+  const body = { language, quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
   if (!BODY_LANGUAGES.has(language) || depth >= MAX_BODY_DEPTH) return;
   if (language === "sql") {
@@ -535,10 +538,14 @@ const DEFAULTS = [false, 0, ""];
 function field(f) {
   if ("in" in f) {
     const wanted = f.in;
-    const absent = wanted.some((v) => DEFAULTS.includes(v));
+    const last = f.path[f.path.length - 1];
+    // A missing value is its default only on a node that would hold it: not past a list's end, not on another node.
+    const absent = typeof last === "string" && wanted.some((v) => DEFAULTS.includes(v));
+    const holder = (v) => v !== null && typeof v === "object" && (!Array.isArray(v) || v.some(holder));
     return (obj) => {
       const values = scalars(at(obj, f.path));
-      return values.length ? values.some((v) => wanted.includes(v)) : absent;
+      if (values.length) return values.some((v) => wanted.includes(v));
+      return absent && at(obj, f.path.slice(0, -1)).some(holder);
     };
   }
   if ("name" in f) {
@@ -615,12 +622,14 @@ function joins(list, want) {
       for (const other of j.scope === "file" ? [f] : folderFiles()) {
         for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o) && differs(diff, obj, o)) return want;
       }
-      return !want;
+      // none found: unknown for `unless` when a .sql file of the folder could not be read
+      return !want && !(j.scope === "folder" && blind);
     };
   });
 }
 
 let all = null;
+let blind = false; // a .sql file of the folder the parser cannot read: an `unless` over the folder cannot tell
 let pushedCode = [];
 // Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order, then the pushed code
 // files the rule reads (their SQL strings; V5): a folder-wide join sees both.
@@ -644,6 +653,7 @@ function folderFiles() {
         const real = realOrNull(full);
         const f = real && info(real);
         if (f) all.push(f);
+        else if (real) blind = true;
       }
     }
   };
@@ -757,6 +767,7 @@ function check(input, files) {
   visited = 0;
   parsed = new Map();
   all = null;
+  blind = false;
   pushedCode = [];
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
     return { code: 2, out: "", err: "no file given" };
