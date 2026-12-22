@@ -1,7 +1,7 @@
 #!/bin/sh
 # The pull request's suites on this Mac, before it merges (Q94): from the repository's root,
 #
-#   sh scripts/preflight.sh <pr-number>
+#   sh scripts/preflight.sh <pr-number> [<reviewed-commit>]
 #
 # Checks out the pull request's head merged into origin/main in a throwaway clone, runs its
 # scripts/suites.sh as ci.yml does, and posts the commit status `preflight` on the head: ci.yml's
@@ -14,18 +14,25 @@
 # instead of skipping. The suites set ERGANA_AUTH_TEST=1 themselves, where they test it.
 #
 # It runs the pull request's code as you, on your Mac: run it only on a pull request whose code you
-# would run yourself. A fork's pull request is refused: a maintainer
+# would run yourself. Given the reviewed commit (a full sha), it runs only when the pull request's
+# head is that commit, and otherwise stops before fetching or posting anything (#188). A fork's pull
+# request is refused: a maintainer
 # pushes its reviewed head to a branch of this repository and opens the pull request from there.
 set -u
 repo=ErganaAI/claude-plugins
 pr=${1:-}
 die() { echo "preflight: $*" >&2; exit 1; }
 
-case $pr in '' | *[!0-9]*) die "usage: preflight.sh <pr-number>" ;; esac
+reviewed=${2:-}
+usage="usage: preflight.sh <pr-number> [<reviewed-commit>]"
+[ $# -le 2 ] || die "$usage"
+case $pr in '' | *[!0-9]*) die "$usage" ;; esac
+case $reviewed in '') ;; *[!0-9a-f]*) die "$usage" ;; *) [ ${#reviewed} -eq 40 ] || die "$usage" ;; esac
 git rev-parse --git-dir >/dev/null 2>&1 || die "run it inside the repository"
 head=$(gh pr view "$pr" --repo "$repo" --json headRefOid,isCrossRepository \
   -q 'if .isCrossRepository then "fork" else .headRefOid end') || die "cannot read pull request #$pr"
 [ "$head" != fork ] || die "#$pr comes from a fork: preflight runs only this repository's branches"
+[ -z "$reviewed" ] || [ "$head" = "$reviewed" ] || die "#$pr's head is $head, not the reviewed commit $reviewed"
 git fetch -q origin "refs/pull/$pr/head" main || die "cannot fetch #$pr"
 [ "$(git rev-parse FETCH_HEAD)" = "$head" ] || die "#$pr moved while it was fetched: run it again"
 
