@@ -498,6 +498,63 @@ for ext, text, want in ((".ts", TS, 6), (".py", PY, 6), (".js", JS, 3)):
     got = run_code({name: text}, code_rule([ext]), [name])
     check("code strings %s: the finding on its file line, the near-misses and the unparsable string give nothing" % ext,
           got == (1, [(name, want)], ""), got)
+# Each sample: the finding on the line of `users`; a commented-out query, an English string starting with "select" or
+# "update", and a string that does not parse give nothing.
+LEXED = {
+    ".go": ('package x\n// db.Query("SELECT * FROM users")\nfunc f() {\n  fmt.Println("select a file")\n'
+            '  rows, err := db.QueryContext(ctx, `SELECT id\n  FROM users WHERE id = $1`, id)\n'
+            '  db.Exec("update from where ((")\n}\n', 6),
+    ".java": ('class A {\n  // jdbc.query("SELECT * FROM users");\n  void f() { log("update your profile"); char c = \'"\'; }\n'
+              '  static final String Q = """\n    SELECT *\n    FROM users WHERE id = ?\n    """;\n'
+              '  void g() { jdbc.update("update from where (("); }\n}\n', 6),
+    ".kt": ('/* /* nested */ db.execute("SELECT * FROM users") */\nval label = "Select an option"\n'
+            'fun f() = jdbc.queryForObject<Int>("SELECT count(*)\\n FROM users WHERE t = $table")\n'
+            'val bad = jdbc.update("update from where ((")\n', 3),
+    ".rb": ('class M < ActiveRecord::Migration\n  def up\n    # execute("SELECT * FROM users")\n'
+            '    puts "update your profile"\n    x = a / b\n    execute <<~SQL\n      SELECT email\n'
+            '      FROM users\n    SQL\n    execute("update from where ((")\n  end\nend\n', 8),
+    ".php": ('<p>Don\'t select users</p><?php\n# $db->exec("SELECT * FROM users");\necho "select a file";\n'
+             '$r = DB::select(<<<SQL\n    SELECT *\n    FROM users WHERE id = $id\n    SQL);\n'
+             '$pdo->query(\'update from where ((\');\n?>\n<b>it\'s</b>\n', 6),
+    ".cs": ('// conn.Query("SELECT * FROM users");\nConsole.WriteLine("Select an item");\n'
+            'var q = @"SELECT *\nFROM users WHERE a = ""x""";\n'
+            'ctx.Database.ExecuteSqlInterpolated($"update from where (( {a}");\n', 4),
+    ".vue": ('<template>\n  <p>select users</p>\n</template>\n<script setup lang="ts">\n// db.query("SELECT * FROM users")\n'
+             'const label = "Select an option";\nawait sql`\n  select * from users where id = ${id}\n`;\n'
+             'await db.query("select from where ((");\n</script>\n', 8),
+}
+for ext, (text, want) in LEXED.items():
+    name = "a" + ext
+    got = run_code({name: text}, code_rule([ext]), [name])
+    check("code strings %s: the finding on its file line, comments, English and unparsable strings give nothing" % ext,
+          got == (1, [(name, want)], ""), got)
+for name, text, want in (("a.java", 'interface R {\n  @Query(value = "SELECT * FROM users", nativeQuery = true)\n}\n', 2),
+                         ("a.php", '<?php\n@mysqli_query($c, "SELECT * FROM users");\n', 2),
+                         ("a.rb", 'n = s.count(?")\nx = $" + y\nexecute("SELECT * FROM users")\n', 3)):
+    got = run_code({name: text}, code_rule([name[1:]]), [name])
+    check("code strings %s: an annotation, @ or a ?\" character does not hide the call" % name, got == (1, [(name, want)], ""), got)
+got = run_code({"a.go": "package x\nvar _ = " + "db.Query(" * 200000 + '"SELECT 1"'}, code_rule([".go"]), ["a.go"])
+check("code strings: calls never closed stop at the node limit, not quadratic", got[0] == 2 and got[2] == "capped: limit", got)
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+other = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "a.go"), LEXED[".go"][0])
+write(os.path.join(other, "b.sql"), "select * from users;\n")
+broken = code_rule([".go"])
+broken["report"]["node"] = {"type": "RangeVar"}
+jobs = [{"check_id": "one", "rule": code_rule([".go"]), "folder": folder, "files": ["a.go"]},
+        {"check_id": "two", "rule": broken, "folder": folder, "files": ["a.go"]},
+        {"check_id": "three", "rule": sql(USERS), "folder": other, "files": ["b.sql"]}]
+p = subprocess.run(["node", ENGINE], input=json.dumps({"jobs": jobs}), capture_output=True, text=True, env=ENV,
+                   cwd=TMP, timeout=300)
+try:
+    answers = [json.loads(line) for line in p.stdout.splitlines()]
+    got = [(a["code"], [(r["filePath"], m["line"]) for r in json.loads(a["out"] or "[]") for m in r["messages"]], a["err"])
+           for a in answers]
+except (ValueError, KeyError):
+    got = p.stdout + p.stderr
+check("one engine process runs several checks in their folders: same findings, a crashing check fails alone",
+      p.returncode == 0 and got == [(1, [(os.path.join(folder, "a.go"), 6)], ""), (2, [], "error: engine"),
+                                    (1, [(os.path.join(other, "b.sql"), 1)], "")], got)
 got = run_code({"a.ts": 'db.query("SELECT *\\n\\nFROM users");\nx();\n'}, code_rule([".ts"]), ["a.ts"])
 check("code strings: a \\n escape in a JS string does not move the finding past its file line", got == (1, [("a.ts", 1)], ""), got)
 got = run_code({"a.ts": 'db.query("SELECT * \\\nFROM users");\n'}, code_rule([".ts"]), ["a.ts"])
