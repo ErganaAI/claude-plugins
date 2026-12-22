@@ -7,6 +7,8 @@
     "eslint": "9.39.1",
     "eslint-plugin-vue": "10.12.1",
     "squawk-cli": "2.74.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
     "vue-eslint-parser": "10.4.2"
   }
 }

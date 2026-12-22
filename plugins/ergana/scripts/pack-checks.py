@@ -23,8 +23,8 @@ as its time limit. Python 3.9, standard library only.
 
 Tools: ESLint (eslint_json; .js .jsx .ts .tsx .mjs .cjs .vue and .css files, a .css file only where the project's config
 lints CSS) with the project's own ESLint: pack-checks/eslint-run.mjs runs only the check's rule_filter rules (all of
-the config's when it is empty), and the React pack's `ergana/*` wrappers of pack-checks/eslint-ergana.mjs; with an ESLint
-it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
+the config's when it is empty), and the React and TypeScript packs' `ergana/*` wrappers of pack-checks/eslint-ergana.mjs
+(one that reads types only on files with a typed config); with an ESLint it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
 config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
