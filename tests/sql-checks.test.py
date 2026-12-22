@@ -453,6 +453,66 @@ check("code strings: a capital-keyword constant is found, a lowercase one is not
 check("code strings: a file without a keyword after a quote or parenthesis is not parsed",
       literals("a.py", 'print("hello")\n') == [] and literals("a.ts", "foo(selected)\n") == [])
 
+
+# -- 7 the SQL of code files: each string parsed as SQL, each node on its file line -----------------------------------
+USERS = N("RangeVar", fields=[F(["relname"], **{"in": ["users"]})])
+
+
+def code_rule(exts, node=USERS, **extra):
+    rule = sql(node, **extra)
+    rule["files"]["extensions"] = exts
+    return rule
+
+
+def run_code(files, rule, names):
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    for rel, text in files.items():
+        write(os.path.join(folder, rel), text)
+    p = engine(folder, rule, names)
+    try:
+        got = [(os.path.relpath(r["filePath"], folder), m["line"]) for r in json.loads(p.stdout or "[]") for m in r["messages"]]
+    except ValueError:
+        got = None
+    return p.returncode, got, p.stderr.strip()
+
+
+TS = ('import x from "y";\nconst a = 1;\nawait db.query("select 1");\nawait sql`\n  select *\n  from users where id = ${id}\n`;\n'
+      'const label = "Select an option";\nawait db.query("select from where ((");\n')
+PY = ('import os\ndef f(db):\n    db.execute("select 1")\n    db.execute(f"""\n        select *\n'
+      '        from {schema}.users where id = %s\n    """, (1,))\n    label = "Select an option"\n'
+      '    db.execute("select from where ((")\n')
+JS = 'const q = 1;\npool.query(`select a::int\n  from users where b = :b and c = ${c}`);\npool.query("select 1");\n'
+for ext, text, want in ((".ts", TS, 6), (".py", PY, 6), (".js", JS, 3)):
+    name = "a" + ext
+    got = run_code({name: text}, code_rule([ext]), [name])
+    check("code strings %s: the finding on its file line, the near-misses and the unparsable string give nothing" % ext,
+          got == (1, [(name, want)], ""), got)
+got = run_code({"a.ts": TS, "b.sql": "select 1;\n"}, code_rule([".sql"]), ["a.ts", "b.sql"])
+check("code strings: a rule listing only .sql reads no code file", got == (0, [], ""), got)
+got = run_code({"a.ts": "const q = sql`select * from users`;\nconst = ;;(\n"}, code_rule([".sql"]), ["a.ts"])
+check("code strings: a code file the rule does not list is not read, even broken", got == (0, [], ""), got)
+got = run_code({"a.ts": "const = (;\nsql`select * from users`;\n"}, code_rule([".ts"]), ["a.ts"])
+check("code strings: a TypeScript file Babel cannot read, nothing found, is an error",
+      got[0] == 2 and "cannot read" in got[2], got)
+BROKEN_PY = "def f(:\n    db.execute('select * from users')\n"
+got = run_code({"a.py": BROKEN_PY}, code_rule([".py"]), ["a.py"])
+check("code strings: a Python file its parser marks broken, nothing found, is an error", got[0] == 2 and "cannot read" in got[2], got)
+got = run_code({"a.py": BROKEN_PY, "b.ts": 'db.query("select * from users");\n'}, code_rule([".py", ".ts"]), ["a.py", "b.ts"])
+check("code strings: a broken file beside a finding does not hide it", got == (1, [("b.ts", 1)], ""), got)
+files = {"db/a.ts": 'db.query("select * from users");\n', "db/b.ts": 'db.query("drop table users");\n'}
+join = N("RangeVar", fields=[F(["relname"], **{"in": ["users"]})],
+         also=[{"match": N("DropStmt"), "scope": "folder", "same": [[["relname"], ["objects", "List", "items", "String", "sval"]]]}])
+got = run_code(files, code_rule([".ts"], node=join), ["db/a.ts", "db/b.ts"])
+check("code strings: a folder-wide join sees the SQL of the pushed code files", got == (1, [("db/a.ts", 1)], ""), got)
+got = run_code(files, code_rule([".ts"], node=join), ["db/a.ts"])
+check("code strings: a code file not pushed is not part of the folder's SQL", got == (0, [], ""), got)
+top = repo({"db/m.sql": "select 1;\n"}, {"db/q.ts": TS, "db/r.py": PY})
+out, by = results(top, [pattern(code_rule([".ts", ".py"]), "code")])
+check("pack-checks.py routes a pushed code file to an sql check that lists its extension",
+      lines(by.get("code", {})) == [("db/q.ts", 6), ("db/r.py", 6)], out)
+out, by = results(top, [pattern(code_rule([".sql"]), "sqlonly")])
+check("pack-checks.py: a rule listing only .sql is not run on a pushed code file", not by.get("sqlonly", {}).get("findings"), out)
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))

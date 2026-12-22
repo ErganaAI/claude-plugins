@@ -1,14 +1,20 @@
 // The pattern engine's SQL language (DR-0456.D1, DR-0459.D1): it runs a check the server serves as data, a rule of a
-// closed grammar, on the .sql files a push changes, with PostgreSQL's own parser (libpg_query 18, vendored as
+// closed grammar, on the .sql files a push changes and the SQL strings of its JS, TS and Python files (sql-strings.mjs),
+// with PostgreSQL's own parser (libpg_query 18, vendored as
 // vendor/libpg-query.cjs and .wasm, run by Node's WebAssembly: nothing installed, nothing fetched).
 //
 //   node sql-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's _sql_node_ok()>}. The
 // rule is never an argument. A finding carries the check's id, the file and the line, never what matched, and an error
-// line is one of a few fixed texts: a rule cannot read a value back out of the code. It reads only .sql files inside
+// line is one of a few fixed texts: a rule cannot read a value back out of the code. It reads only the files its extensions name inside
 // the folder (lib/files.mjs: real path, no dot segment, at most 5 MB each, 5000 files and 50 MB in all, function
-// bodies parsed again counted too) and visits at most MAX_NODES nodes; past a limit the run is an error, never a pass.
+// bodies and strings parsed again counted too) and visits at most MAX_NODES nodes; past a limit the run is an error, never a pass.
+//
+// A code file's SQL strings each become one text with every interpolation a $n (a name where SQL wants an identifier),
+// else with driver placeholders (:name, %s, %(x)s, ?) replaced, else with every interpolation a name; a string no text
+// parses is not SQL and is skipped, and a code file its own parser cannot read is unparsed like a refused .sql file.
+// Which files a check reads stays the rule's files.extensions.
 //
 // The tree is libpg_query's JSON parse tree: a node is an object {Type: {field: value}}, Type a PostgreSQL parse node
 // (CreateStmt, ColumnDef, Constraint, FuncCall, A_Const...); a field holding its default (false, 0, "", an empty list)
@@ -43,6 +49,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { str } from "./lib/strings.mjs";
 import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader } from "./lib/files.mjs";
+import { sqlStrings } from "./sql-strings.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_DEPTH = 2;
@@ -147,24 +154,125 @@ function* nodes(value, inline = false) {
   }
 }
 
+const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|py)$/;
+const readable = (p) => p.endsWith(".sql") || CODE_FILE.test(p);
+
 const parsed = new Map();
-// A file's statements and the line of its nodes, or null when it cannot be read or parsed.
+// A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
+// those of its SQL strings (sql-strings.mjs); a code file its own parser cannot read counts as unparsed, like a .sql
+// file PostgreSQL refuses (DR-0432.D1).
 function info(real) {
   if (parsed.has(real)) return parsed.get(real);
   let found = null;
-  const text = reads.read(real, (p) => p.endsWith(".sql"));
+  const text = reads.read(real, readable);
   if (text !== null) {
-    const stmts = parseSql(text, false);
-    if (stmts) found = facts(Buffer.from(text, "utf8"), stmts);
+    if (real.endsWith(".sql")) {
+      const stmts = parseSql(text, false);
+      if (stmts) found = facts(Buffer.from(text, "utf8"), stmts, fileLines(Buffer.from(text, "utf8")));
+    } else {
+      found = codeFacts(text, real);
+    }
   }
   parsed.set(real, found);
   return found;
 }
 
-function facts(bytes, stmts) {
+// The statements of every SQL string of a code file, each node on its line of the file; null when the file's own
+// parser cannot read it.
+function codeFacts(text, real) {
+  const { literals, failed } = sqlStrings(text, real, spend);
+  if (failed) return null;
+  const found = { roots: [], lines: new Map() };
+  for (const parts of literals) {
+    const one = literal(parts);
+    if (!one) continue;
+    for (const raw of one.roots) found.roots.push(raw);
+    for (const [node, n] of one.lines) found.lines.set(node, n);
+  }
+  return found;
+}
+
+const HOLE_AFTER = /(?:\.|\b(?:from|join|into|update|table|schema))\s*$/i;
+const HOLE_BEFORE = /^[\w."]/;
+const DRIVER = /\?\?|\?|%\([^)]*\)s|%s|(?<![:\w]):[A-Za-z_]\w*/g;
+
+// The text of a string's parts as SQL, with the line of each of its bytes. A hole is $n, or a name where SQL wants an
+// identifier (`names` all: every hole; else only after . FROM JOIN INTO UPDATE TABLE SCHEMA or before a name
+// character, a . or a "); `driver` also turns the placeholders of database drivers (:name not ::, %s, %(x)s, ? as $n,
+// ?? as a name) into holes. Linear in the parts and their holes.
+function built(parts, names, driver) {
+  const out = [];
+  const unitLines = [];
+  let tail = "";
+  let n = 0;
+  let cur = 1;
+  // Adds a piece starting on `line`; a newline in it moves the line on.
+  const put = (piece, line) => {
+    out.push(piece);
+    for (let i = 0; i < piece.length; i++) {
+      unitLines.push(line);
+      if (piece.charCodeAt(i) === 10) line++;
+    }
+    tail = (tail + piece).slice(-16);
+    cur = line;
+  };
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.hole) {
+      const next = parts[i + 1];
+      const before = !next || next.hole ? !!next : HOLE_BEFORE.test(next.text);
+      n += 1;
+      put(names || before || HOLE_AFTER.test(tail) ? "h" + n : "$" + n, cur);
+      continue;
+    }
+    if (!driver) {
+      put(part.text, part.line);
+      continue;
+    }
+    let at = 0;
+    let line = part.line;
+    DRIVER.lastIndex = 0;
+    for (let m = DRIVER.exec(part.text); m; m = DRIVER.exec(part.text)) {
+      put(part.text.slice(at, m.index), line);
+      line = cur;
+      n += 1;
+      put(m[0] === "??" ? "h" + n : "$" + n, line);
+      at = m.index + m[0].length;
+    }
+    put(part.text.slice(at), line);
+  }
+  const text = out.join("");
+  const bytes = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    const size = c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c <= 0xdbff ? 4 : c >= 0xdc00 && c <= 0xdfff ? 0 : 3;
+    for (let k = 0; k < size; k++) bytes.push(unitLines[i]);
+  }
+  return { text, bytes };
+}
+
+// The facts of one string literal (a list of parts), or null when it is not SQL: its text is parsed with every
+// interpolation a $n (a name where SQL wants an identifier), else with driver placeholders replaced, else with every
+// hole a name; the first PostgreSQL accepts wins, and a text equal to one already refused is not parsed again.
+function literal(parts) {
+  const tried = new Set();
+  for (const [names, driver] of [[false, false], [false, true], [true, false]]) {
+    const { text, bytes } = built(parts, names, driver);
+    if (tried.has(text)) continue;
+    tried.add(text);
+    const stmts = parseSql(text);
+    if (!stmts) continue;
+    const lineAt = (offset) => bytes[Math.min(Math.max(offset, 0), bytes.length - 1)] || 1;
+    return facts(Buffer.from(text, "utf8"), stmts, lineAt);
+  }
+  return null;
+}
+
+// The line of a byte offset of a file's text.
+function fileLines(bytes) {
   const breaks = [];
   for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, i + 1)) breaks.push(i);
-  const lineAt = (offset) => {
+  return (offset) => {
     let lo = 0;
     let hi = breaks.length;
     while (lo < hi) {
@@ -174,6 +282,9 @@ function facts(bytes, stmts) {
     }
     return lo + 1;
   };
+}
+
+function facts(bytes, stmts, lineAt) {
   const lines = new Map();
   for (const raw of stmts) {
     lines.set(raw, lineAt(skipBlank(bytes, raw.stmt_location || 0)));
@@ -478,7 +589,9 @@ function joins(list, want) {
 }
 
 let all = null;
-// Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order.
+let pushedCode = [];
+// Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order, then the pushed code
+// files the rule reads (their SQL strings; V5): a folder-wide join sees both.
 function folderFiles() {
   if (all) return all;
   all = [];
@@ -503,6 +616,10 @@ function folderFiles() {
     }
   };
   scan(folder);
+  for (const real of pushedCode) {
+    const f = info(real);
+    if (f) all.push(f);
+  }
   return all;
 }
 
@@ -575,9 +692,14 @@ function run(rule, files) {
   const match = query(rule.report.node);
   const results = [];
   let unparsed = 0;
+  const chosen = [];
   for (const file of files) {
     const real = realOrNull(path.resolve(folder, file));
     if (!real || dotted(real) || !rule.files.extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+    chosen.push(real);
+  }
+  pushedCode = chosen.filter((real) => !real.endsWith(".sql"));
+  for (const real of chosen) {
     const f = info(real);
     if (!f) {
       unparsed += 1;
