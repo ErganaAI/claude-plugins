@@ -13,8 +13,8 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
          "changed_lines": bool, only when stdin has "lines": true}
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
-(`git -c core.quotePath=false --literal-pathspecs diff -U0 -M --text --no-relative --no-color --no-ext-diff
---no-textconv --src-prefix=a/ --dst-prefix=b/ <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
+(`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
+--no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <base> -- <changed + deleted files>`, 16 MB of output at most) says which lines the push adds or
 changes. Listing the deleted files and that diff take min(10 s, budget / 4) at most together, out of the checks' budget. A pure deletion marks the lines either side, a pure rename has no changed line, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A finding spans from its line to its end line (ESLint's endLine, Ruff's end_location, an SQL node's last
@@ -954,9 +954,9 @@ def changed_lines(top, base, files, timeout):
     """{path: None (every line) or (starts, ends)} of the lines the push adds or changes since `base`, or None
     when they cannot be known: the diff failed, timed out, was cut at its cap, or names a quoted path."""
     # the working tree against the base: the tools read the working tree, so uncommitted edits count as changed
-    argv = ["git", "-C", top, "-c", "core.quotePath=false", "--literal-pathspecs", "diff", "-U0", "-M", "--text",
-            "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base,
-            "--"] + files
+    argv = ["git", "-C", top, "-c", "core.quotePath=false", "--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "-M",
+            "--text", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+            base, "--"] + files
     code, out, _err, timed_out, cut = run(argv, top, timeout)
     if code != 0 or timed_out or cut:
         return None

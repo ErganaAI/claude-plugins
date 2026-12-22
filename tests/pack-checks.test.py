@@ -1247,6 +1247,12 @@ for key in ("diff.noprefix", "diff.mnemonicPrefix"):
     git(top_u, "config", "--unset", key)
     check("lines: %s in the user's config still splits" % key, out.get("changed_lines") is True and lines_of(r) == [4]
           and lines_of(r, "older") == [1], (out, r))
+top_h = new_repo(base_files={"web/h.ts": numbered(8)})
+commit(top_h, {"web/h.ts": numbered(8).replace("line 3", "edited").replace("line 6", "edited")})
+git(top_h, "config", "diff.interHunkContext", "5")
+out, r = split_run(top_h, {"web/h.ts": [lm(3), lm(4), lm(6)]}, lines=True)
+check("lines: diff.interHunkContext in the user's config does not join two edits", lines_of(r) == [3, 6]
+      and lines_of(r, "older") == [4], (out, r))
 plain_out, plain = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]})
 check("no lines key: the output is today's (no changed_lines, no older)", "changed_lines" not in plain_out
       and "older" not in plain and "older_count" not in plain and lines_of(plain) == [3, 5] and plain.get("finding_count") == 2,
