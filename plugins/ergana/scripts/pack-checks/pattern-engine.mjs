@@ -846,6 +846,7 @@ function importers(arg) {
       const next = [];
       for (const [file, sure] of level) {
         for (const from of all.get(file) || []) {
+          if (from === root) continue; // never its own importer, through a cycle
           const v = verdict(from);
           if (v.through === false) continue;
           const chain = sure && v.through === true;

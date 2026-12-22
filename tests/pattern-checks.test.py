@@ -1092,7 +1092,12 @@ for what, rule, files, want in (
           "P.tsx": 'import A from "./A"\nexport default (props) => <a target="_blank" {...props}><A /></a>'}, False),
         ("not importers, an importer that holds target _blank", NOT_IMPORTERS,
          {"A.tsx": "export default () => <i />",
-          "P.tsx": 'import A from "./A"\nexport default () => <a target="_blank"><A /></a>'}, True)):
+          "P.tsx": 'import A from "./A"\nexport default () => <a target="_blank"><A /></a>'}, True),
+        # the checked file is never its own importer, through an import cycle (review R3)
+        ("importers in a cycle, the checked file alone holds target _blank",
+         where({"node": {"jsx": {}}}, {"importers": {"depth": 1, "reaches": {"has": BLANK}}}),
+         {"A.tsx": 'import B from "./B"\nexport default () => <a target="_blank"><B /></a>',
+          "B.tsx": 'import A from "./A"\nexport const b = () => <i />'}, False)):
     got = probe_files(files, rule)
     check("unknown under lacks: %s is %s" % (what, "reported" if want else "not reported"), got is want, got)
 
