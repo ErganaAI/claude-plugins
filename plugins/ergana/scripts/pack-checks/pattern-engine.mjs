@@ -296,14 +296,37 @@ function attrValues(program) {
   return out;
 }
 
-// ---- node matchers: a compiled query is (node, parent, key, facts) -> bool ----
+// Three-valued `all` and `any` (pattern-values.mjs's and3 and or3) over parts run one by one: a false part decides
+// `all`, a true one `any`, without running the rest.
+function every3(parts, run) {
+  const seen = [];
+  for (const part of parts) {
+    const r = run(part);
+    if (r === false) return false;
+    seen.push(r);
+  }
+  return values.and3(seen);
+}
+function some3(parts, run) {
+  const seen = [];
+  for (const part of parts) {
+    const r = run(part);
+    if (r === true) return true;
+    seen.push(r);
+  }
+  return values.or3(seen);
+}
+
+// ---- node matchers: a compiled query is (node, parent, key, facts) -> true, false or null (unknown) ----
+// Unknown is what the engine cannot see: a call's argument behind a spread, a JSX attribute's value a later spread
+// may override, an object property under a later spread (pattern-values.mjs). Only true reports.
 function query(q) {
   if (language === "python") return python.query(q, str);
   const [op, arg] = Object.entries(q)[0];
   switch (op) {
     case "any": {
       const parts = arg.map(query);
-      return (n, p, k, f) => parts.some((part) => part(n, p, k, f));
+      return (n, p, k, f) => some3(parts, (part) => part(n, p, k, f));
     }
     case "call": {
       const callee = str(arg.callee);
@@ -314,7 +337,8 @@ function query(q) {
         const name = c.type === "Identifier" ? c.name
           : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
             c.property.type === "Identifier" ? c.property.name : "";
-        return callee(name) && (!given || given(n) === true);
+        if (!callee(name)) return false;
+        return given ? given(n) : true;
       };
     }
     case "jsx": {
@@ -339,12 +363,14 @@ function query(q) {
         }
         if (arg.spread === false && o.attributes.some((a) => a.type === "JSXSpreadAttribute")) return false;
         if (arg.self_closing !== undefined && Boolean(o.selfClosing) !== arg.self_closing) return false;
+        let unknown = false;
         for (const a of attrs) {
           const named = o.attributes.filter((x) => x.type === "JSXAttribute" && a.name(attrName(x)) &&
             (!a.value || kind(x.value, f) === a.value) && (!a.not || kind(x.value, f) !== a.not) &&
             (!a.prop || clientProp(o, x, f) === a.prop));
           const hit = a.is ? values.jsxIs(o.attributes, named, a.is, attrName) : named.length > 0;
-          if (hit !== a.present) return false;
+          if (hit === null) unknown = true;
+          else if (hit !== a.present) return false;
         }
         if (arg.children && !childrenAre(n, arg.children)) return false;
         if (inValue !== null) {
@@ -356,7 +382,7 @@ function query(q) {
           const e = f.elements.get(n);
           if (!e || !classes(e)) return false;
         }
-        return true;
+        return unknown ? null : true;
       };
     }
     case "fragment":
@@ -366,9 +392,12 @@ function query(q) {
       const tag = arg.tag && str(arg.tag);
       const is = "is" in arg ? values.value(arg.is, tally) : null;
       const classes = classTokens.compileAttr(arg, tick);
-      return (n, p, k, f) => n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
-        (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
-        (!is || values.jsxIs(p.attributes, [n], is, attrName) === true) && (!classes || classes(n));
+      return (n, p, k, f) => {
+        if (!(n.type === "JSXAttribute" && (!name || name(attrName(n))) &&
+          (!tag || (p && p.type === "JSXOpeningElement" && tag(tagText(p.name)))) && (!arg.value || kind(n.value, f) === arg.value) &&
+          (!classes || classes(n)))) return false;
+        return is ? values.jsxIs(p.attributes, [n], is, attrName) : true;
+      };
     }
     case "child":
       return (n, p, k, f) => n.type === "JSXExpressionContainer" && p && p.type === "JSXElement" && k === "children" &&
@@ -385,8 +414,7 @@ function query(q) {
       };
     }
     case "property": {
-      const match = values.property(arg, tally);
-      return (n, p) => match(n, p) === true;
+      return values.property(arg, tally);
     }
     case "import": {
       const from = str(arg.from);
@@ -562,8 +590,9 @@ function clientProp(opening, attr, f) {
   return e && e.type === "Identifier" && awaited(f, e.name) ? "few_fields" : null;
 }
 
-// One walk per (file, matcher) for the whole run: a file reached from many pushed files (a shared layout) is not walked
-// again, so it does not spend the node budget again.
+// Whether a node of the file matches: true when one does, else unknown when one may, else false. One walk per (file,
+// matcher) for the whole run: a file reached from many pushed files (a shared layout) is not walked again, so it does
+// not spend the node budget again.
 const hasSeen = new WeakMap();
 function has(f, match) {
   let byFile = hasSeen.get(match);
@@ -571,9 +600,10 @@ function has(f, match) {
   if (byFile.has(f)) return byFile.get(f);
   let found = false;
   walk(f.ast.program, (n, p, k) => {
-    if (found) return false;
-    if (match(n, p, k, f)) found = true;
-    return !found;
+    if (found === true) return false;
+    const r = match(n, p, k, f);
+    if (r === true || (r === null && found === false)) found = r;
+    return found !== true;
   });
   byFile.set(f, found);
   return found;
@@ -657,7 +687,9 @@ function resolve(spec, dir) {
   return { local: false };
 }
 
-// ---- file predicates: a compiled predicate is (file) -> bool ----
+// ---- file predicates: a compiled predicate is (file) -> true, false or null (unknown) ----
+// `has` is unknown when no node matches but one may, `lacks` and `not` keep unknown, `all` and `any` are three-valued,
+// and a file is checked only when every `where` predicate is true. `modules` and `importers` hold only when proven.
 // The folders between the checked folder and a file; none for a file at the folder's root (as pack-checks.py).
 function segments(file) {
   const rel = path.relative(folder, path.dirname(file));
@@ -680,20 +712,22 @@ function predicate(pred) {
       const match = query(arg);
       return (file) => {
         const f = info(file);
-        return Boolean(f) && has(f, match) === (op === "has");
+        if (!f) return false;
+        const found = has(f, match);
+        return op === "has" ? found : values.not3(found);
       };
     }
     case "not": {
       const inner = predicate(arg);
-      return (file) => !inner(file);
+      return (file) => values.not3(inner(file));
     }
     case "all": {
       const parts = arg.map(predicate);
-      return (file) => parts.every((p) => p(file));
+      return (file) => every3(parts, (p) => p(file));
     }
     case "any": {
       const parts = arg.map(predicate);
-      return (file) => parts.some((p) => p(file));
+      return (file) => some3(parts, (p) => p(file));
     }
     case "modules":
       return modules(arg);
@@ -706,8 +740,8 @@ function predicate(pred) {
 
 // True when every module the file renders (or imports), followed `depth` modules deep, lacks `lacks`: a module
 // `trusted` names is not followed, one `stop` holds for ends its branch, a package or a module it cannot resolve
-// inside the folder, an unparsable code file or a chain past the depth makes it false. A file without a code
-// extension (an image, a stylesheet, JSON) is a leaf and holds.
+// inside the folder, an unparsable code file, a module that may hold `lacks` (unknown) or a chain past the depth makes
+// it false. A file without a code extension (an image, a stylesheet, JSON) is a leaf and holds.
 function modules(arg) {
   const lacks = query(arg.lacks);
   const trusted = arg.trusted ? str(arg.trusted) : () => false;
@@ -720,7 +754,7 @@ function modules(arg) {
       if (!CODE.test(file)) return true;
       const f = info(file);
       if (!f) return false;
-      if (depth > 0 && has(f, lacks)) return false;
+      if (depth > 0 && has(f, lacks) !== false) return false;
       const specs = arg.follow === "imported" ? [...new Set([...f.imports.values()].map((i) => i.from))] : f.rendered;
       for (const spec of specs) {
         if (trusted(spec)) continue;
@@ -728,7 +762,7 @@ function modules(arg) {
         if (!where.local || !where.file) return false;
         const child = realOrNull(where.file);
         if (!child) return false;
-        if (CODE.test(child) && stop(child)) continue;
+        if (CODE.test(child) && stop(child) === true) continue;
         if (depth >= arg.depth) return false;
         if (!clean(child, depth + 1)) return false;
       }
@@ -774,7 +808,7 @@ function importersIndex() {
 }
 
 // True when a file `reaches` holds for imports this one, directly or through files `through` holds for, `depth`
-// files deep (0: directly).
+// files deep (0: directly); an unknown `reaches` or `through` does not hold.
 function importers(arg) {
   const reaches = predicate(arg.reaches);
   const through = arg.through ? predicate(arg.through) : () => true;
@@ -788,8 +822,8 @@ function importers(arg) {
         for (const from of all.get(file) || []) {
           if (seen.has(from)) continue;
           seen.add(from);
-          if (!through(from)) continue;
-          if (reaches(from)) return true;
+          if (through(from) !== true) continue;
+          if (reaches(from) === true) return true;
           next.push(from);
         }
       }
@@ -805,7 +839,7 @@ const line = (node) => node.loc.start.line;
 function matches(f, match, outermost) {
   const found = [];
   walk(f.ast.program, (n, p, k) => {
-    if (!match(n, p, k, f)) return true;
+    if (match(n, p, k, f) !== true) return true;
     found.push(n);
     return !outermost;
   });
@@ -947,7 +981,7 @@ function run(rule, files) {
       unparsed += 1;
       continue;
     }
-    const held = where.every((p) => p(real));
+    const held = every3(where, (p) => p(real)) === true;
     // A Python rule reads no other file: its tree is dropped once the file is judged.
     if (language === "python") parsed.delete(real);
     if (!held) continue;
