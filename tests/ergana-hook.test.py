@@ -798,5 +798,56 @@ check("quota-none-garbage", a is None, a)
 a = quota(None, raw=False)
 check("quota-none-missing-file", a is None, a)
 
+# O pack_gate: pack_lines asks pack-checks.py for the split, and changed_lines reaches report_pack_checks only as a boolean
+plug = os.path.join(TMP, "plug")
+shutil.copytree(os.path.join(ROOT, "plugins", "ergana"), plug)
+stub_in = os.path.join(TMP, "stub-in.json")
+with open(os.path.join(plug, "scripts", "pack-checks.py"), "w") as f:
+    f.write("import json, os, sys\n"
+            "if len(sys.argv) > 1:\n    print('[]'); sys.exit(0)\n"
+            "open(%r, 'w').write(sys.stdin.read())\n"
+            "print(os.environ['STUB_OUT'])\n" % stub_in)
+CHECK = {"id": "c1", "kind": "tool"}
+
+
+def gate(before, stub):
+    seen_report = []
+
+    def mcp(h):
+        name = srv.calls[-1]["body"]["params"]["name"]
+        if name == "before_edit":
+            return h.reply(200, ok_body(json.dumps(before)), [("Content-Type", "application/json")])
+        if name == "report_pack_checks":
+            seen_report.append(srv.calls[-1]["body"]["params"]["arguments"])
+        return h.reply(200, ok_body("{}"), [("Content-Type", "application/json")])
+
+    srv.mcp = mcp
+    if os.path.exists(stub_in):
+        os.remove(stub_in)
+    hook = {"session_id": "s1", "cwd": work, "tool_name": "Bash", "tool_input": {"command": "git push"},
+            "agent_type": "main", "agent_id": "a1"}
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "LANG": "en_US.UTF-8", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "CLAUDE_PROJECT_DIR": work, "STUB_OUT": json.dumps(stub)}
+    p = subprocess.run([sys.executable, "-I", os.path.join(plug, "scripts", "ergana-hook.py"), "before_edit", "10"] + SHELL,
+                       input=json.dumps(hook), capture_output=True, text=True, env=env, cwd=work, timeout=20)
+    sent = json.load(open(stub_in)) if os.path.exists(stub_in) else None
+    return p, sent, seen_report
+
+
+RES = [{"check": "c1", "ok": True}]
+for name, before, stub, lines_sent, reported in (
+        ("pack-lines-true", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES, "changed_lines": True}, True, True),
+        ("pack-lines-false-result", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES, "changed_lines": False}, True, False),
+        ("pack-lines-absent", {"pack_checks": [CHECK]}, {"results": RES}, False, None),
+        ("pack-lines-not-true", {"pack_checks": [CHECK], "pack_lines": "true"}, {"results": RES, "changed_lines": 1}, False, None),
+        ("pack-lines-old-checks", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES}, True, None)):
+    p, sent, rep = gate(before, stub)
+    got = rep[0] if rep else {}
+    check(name, p.returncode == 0 and sent is not None and ("lines" in sent) == lines_sent
+          and (sent.get("lines") is True or not lines_sent) and len(rep) == 1
+          and (got.get("changed_lines") is reported if reported is not None else "changed_lines" not in got)
+          and "pack_lines" not in p.stdout and "pack_checks" not in p.stdout, (p.stdout, p.stderr, sent, rep))
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)

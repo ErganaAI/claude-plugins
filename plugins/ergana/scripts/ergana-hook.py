@@ -366,6 +366,7 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
         body["systemMessage"] = "\n".join(before + [say("hook.pack_check_not_run")])
         return json.dumps(body, separators=(",", ":"))
     checks = body.pop("pack_checks")
+    wants_lines = body.pop("pack_lines", None) is True  # only exactly true; never shown to Claude Code
     denied = isinstance(body.get("hookSpecificOutput"), dict) and body["hookSpecificOutput"].get("permissionDecision") == "deny"
     if denied or not isinstance(checks, list) or not checks:
         return json.dumps(body, separators=(",", ":"))
@@ -376,7 +377,8 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
     try:
         r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py")], capture_output=True, text=True,
                            input=json.dumps({"top": top, "session_top": session[0] if session else None,
-                                             "checks": checks, "budget": budget}), timeout=budget + 10)
+                                             "checks": checks, "budget": budget, **({"lines": True} if wants_lines else {})}),
+                           timeout=budget + 10)
         found = json.loads(r.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
@@ -391,10 +393,13 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
         pack = {"results": results if isinstance(results, list) else [], "time_budget_exhausted": exhausted, "repo": repo}
         if start is not None:  # whole milliseconds from the hook's start to the report, a number only
             pack["duration_ms"] = min(int((time.monotonic() - start) * 1000), 600000)  # the server's bound
+        if isinstance(found.get("changed_lines"), bool):  # an old pack-checks.py never sends it, nor an old server asks
+            pack["changed_lines"] = found["changed_lines"]
         try:
             r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks", "15",
                                 "results=.pack_report.results", "time_budget_exhausted=.pack_report.time_budget_exhausted",
-                                "repo=.pack_report.repo", "duration_ms=.pack_report.duration_ms"],
+                                "repo=.pack_report.repo", "duration_ms=.pack_report.duration_ms",
+                                "changed_lines=.pack_report.changed_lines"],
                                capture_output=True, text=True, timeout=25,
                                input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
         except (OSError, subprocess.SubprocessError):
