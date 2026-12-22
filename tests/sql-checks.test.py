@@ -276,7 +276,7 @@ BAD = {
         {"match": N("ColumnRef"), "differs": [[["colname"], ["fields", "String", "sval"]]]}])}}]),
     "differs not a list of pairs": sql(N("ColumnDef", has=[{"match": N("ColumnRef"), "differs": [["colname"]]}])),
     "path of integers only": sql(N("CreateStmt", fields=[F([0, -1], present=True)])),
-    "index past 100": sql(N("VariableSetStmt", fields=[F(["args", 101, "A_Const"], present=True)])),
+    "position not an integer": sql(N("VariableSetStmt", fields=[F(["args", 1.5, "A_Const"], present=True)])),
     "boolean step": sql(N("VariableSetStmt", fields=[F(["args", True, "A_Const"], present=True)])),
     "name on a literal by index": sql(N("A_Const", fields=[F(["sval", -1, "sval"], name={"prefix": "sk_"})])),
     "name on a list not of names": sql(N("VariableSetStmt", fields=[F(["args", "String", "sval"], name={"prefix": "pg_"})])),
@@ -647,7 +647,7 @@ SAME_ALTERS = sql(N("AlterTableStmt", also=[{"match": N("AlterTableStmt"), "scop
 LAST_PATH = sql(N("VariableSetStmt", fields=[F(["name"], **{"in": ["search_path"]}),
                                              F(["args", -1, "A_Const", "sval", "sval"], **{"in": ["public"]})]))
 FIRST_PATH = sql(N("VariableSetStmt", fields=[F(["args", 0, "A_Const", "sval", "sval"], **{"in": ["pg_temp"]})]))
-FAR_PATH = sql(N("VariableSetStmt", fields=[F(["args", 5, "A_Const"], present=True)]))
+FAR_PATH = sql(N("VariableSetStmt", fields=[F(["args", 5000, "A_Const"], present=True), F(["args", -5000], present=True)]))
 CHAR_STEP = sql(N("VariableSetStmt", fields=[F(["name", 0], present=True)]))
 PG_FUNC = sql(N("CreateFunctionStmt", fields=[F(["funcname", -1, "String", "sval"], name={"prefix": "pg_"})]))
 PG_RENAME = sql(N("RenameStmt", fields=[F(["newname"], name={"prefix": "pg_"})]))

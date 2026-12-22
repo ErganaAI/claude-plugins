@@ -471,13 +471,11 @@ SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno",
 SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 SQL_MAX_PATH = 8
 SQL_MAX_COUNT = 100000
-#: A path's position step: the item at that position of a list, from -SQL_MAX_INDEX (from the end) to SQL_MAX_INDEX.
-SQL_MAX_INDEX = 100
 
 
 def _sql_step(k):
-    if isinstance(k, int) and not isinstance(k, bool):
-        return -SQL_MAX_INDEX <= k <= SQL_MAX_INDEX
+    if isinstance(k, int) and not isinstance(k, bool):  # a list position: 0 first, -1 last
+        return True
     return isinstance(k, str) and bool(SQL_KEY.fullmatch(k)) and k not in SQL_HIDDEN and not k.startswith("__") \
         and k not in ("constructor", "prototype")
 
