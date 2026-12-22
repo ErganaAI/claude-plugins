@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.38.0 (2026-12-22)
+
+- Rule pack checks now also read Vue files, SQL (in .sql files and inside your code's strings) and Python. A SQL file the checker cannot read is skipped, and the push says so.
+- Once Ergana asks for it, a push is refused only for findings on the lines it adds or changes. Findings on older lines are reported apart.
+- Lint checks run only your rule packs' rules, and a rule your project never turns on is reported as not run instead of passing.
+
 ## 0.37.1 (2026-12-22)
 
 - Several reports your agent sends in one call keep the subagent that sent them, as when sent one by one.
