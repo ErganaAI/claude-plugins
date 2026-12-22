@@ -47,8 +47,8 @@ is `tool_missing`, unless the project's config turns it on only for files the pu
 config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
 with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
-until every rule is found) lists the rules the project's configuration enables, and a rule enabled for no changed file is
-`tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
+the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
+enables, and a rule enabled for no changed file is `tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
 (a file the project excludes) or exits 0 with no `linter.rules.enabled` list (another Ruff version's) proves nothing, so a
 rule no other call lists is `tool_missing`, and one that
 runs out of the time left is `timed_out`; Squawk
@@ -1297,19 +1297,21 @@ def run_eslint(check, folder, top, files, deadline):
 def ruff_unrun(check, tool, folder, files, deadline):
     """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
     run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
-    it, stopping once every rule is found) lists the rules enabled for that file as `linter.rules.enabled`. A call that
-    exits non-zero (a file the project excludes, a configuration Ruff cannot read) or exits 0 without that list (another
-    Ruff version's output) proves nothing for that folder."""
+    it that Ruff answers for, stopping once every rule is found) lists the rules enabled for that file as
+    `linter.rules.enabled`. A call that exits non-zero (a file the project excludes, a configuration Ruff cannot read)
+    proves nothing for that file, so the folder's next file is asked; one that exits 0 without that list (another Ruff
+    version's output) proves nothing for its folder."""
     unrun = set(check["rules"])
-    firsts = {}
+    read = set()
     for f in files:
-        firsts.setdefault(posixpath.dirname(f), f)
-    for f in firsts.values():
+        if posixpath.dirname(f) in read:
+            continue
         code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
         if timed_out:
             return unrun, True
         if code != 0:  # not launched, or a file the project excludes
             continue
+        read.add(posixpath.dirname(f))
         block = RUFF_ENABLED.search(out)
         if block:
             unrun -= set(RUFF_CODE.findall(block.group(1)))

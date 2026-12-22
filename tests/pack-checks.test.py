@@ -999,6 +999,10 @@ if RUFF_OK:
           r.get("outcome") == "tool_missing", r)
     r = filtered_run(ruff_repo(excl, {"api/gen/a.py": "a = 1\n", "api/routes.py": ANNOTATED}))
     check("real Ruff, rule_filter: a file the project excludes beside a file with FAST passes", r.get("outcome") == "passed", r)
+    same = {"api/pyproject.toml": lint('select = ["FAST"]').replace("[tool.ruff.lint]", '[tool.ruff]\nextend-exclude = ["*_pb2.py"]\n\n[tool.ruff.lint]')}
+    r = filtered_run(ruff_repo(same, {"api/a_pb2.py": "a = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: an excluded file first in its folder does not hide the folder's next file: passed",
+          r.get("outcome") == "passed", r)
 
 # -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
 def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
