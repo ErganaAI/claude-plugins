@@ -317,6 +317,14 @@ names = rule(jsx(classes=[tok(value={"names": {"some": ["zz"]}})]), 5)
 check("e5 limits: a value's names count against the budget", run(many, names, limit=200).returncode == 2
       and run(many, names, limit=2000).returncode == 0, (run(many, names, limit=200), run(many, names, limit=2000)))
 
+# the names charged never depend on where the matching token sits: `some` stopping at it spends no fewer ticks
+others = " ".join("w-[%s]" % ",".join("m%d_%d" % (j, i) for i in range(100)) for j in range(5))
+hit = "w-[%s]" % ",".join(["zz"] + ["k%d" % i for i in range(100)])
+first, last = (folder({"a.tsx": 'export const J = () => <p className="%s" />;\n' % c}) for c in (hit + " " + others, others + " " + hit))
+names_at = [(lim, run(first, names, limit=lim).returncode, run(last, names, limit=lim).returncode) for lim in range(50, 2000, 50)]
+check("e5 limits: the matching token's place never changes the names charged", all(a == b for _, a, b in names_at)
+      and {a for _, a, _ in names_at} == {1, 2}, names_at)
+
 E5 = jsx(classes=[tok(root=["text"], value={"has_space": True})])
 check("grammar: an engine 5 facts rule is valid", pc.pattern_ok(rule(E5, 5)) and pc.pattern_ok(rule(jsx(classes=[CQ], ancestor=NEAR), 5))
       and pc.pattern_ok(rule({"attr": {"name": {"equals": "className"}, "classes": [CQ]}}, 5)))
