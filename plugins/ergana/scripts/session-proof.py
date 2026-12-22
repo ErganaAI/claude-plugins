@@ -112,7 +112,10 @@ def facts():
                 return None  # it exists or cannot be told, and its stat cannot be read: unknown
             return out
         # no pid namespace: containers of one image share the boot and the machine-id, their pids cannot be compared
-        return (read(ROOT + "/etc/machine-id") if ns else ""), read(proc + "/sys/kernel/random/boot_id"), ns, lookup
+        # with the hostname: clones of one image that bake in its machine-id and share a home are not one machine
+        mid = read(ROOT + "/etc/machine-id")
+        host = mid + "|" + os.uname().nodename if ns and mid else ""
+        return host, read(proc + "/sys/kernel/random/boot_id"), ns, lookup
     m = re.search(r'"IOPlatformUUID" = "([^"]+)"', run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]) or "")
 
     def lookup(pids):
@@ -125,6 +128,14 @@ def facts():
             parts = line.split(None, 2)
             if len(parts) == 3 and parts[0].isdigit():
                 table[int(parts[0])] = (parts[1], " ".join(parts[2].split()))
+        for pid in set(pids) - set(table):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue  # gone only when the kernel has no such pid
+            except OSError:
+                pass
+            table[pid] = ("?", None)  # it exists, ps did not show it: unknown
         return table
     return m.group(1) if m else "", (run(["sysctl", "-n", "kern.bootsessionuuid"]) or "").strip(), "", lookup
 
@@ -179,7 +190,7 @@ def judge(r, table, host, boot, ns):
     if r["boot"] != boot:
         return "reboot"
     row = table.get(r["pid"])
-    if row and not row[0].startswith("Z") and row[1] == r["start"]:
+    if row and (row[1] is None or not row[0].startswith("Z") and row[1] == r["start"]):
         return None
     return "process_gone"
 
@@ -256,7 +267,7 @@ def start(hook, sid, owner, slug):
     others = sorted(((s, r) for s, r in records(now).items() if s != sid and r["workspace"] == slug),
                     key=lambda e: e[1]["at"], reverse=True)  # newest first: records the server keeps refusing never crowd out new ones
     table = lookup([owner] + sorted({r["pid"] for _, r in others} - {owner}))
-    if table is None or owner not in table:
+    if table is None or owner not in table or table[owner][1] is None:
         log("start: no trusted process list")
         return
     own = {"workspace": slug, "pid": owner, "start": table[owner][1], "boot": boot, "ns": ns, "host": host}

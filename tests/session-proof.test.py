@@ -211,6 +211,11 @@ check("pid reused: record deleted once ended", "old" not in records(), records()
 judged("pid gone", [], [("old", "process_gone")])
 judged("zombie", [(100, "Z", START)], [("old", "process_gone")])
 judged("reboot", [(100, "S", START)], [("old", "reboot")], boot="BOOT-UUID-0")
+# ps blind to a live process (a sandbox): the kernel still has its pid, so unknown, never gone.
+fresh()
+put("hidden", os.getpid())
+run("start")
+check("a live pid ps does not show: nothing sent", ended() == [] and "hidden" in records(), (srv.calls, records()))
 judged("another host: unknown, not sent", [], [], host="HOST-UUID-9")
 check("another host: record kept", "old" in records(), records())
 judged("an empty host: unknown", [], [], host="")
@@ -242,6 +247,7 @@ check("French locale: writer and reader agree, alive", ended() == [] and "fr" in
 fresh()
 lin = os.path.join(TMP, "linux")
 NS = "pid:[4026531836]"
+LH = "lhost|" + os.uname().nodename  # the machine-id and the hostname
 
 
 def proc_stat(pid, state, start):
@@ -263,32 +269,40 @@ proc_stat("self", "R", 1)
 proc_stat(ME, "S", 5000)
 proc_stat(100, "S", 777)
 proc_stat(101, "Z", 778)
-put("alive", 100, start="777", boot="lboot", host="lhost", ns=NS)
-put("zomb", 101, start="778", boot="lboot", host="lhost", ns=NS)
-put("gone", 102, start="779", boot="lboot", host="lhost", ns=NS)
+put("alive", 100, start="777", boot="lboot", host=LH, ns=NS)
+put("zomb", 101, start="778", boot="lboot", host=LH, ns=NS)
+put("gone", 102, start="779", boot="lboot", host=LH, ns=NS)
 os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
 run("start", ERGANA_PROOF_ROOT=lin)
 os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
 check("linux: zombie and gone ended, the live one kept",
       sorted(ended() or []) == [("gone", "process_gone"), ("zomb", "process_gone")] and "alive" in records(), srv.calls)
 rec = record("own") or {}
-check("linux: own record from /proc", [rec.get(k) for k in ("start", "boot", "host", "ns")] == ["5000", "lboot", "lhost", NS],
+check("linux: own record from /proc", [rec.get(k) for k in ("start", "boot", "host", "ns")] == ["5000", "lboot", LH, NS],
       rec)
 # /proc/<pid> exists but its stat cannot be read (here a folder, so root fails too): unknown, nothing sent.
 fresh()
 os.makedirs(os.path.join(lin, "proc", "103", "stat"))
-put("unreadable", 103, start="780", boot="lboot", host="lhost", ns=NS)
+put("unreadable", 103, start="780", boot="lboot", host=LH, ns=NS)
 os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
 run("start", ERGANA_PROOF_ROOT=lin)
 os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
 shutil.rmtree(os.path.join(lin, "proc", "103"))
 check("linux, a process's stat unreadable: nothing sent", srv.calls == [] and "unreadable" in records(),
       (srv.calls, records()))
+# Clones of one image that bake in its machine-id and share a home: another hostname is another host, never a reboot.
+fresh()
+put("clone", 100, start="777", boot="otherboot", host="lhost|another-node", ns=NS)
+os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
+run("start", ERGANA_PROOF_ROOT=lin)
+os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
+check("linux, same machine-id on another hostname: nothing sent", ended() == [] and "clone" in records(),
+      (srv.calls, records()))
 # A Linux whose pid namespace cannot be read: two containers of one image share the host's boot and their
 # machine-id, so their pids cannot be compared. Unsure: nothing sent.
 fresh()
 os.remove(os.path.join(lin, "proc", "self", "ns", "pid"))
-put("othercontainer", 102, start="779", boot="lboot", host="lhost", ns="")
+put("othercontainer", 102, start="779", boot="lboot", host=LH, ns="")
 os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
 run("start", ERGANA_PROOF_ROOT=lin)
 os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
