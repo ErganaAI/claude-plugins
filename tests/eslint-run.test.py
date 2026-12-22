@@ -6,7 +6,8 @@ tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
 
 Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
 warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
-(pack-checks/eslint-ergana.mjs) run on the project's files; a rule defined nowhere is not run, never passed; an ESLint
+(pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript pack's on its bench cases (unbound-method's
+only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
 import json
@@ -171,6 +172,66 @@ vue = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": "
 change(vue, "web/a.vue", "<template><p>{{ a }}</p></template>\n<script>\nexport default { data() { return { a: 1 } } }\n</script>\n")
 r = run_rules(vue, ["ergana/array-callback-return-map", "vue/no-dupe-keys"])
 check("a .vue-only push: the ergana/* rules have no file in their scope, not a missing tool", r.get("outcome") == "passed", r)
+
+
+# The TypeScript pack's wrappers, on the pack's bench cases (tests/fixtures/ts-wrappers, copied from ErganaAI/server's
+# bench/typescript/cases) and a .tsx case each, with the project's typescript-eslint
+CASES = os.path.join(ROOT, "tests", "fixtures", "ts-wrappers")
+TSCONFIG = '{"compilerOptions": {"strict": true, "jsx": "react-jsx", "noEmit": true, "skipLibCheck": true},\n' \
+    ' "include": ["**/*.ts", "**/*.tsx"]}\n'
+TS = ("import tseslint from 'typescript-eslint';\n"
+      "export default tseslint.config(tseslint.configs.base, {files: ['**/*.ts', '**/*.tsx']%s});\n")
+TYPED = TS % ", languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}}"
+NON_NULL, UNBOUND = "ergana/no-non-null-assertion-on-values", "ergana/unbound-method-outside-expect"
+
+
+def ts_repo(config):
+    top = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": config, "web/tsconfig.json": TSCONFIG})
+    for case in os.listdir(CASES):
+        for name in os.listdir(os.path.join(CASES, case)):
+            shutil.copy(os.path.join(CASES, case, name), os.path.join(top, "web", case + "-" + name))
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "cases")
+    return top
+
+
+def found_in(r):
+    return sorted((f.get("file"), f["line"]) for f in r.get("findings", []))
+
+
+typed = ts_repo(TYPED)
+r = run_rules(typed, [NON_NULL])
+check("no-non-null-assertion-on-values: a field read through names fails (.ts, .tsx), its 6 edge cases and good pass",
+      r.get("outcome") == "failed" and found_in(r) == [("web/non-null-bad-component.tsx", 7), ("web/non-null-bad.ts", 9),
+                                                        ("web/non-null-bad.ts", 11)], r)
+r = run_rules(typed, [UNBOUND])
+check("unbound-method-outside-expect: a detached method fails (.ts, .tsx), expect() and reattached cases and good pass",
+      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+r = run_rules(typed, [NON_NULL, UNBOUND, "@typescript-eslint/no-explicit-any"])
+check("both wrappers in one check beside an upstream rule: both findings",
+      r.get("outcome") == "failed" and len(found_in(r)) == 5, r)
+
+untyped = ts_repo(TS % "")
+r = run_rules(untyped, [UNBOUND])
+check("unbound-method-outside-expect without a typed config is not run (tool_missing), never passed nor a crash",
+      r.get("outcome") == "tool_missing", r)
+r = run_rules(untyped, [NON_NULL])
+check("no-non-null-assertion-on-values reads no types: it runs without a typed config",
+      r.get("outcome") == "failed" and len(found_in(r)) == 3, r)
+
+
+def without_typescript_eslint(nm):
+    os.mkdir(nm)
+    for name in os.listdir(MODULES):
+        if name not in ("typescript-eslint", "@typescript-eslint", "typescript"):
+            os.symlink(os.path.join(MODULES, name), os.path.join(nm, name))
+
+
+bare_js = repo(without_typescript_eslint)
+change(bare_js, "web/a.js", "export const a = 1;\n")
+for rules in ([NON_NULL], [UNBOUND]):
+    r = run_rules(bare_js, rules)
+    check("%s on a project without typescript-eslint is not run (tool_missing)" % rules[0], r.get("outcome") == "tool_missing", r)
 
 
 def old_eslint(nm):
