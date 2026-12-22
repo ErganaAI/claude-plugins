@@ -19,8 +19,8 @@
 // eslint-disable comment for a rule that does not run is never reported as unused. File names are paths, never globs
 // (globInputPaths: false). The packages loaded are fixed names resolved from the folder (createRequire), never names
 // from stdin. When the list names `ergana/*` rules, the wrappers of eslint-ergana.mjs are added on top of the project's
-// config, built from the react-hooks, @eslint-react and @typescript-eslint plugins the config registers (else the
-// folder's own), and ESLint's builtin rules; a wrapper whose upstream rule is absent is not built, and so is reported
+// config, built from the react-hooks, @eslint-react, @typescript-eslint and jsx-a11y plugins the config registers (else
+// the folder's own), and ESLint's builtin rules; a wrapper whose upstream rule is absent is not built, and so is reported
 // not found. A wrapper that reads types (ergana/unbound-method-outside-expect) is built only when a changed file's
 // config is typed (parserOptions.projectService or project), and turned on for those files only.
 import fs from "node:fs";
@@ -116,6 +116,9 @@ async function main() {
       typescriptEslint: (await registered(tsConfig, "@typescript-eslint", "@typescript-eslint/eslint-plugin", load)) ??
         (await load("typescript-eslint"))?.plugin, // the meta package, under pnpm the only one the folder resolves
       typeChecked: typed.size > 0,
+      // from the first changed file's config that registers it: a project may register it for JSX files only
+      jsxA11y: await registered([...targets.values()].find((c) => c.plugins?.["jsx-a11y"]) ?? config, "jsx-a11y",
+        "eslint-plugin-jsx-a11y", load),
     });
     const built = ours.filter((id) => Object.hasOwn(ergana.rules, id.slice(7)));
     const errors = (ids) => Object.fromEntries(ids.map((id) => [id, "error"]));
