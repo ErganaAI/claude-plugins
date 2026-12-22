@@ -528,6 +528,49 @@ run(srv.origin, r, SUB, hook=sub_edit, extra_env={"CLAUDE_PLUGIN_DATA": data})
 check("detached-no-branch", "branch" not in last(srv)["body"]["params"]["arguments"])
 subprocess.run(["git", "-C", wt, "checkout", "-q", "fix/login"], check=True, env=git_env)
 
+# The edit gate places a file under the root's own spelling: a symlink to the checkout, another letter case and a
+# `..` are all resolved, so the file is sent as git's top level plus its prefix, with that root's hash.
+def edit_path(path):
+    run(srv.origin, r, SUB, hook=dict(sub_edit, agent_id="a2", tool_input={"file_path": path}),
+        extra_env={"CLAUDE_PLUGIN_DATA": data})
+    return last(srv)["body"]["params"]["arguments"]
+
+
+def root_of(path):
+    return subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True,
+                          text=True).stdout.strip()
+
+
+def hash_of(path):
+    return hashlib.sha256(path.encode()).hexdigest()
+
+
+link = os.path.join(TMP, "link-to-checkout")
+os.symlink(wt, link)
+a = edit_path(os.path.join(link, "app", "new.py"))
+check("root-spelling-symlink", a.get("file_path") == os.path.join(top, "app", "new.py")
+      and a.get("root_hash") == hash_of(top), a)
+upper = wt.upper()
+if os.path.isdir(upper) and os.path.samefile(upper, wt):  # a case-insensitive disk (macOS)
+    a = edit_path(os.path.join(upper, "app", "new.py"))
+    check("root-spelling-case", a.get("file_path") == os.path.join(top, "app", "new.py")
+          and a.get("root_hash") == hash_of(top), a)
+a = edit_path(os.path.join(top, "new", "..", "app", "x.py"))
+check("root-spelling-dotdot-new-folder", a.get("file_path") == os.path.join(top, "app", "x.py")
+      and a.get("root_hash") == hash_of(top), a)
+a = edit_path(os.path.join(top, "README.md"))
+check("root-spelling-top-level-file", a.get("file_path") == os.path.join(top, "README.md")
+      and a.get("root_hash") == hash_of(top) and a.get("branch") == "fix/login", a)
+other = repo()
+os.makedirs(os.path.join(other, "sub"))
+subprocess.run(["git", "-C", other, "commit", "-q", "--allow-empty", "-m", "init"], check=True, env=git_env)
+other_top = root_of(other)
+os.symlink(os.path.join(other, "sub"), os.path.join(wt, "link"))
+a = edit_path(os.path.join(top, "link", "..", "x.py"))
+check("root-spelling-symlink-before-dotdot", a.get("file_path") == os.path.join(other_top, "x.py")
+      and a.get("root_hash") == hash_of(other_top), a)
+os.remove(os.path.join(wt, "link"))
+
 STOP = ["agent_id=.agent_id", "agent_type=.agent_type"]
 block = json.dumps({"decision": "block", "reason": "record the change"})
 srv.mcp = (200, ok_body(block), [("Content-Type", "application/json")])
