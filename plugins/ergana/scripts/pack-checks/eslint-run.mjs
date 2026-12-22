@@ -70,10 +70,12 @@ async function configObjects(eslint, files) {
   return objects.every((o) => o && typeof o === "object") ? objects : null;
 }
 
-// A config that gives typescript-eslint's rules the program they read types from.
+// A config that gives typescript-eslint's rules the program they read types from: its parser, with a project. Another
+// parser ignores those options (a .js file under an unscoped parserOptions block).
 const typeChecked = (config) => {
   const o = config?.languageOptions?.parserOptions;
-  return !!(o?.projectService || o?.project || o?.programs);
+  return config?.languageOptions?.parser?.meta?.name === "typescript-eslint/parser" &&
+    !!(o?.projectService || o?.project || o?.programs);
 };
 
 const registered = (config, key, name, load) =>
@@ -104,12 +106,15 @@ async function main() {
   }
   if (targets.size) {
     const config = targets.values().next().value;
+    const tsConfig = [...targets].find(([f]) => /\.[cm]?tsx?$/.test(f))?.[1] ?? config;
     const typed = new Set([...targets].filter(([, c]) => typeChecked(c)).map(([f]) => f));
     const ergana = erganaPlugin({
       reactHooks: await registered(config, "react-hooks", "eslint-plugin-react-hooks", load),
       eslintReact: await registered(config, "@eslint-react", "@eslint-react/eslint-plugin", load),
       builtinRules: (await load("eslint/use-at-your-own-risk"))?.builtinRules,
-      typescriptEslint: await registered(config, "@typescript-eslint", "@typescript-eslint/eslint-plugin", load),
+      // from a TypeScript file's config, when one changed: a project may register it for those files only
+      typescriptEslint: (await registered(tsConfig, "@typescript-eslint", "@typescript-eslint/eslint-plugin", load)) ??
+        (await load("typescript-eslint"))?.plugin, // the meta package, under pnpm the only one the folder resolves
       typeChecked: typed.size > 0,
     });
     const built = ours.filter((id) => Object.hasOwn(ergana.rules, id.slice(7)));

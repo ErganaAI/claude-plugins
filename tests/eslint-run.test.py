@@ -220,6 +220,15 @@ check("no-non-null-assertion-on-values reads no types: it runs without a typed c
       r.get("outcome") == "failed" and len(found_in(r)) == 3, r)
 
 
+# typescript-eslint scoped to TypeScript files, its parserOptions on every file: a .js file (espree) gets no types
+mixed = ts_repo("import tseslint from 'typescript-eslint';\n"
+                "export default tseslint.config({files: ['**/*.ts', '**/*.tsx'], extends: [tseslint.configs.base]},\n"
+                "  {languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}}});\n")
+change(mixed, "web/a.js", "const o = {m() { return this; }};\nexport const f = o.m;\n")
+r = run_rules(mixed, [UNBOUND])
+check("unbound-method-outside-expect runs on the typed .ts files only: a .js file under typed parserOptions is no crash",
+      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+
 def without_typescript_eslint(nm):
     os.mkdir(nm)
     for name in os.listdir(MODULES):
