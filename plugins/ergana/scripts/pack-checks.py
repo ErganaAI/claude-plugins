@@ -157,8 +157,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 8 is the one engine of language "vue": a .vue single-file component or .html in-DOM template read as
 #: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
 #: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
-#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files and on the SQL strings of JS, TS and
-#: Python files (sql-engine.mjs's header); a rule's files.extensions says which of them a check reads.
+#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files and on the SQL strings of JS, TS,
+#: Vue, Python, Go, Java, Kotlin, Ruby, PHP and C# files (sql-engine.mjs's header); a rule's files.extensions says which
+#: of them a check reads. A push's sql checks run in one engine process (run_sql).
 #: Engine 10 is the one engine of language "python": .py and .pyi files on the embedded @lezer/python parser
 #: (pack-checks/python.mjs's header), with decorator and attr blocks; a Python rule of engine 1 keeps this script's
 #: stdlib ast (pattern mode).
@@ -183,8 +184,11 @@ MAX_TEXT = 200
 MAX_LIST = 200
 MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
 MAX_SAFE = 2 ** 53 - 1
+#: An sql check's code files outside JS, TS and Vue go to the deepest of its folders that holds them, as Python files do.
+SQL_BY_FOLDER = (".py", ".go", ".java", ".kt", ".kts", ".rb", ".php", ".cs")
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
-             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"), "sql": (".sql", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py")}
+             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"),
+             "sql": (".sql", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".vue") + SQL_BY_FOLDER}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
@@ -940,9 +944,9 @@ def command(check, manager, files, tool=None):
     return lead + ESLINT_FLAGS + ["--"] + files
 
 
-def run(argv, cwd, timeout, given=None):
-    """(exit code, stdout, stderr, timed out) of argv in cwd, with no shell, in its own process group, cut at 1 MB.
-    `given` (bytes) is written to its stdin, else stdin is empty. The exit code is None when the program does not
+def run(argv, cwd, timeout, given=None, cap=MAX_STDOUT):
+    """(exit code, stdout, stderr, timed out) of argv in cwd, with no shell, in its own process group, stdout cut at `cap`
+    bytes and stderr at 1 MB. `given` (bytes) is written to its stdin, else stdin is empty. The exit code is None when the program does not
     exist."""
     try:
         p = subprocess.Popen(argv, cwd=cwd, env=child_env(), stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
@@ -973,7 +977,7 @@ def run(argv, cwd, timeout, given=None):
         box.append(bytes(kept))
 
     threads = [threading.Thread(target=pump, args=(s, b, c), daemon=True)
-               for s, b, c in ((p.stdout, boxes[0], MAX_STDOUT), (p.stderr, boxes[1], MAX_OUTPUT))]
+               for s, b, c in ((p.stdout, boxes[0], cap), (p.stderr, boxes[1], MAX_OUTPUT))]
     for t in threads:
         t.start()
     timed_out = False
@@ -1132,6 +1136,61 @@ def deepest(folders, name):
     return max(held, key=lambda f: 0 if f == "." else len(f) + 1) if held else None
 
 
+def is_sql(check):
+    return check["kind"] == "pattern" and check["rule"]["language"] == "sql"
+
+
+def unit_result(check, name):
+    return {"pack": check["pack"], "check_id": check["check_id"], "folder": name, "findings": [], "finding_count": 0}
+
+
+def run_sql(units, top, left):
+    """(results, timed out) of a push's SQL checks, run in one sql-engine.mjs process (its parser starts once, Q275),
+    each judged as its own run would be. When the process ends before a check answers, that check is an error (a
+    crash) or timed out, and the checks after it run in a new process."""
+    deadline = time.monotonic() + left
+    results = []
+    while units:
+        left = deadline - time.monotonic()
+        if left < 0.05:
+            return results, True
+        jobs = [{"check_id": c["check_id"], "rule": c["rule"], "folder": folder, "files": mine} for c, _, folder, mine in units]
+        code, out, err, timed_out = run(["node", ENGINE_SQL], top, left, json.dumps({"jobs": jobs}).encode(),
+                                        MAX_STDOUT * len(jobs))
+        answered = 0
+        for line in out.split("\n")[:-1]:  # the last piece is cut, or empty
+            try:
+                answer = json.loads(line)
+                job_code, job_out, job_err = answer["code"], answer["out"][:MAX_STDOUT], answer["err"][:MAX_OUTPUT]
+            except (ValueError, KeyError, TypeError):
+                break
+            check, name, folder, _ = units[answered]
+            result = unit_result(check, name)
+            result["outcome"], result["findings"], result["finding_count"] = judge(check, job_code, job_out, job_err,
+                                                                                   top, folder)
+            result["exit_code"] = job_code
+            results.append(result)
+            answered += 1
+            if answered == len(units):
+                break
+        units = units[answered:]
+        if not units:
+            break
+        check, name, folder, _ = units.pop(0)
+        result = unit_result(check, name)
+        results.append(result)
+        if timed_out:
+            result["outcome"] = "timed_out"
+            return results, True
+        if code is None or code == 127:  # no node: no check of the batch can run
+            result["outcome"] = "tool_missing"
+            results += [dict(unit_result(c, n), outcome="tool_missing") for c, n, _, _ in units]
+            return results, False
+        result["outcome"] = "error"
+        result["exit_code"] = code
+    return results, False
+
+
 def run_all(payload):
     notes, results = [], []
     exhausted = False
@@ -1148,7 +1207,7 @@ def run_all(payload):
     if len(files) > MAX_FILES:
         files = files[:MAX_FILES]
         notes.append("capped")
-    patterns = 0
+    patterns, valid_checks = 0, []
     for raw in checks:
         check = valid(raw)
         if check is not None and check["kind"] == "pattern":
@@ -1157,12 +1216,18 @@ def run_all(payload):
                 check = None
         if check is None:
             notes.append("not_run")
-            continue
+        else:
+            valid_checks.append(check)
+
+    def plan(check):
+        """The check's (check, folder name, folder, files) units, one a folder with files to check."""
+        units = []
         pattern = check["kind"] == "pattern"
         # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
-        # (an sql check routes each file as its language's own checks do: .py by folder, the rest by package.json)
+        # (an sql check routes each file as its language's own checks do: JS, TS, Vue and .sql by package.json, the
+        # other code files by folder)
         ruff = check["tool"] == "ruff" or (pattern and check["rule"]["language"] == "python")
-        py_sql = pattern and check["rule"]["language"] == "sql"
+        sql = is_sql(check)
         extensions = CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
             if pattern else EXTENSIONS[check["tool"]]
         pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
@@ -1176,23 +1241,45 @@ def run_all(payload):
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
             here = name.strip("/") or "."
             mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
-                    and ((deepest(pack_folders, f) == here) if ruff or (py_sql and f.lower().endswith(LANGUAGES["python"]))
+                    and ((deepest(pack_folders, f) == here) if ruff or (sql and f.lower().endswith(SQL_BY_FOLDER))
                          else home.get(f) in (None, here))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
-            if not mine:
-                continue
+            if mine:
+                units.append((check, name.strip("/") or ".", folder, mine))
+        return units
+
+    sql_done = False
+    # each check is planned as it comes, so a slow plan does not eat the first check's time; the sql checks all run in
+    # one engine process, at the place of the first
+    for check in valid_checks:
+        sql = is_sql(check)
+        if sql and sql_done:
+            continue
+        units = [u for c in valid_checks if is_sql(c) for u in plan(c)] if sql else plan(check)
+        sql_done = sql_done or sql
+        if sql and units:
             left = deadline - time.monotonic()
             if left < 0.05:
                 exhausted = True
                 break
-            result = {"pack": check["pack"], "check_id": check["check_id"], "folder": name.strip("/") or ".",
-                      "findings": [], "finding_count": 0}
+            done, exhausted = run_sql(units, top, left)
+            results += done
+            if exhausted:
+                break
+            continue
+        for check, name, folder, mine in units:
+            left = deadline - time.monotonic()
+            if left < 0.05:
+                exhausted = True
+                break
+            result = unit_result(check, name)
             relative = TOOLS.get(check["tool"], (None, None))[1]
             tool = find_tool(top, folder, relative) if relative else None
             if relative and tool is None:
                 result["outcome"] = "tool_missing"
                 results.append(result)
                 continue
+            pattern = check["kind"] == "pattern"
             given = json.dumps({"check_id": check["check_id"], "rule": check["rule"]}).encode() if pattern else None
             unrun = []
             if check["tool"] == "eslint" and check["kind"] == "tool":

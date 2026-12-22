@@ -1,47 +1,27 @@
-// The SQL strings of a JS, TS or Python file: the literal text of the database calls the file makes (the sql and
-// $queryRaw tags, $queryRaw* and $executeRaw*, raw, query, unsafe and pg-promise calls; Python text, execute*, fetch*,
-// raw and RunSQL) and of constants that start with a capital SQL keyword, for the SQL checks (sql-engine.mjs).
+// The SQL strings of a code file: the literal text of the database calls the file makes (the sql and $queryRaw tags,
+// $queryRaw* and $executeRaw*, raw, query, unsafe and pg-promise calls in JS, TS and a .vue file's scripts and template;
+// Python text, execute*, fetch*, raw and RunSQL; the calls of Go, Java, Kotlin, Ruby, PHP and C# in sql-lexers.mjs) and
+// of constants that start with a capital SQL keyword, for the SQL checks (sql-engine.mjs).
 // A literal is a list of parts: { text, line } (the file line of the part's first character) and { hole: true } for an
 // interpolation. A file is parsed only when a quote, backtick or parenthesis is followed, after any blanks and
 // newlines, by an SQL keyword in any case.
 import { Limit } from "./lib/files.mjs";
-import { children, parse as parseJs } from "./js.mjs";
+import { babel, children, parse as parseJs } from "./js.mjs";
 import * as python from "./python.mjs";
+import { KEYWORDS, LEXED, hole, lexedLiterals, lineAt, lineStarts, startsSql } from "./sql-lexers.mjs";
+import { vueProgram } from "./vue.mjs";
 
-const KEYWORDS = "select|insert|update|delete|with|create|alter|drop|truncate|merge|grant|revoke|explain|copy|call|values|" +
-  "begin|vacuum|reindex|comment|lock|set";
-// A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword.
+// A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword; in a
+// Ruby or PHP file, also a heredoc's opening.
 const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b", "i");
-const CAPITAL_SQL = new RegExp("^\\s*(?:" + KEYWORDS.toUpperCase() + ")\\b");
+// a lexed language may also open SQL in a heredoc or (Ruby) a %-literal of any delimiter: %Q{SELECT ...}
+const LEXED_OPENS = new RegExp("<<[~-]?\\s*[\"']?[A-Za-z_]|%[qQ]?[^\\w\\s]\\s*(?:" + KEYWORDS + ")\\b", "i");
 const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const PY_FILE = /\.(py|pyi)$/;
 
 const JS_TAGS = /^(sql|\$queryRaw\w*|\$executeRaw\w*)$/;
 const JS_CALLS = /^(sql|raw|query|unsafe|\$queryRaw\w*|\$executeRaw\w*|none|one|oneOrNone|many|manyOrNone|any|result|multi|multiResult|stream|func|proc)$/;
 const PY_CALLS = /^(text|execute\w*|fetch\w*|raw|RunSQL)$/;
-
-const lineAt = (starts, offset) => {
-  let low = 0;
-  let high = starts.length - 1;
-  while (low < high) {
-    const mid = (low + high + 1) >> 1;
-    if (starts[mid] <= offset) low = mid;
-    else high = mid - 1;
-  }
-  return low + 1;
-};
-
-const lineStarts = (text) => {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
-  return starts;
-};
-
-const hole = { hole: true };
-const startsSql = (parts) => {
-  const first = parts.find((p) => !p.hole && p.text.trim() !== "");
-  return Boolean(first) && CAPITAL_SQL.test(first.text);
-};
 
 // -- JavaScript and TypeScript ---------------------------------------------------------------------------------------
 
@@ -248,14 +228,23 @@ function pyLiterals(root, text, tick) {
   return found;
 }
 
-// The SQL literals of a file's text, as { literals } in source order, or { literals: [], failed: true } when the file
-// is not JS, TS or Python code or cannot be parsed. `tick` counts the nodes visited (it throws the run's Limit).
+// The SQL literals of a file's text, as { literals } in source order, or { literals: [], failed: true } when its JS,
+// TS, Vue or Python cannot be parsed, or a lexed language's file has a string or comment never closed. `tick` counts the nodes visited (it throws the run's Limit).
 export function sqlStrings(text, file, tick = () => {}) {
   const js = JS_FILE.test(file);
-  if ((!js && !PY_FILE.test(file)) || !OPENS_SQL.test(text)) return { literals: [] };
+  const vue = file.endsWith(".vue");
+  const lexed = LEXED.get(file.slice(file.lastIndexOf(".")));
+  if ((!js && !vue && !lexed && !PY_FILE.test(file)) || !(OPENS_SQL.test(text) || (lexed && LEXED_OPENS.test(text)))) {
+    return { literals: [] };
+  }
   try {
-    if (js) {
-      const ast = parseJs(text, file);
+    if (lexed) {
+      const literals = lexedLiterals(text, lexed, tick);
+      return literals ? { literals } : { literals: [], failed: true };
+    }
+    if (js || vue) {
+      // a .vue file: its script blocks and template expressions, at their lines in the file
+      const ast = vue ? { program: vueProgram(text, file, babel) } : parseJs(text, file);
       return ast ? { literals: jsLiterals(ast, tick) } : { literals: [], failed: true };
     }
     const tree = python.parse(text, tick, (reason) => {
