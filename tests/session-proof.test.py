@@ -274,6 +274,16 @@ check("linux: zombie and gone ended, the live one kept",
 rec = record("own") or {}
 check("linux: own record from /proc", [rec.get(k) for k in ("start", "boot", "host", "ns")] == ["5000", "lboot", "lhost", NS],
       rec)
+# /proc/<pid> exists but its stat cannot be read (here a folder, so root fails too): unknown, nothing sent.
+fresh()
+os.makedirs(os.path.join(lin, "proc", "103", "stat"))
+put("unreadable", 103, start="780", boot="lboot", host="lhost", ns=NS)
+os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
+run("start", ERGANA_PROOF_ROOT=lin)
+os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
+shutil.rmtree(os.path.join(lin, "proc", "103"))
+check("linux, a process's stat unreadable: nothing sent", srv.calls == [] and "unreadable" in records(),
+      (srv.calls, records()))
 # A Linux whose pid namespace cannot be read: two containers of one image share the host's boot and their
 # machine-id, so their pids cannot be compared. Unsure: nothing sent.
 fresh()
@@ -427,16 +437,29 @@ fresh()
 run("start", sid="../x")
 check("an invalid session id: nothing written or sent", records() == [] and srv.calls == [], (records(), srv.calls))
 
-# session-proof.sh on the real platform: claude-process.sh finds this test as the Claude process (the shell's
-# parent), ergana-repo.sh the workspace.
-fresh()
+# session-proof.sh on the real platform: claude-process.sh finds the hook's Claude, ergana-repo.sh the workspace. A
+# `claude` (a link to sh, so ps and /proc name it claude) runs the hook's command through a shell, as Claude Code does.
 e = env(PATH=os.environ["PATH"], ERGANA_PROOF_ROOT=None)
+names = os.path.join(TMP, "names")
+os.makedirs(names)
+for n in ("claude", "fish", "tcsh", "csh", "ksh"):
+    os.symlink("/bin/sh", os.path.join(names, n))
+hook = "sh %s; :" % os.path.join(SCRIPTS, "session-proof.sh")
+for shell in ("", "fish", "tcsh", "csh", "ksh"):
+    fresh()
+    cmd = "'%s' -c '%s; :'" % (os.path.join(names, shell), hook) if shell else hook
+    p = subprocess.run([os.path.join(names, "claude"), "-c", "echo $$ >&2; " + cmd], capture_output=True, text=True,
+                       env=e, timeout=60, input=json.dumps({"session_id": "viash", "cwd": REPO, "source": "startup"}))
+    rec = record("viash") or {}
+    check("session-proof.sh via %s: Claude's record, a 64-hex hash sent" % (shell or "sh"),
+          str(rec.get("pid")) == p.stderr.split("\n")[0] and len(rec.get("process", "")) == 64 and bool(srv.calls)
+          and srv.calls[0]["process"] == rec.get("process"), (rec, srv.calls, p.stderr))
+# The process found is not recognisably Claude (here, python): nothing written or sent.
+fresh()
 p = subprocess.run(["sh", os.path.join(SCRIPTS, "session-proof.sh")], capture_output=True, text=True, env=e, timeout=60,
                    input=json.dumps({"session_id": "viash", "cwd": REPO, "source": "startup"}))
-rec = record("viash") or {}
-check("session-proof.sh: this process's record, a 64-hex hash sent", rec.get("pid") == os.getpid()
-      and len(rec.get("process", "")) == 64 and bool(srv.calls) and srv.calls[0]["process"] == rec.get("process"),
-      (rec, srv.calls, p.stderr))
+check("session-proof.sh under a process that is not Claude: nothing written or sent",
+      records() == [] and srv.calls == [], (records(), srv.calls, p.stderr))
 silent("session-proof.sh", p)
 
 shutil.rmtree(TMP, ignore_errors=True)

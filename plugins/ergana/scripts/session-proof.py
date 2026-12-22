@@ -102,6 +102,14 @@ def facts():
                 rest = read("%s/%d/stat" % (proc, pid)).rsplit(")", 1)[-1].split()
                 if len(rest) > 19:
                     out[pid] = (rest[0], rest[19])
+                    continue
+                try:
+                    os.lstat("%s/%d" % (proc, pid))
+                except FileNotFoundError:
+                    continue  # gone only when /proc/<pid> does not exist
+                except OSError:
+                    pass
+                return None  # it exists or cannot be told, and its stat cannot be read: unknown
             return out
         # no pid namespace: containers of one image share the boot and the machine-id, their pids cannot be compared
         return (read(ROOT + "/etc/machine-id") if ns else ""), read(proc + "/sys/kernel/random/boot_id"), ns, lookup

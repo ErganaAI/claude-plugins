@@ -34,8 +34,9 @@ runs() {
 claude_process() {
   owner=$PPID
   process "$owner"
-  case $p_command in
-    sh | -sh | */sh | bash | -bash | */bash | dash | */dash | zsh | -zsh | */zsh)
+  p_command=${p_command##*/}
+  case ${p_command#-} in
+    sh | bash | dash | zsh | ksh | fish | csh | tcsh)
       [ "${p_parent:-0}" -le 1 ] || owner=$p_parent ;;
   esac
   { [ -n "$looks" ] && [ "$owner" -gt 1 ] && runs "$owner"; } || owner=

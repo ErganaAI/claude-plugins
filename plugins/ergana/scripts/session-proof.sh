@@ -7,6 +7,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/claude-process.sh"
 . "$here/ergana-repo.sh"
 claude_process
+# Recorded only when it is recognisably Claude Code: its native binary (claude, or its version's name), node or bun.
+process "${owner:-0}"
+case ${p_command##*/} in claude | node | bun | [0-9]*.[0-9]*.[0-9]*) ;; *) owner= ;; esac
 dir=${CLAUDE_PROJECT_DIR:-$PWD}
 top=
 ergana_find
