@@ -56,10 +56,11 @@
 // path's node missing), the test is false: `differs` is refused in lacks and unless, so an unknown never reports. An
 // `unless` over the folder that finds nothing is unknown, so false, when a .sql file of the folder cannot be read.
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
-// inside it; else its statement's first line after blanks and comments. Exit 1 with findings (ESLint's JSON shape), 0
-// with none, 2 on an error (a limit hit, the parser failing, or pushed files it cannot read and none it can). A pushed
-// file the parser cannot read (another dialect, psql's :VAR) is skipped and never counts as checked; the answer's
-// stderr then says "skipped: N file(s) the parser cannot read".
+// inside it; else its statement's first line after blanks and comments. Its end line (endLine): the line before the
+// next line of its statement holding a node, else the statement's last line, blank and comment lines left out. Exit 1
+// with findings (ESLint's JSON shape), 0 with none, 2 on an error (a limit hit, the parser failing, or pushed files it
+// cannot read and none it can). A pushed file the parser cannot read (another dialect, psql's :VAR) is skipped and never
+// counts as checked; the answer's stderr then says "skipped: N file(s) the parser cannot read".
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -191,6 +192,7 @@ function info(real) {
       found = codeFacts(text, real);
     }
   }
+  if (found) found.text = text;
   parsed.set(real, found);
   return found;
 }
@@ -200,12 +202,13 @@ function info(real) {
 function codeFacts(text, real) {
   const { literals, failed } = sqlStrings(text, real, spend);
   if (failed) return null;
-  const found = { roots: [], lines: new Map() };
+  const found = { roots: [], lines: new Map(), ends: new Map(), starts: new Map() };
   for (const parts of literals) {
     const one = literal(parts);
     if (!one) continue;
     for (const raw of one.roots) found.roots.push(raw);
     for (const [node, n] of one.lines) found.lines.set(node, n);
+    for (const [raw, n] of one.ends) found.ends.set(raw, n);
   }
   return found;
 }
@@ -304,12 +307,22 @@ function fileLines(bytes) {
 
 function facts(bytes, stmts, lineAt) {
   const lines = new Map();
+  const ends = new Map();
   for (const raw of stmts) {
-    lines.set(raw, lineAt(skipBlank(bytes, raw.stmt_location || 0)));
+    const from = raw.stmt_location || 0;
+    lines.set(raw, lineAt(skipBlank(bytes, from)));
+    ends.set(raw, lineAt(lastByte(bytes, from, raw.stmt_len ? from + raw.stmt_len : bytes.length)));
     place(raw.stmt, (o) => o, 0, lines, lineAt);
     attachBody(raw, bytes, (o) => o, lines, lineAt, 0);
   }
-  return { roots: stmts, lines };
+  return { roots: stmts, lines, ends, starts: new Map() };
+}
+
+// The offset of a statement's last byte before `to`, blanks and semicolons left out.
+// ponytail: a comment after the file's last statement still counts as part of it (its end line reaches further).
+function lastByte(bytes, from, to) {
+  while (to > from + 1 && (bytes[to - 1] <= 32 || bytes[to - 1] === 59)) to--;
+  return to - 1;
 }
 
 // The first byte at or after `at` that is not white space or a comment.
@@ -728,6 +741,26 @@ function line(f, obj, raw) {
   return first === Infinity ? f.lines.get(raw) : first;
 }
 
+// A node's last line: the line before the next line of its statement that holds a located node after its own last one,
+// or its statement's last line when none does, blank and comment lines before it left out. Lines made only of keywords (ON DELETE CASCADE, FOR UPDATE, a closing
+// parenthesis) thus belong to the node before them, so a push that changes any line of a finding counts it as changed
+// (DR-0484.D1).
+function lastLine(f, obj, raw) {
+  let last = line(f, obj, raw);
+  for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) last = Math.max(last, f.lines.get(o));
+  if (!f.starts.has(raw)) {
+    const found = new Set();
+    for (const [, o] of nodes(raw.stmt, true)) if (f.lines.has(o)) found.add(f.lines.get(o));
+    f.starts.set(raw, [...found].sort((a, b) => a - b));
+  }
+  const next = f.starts.get(raw).find((n) => n > last);
+  let end = next ? next - 1 : Math.max(last, f.ends.get(raw) || last);
+  // ponytail: blank and `--` lines are left out, a /* */ comment's lines are not
+  f.rows ||= f.text.split("\n");
+  while (end > last && /^\s*(--.*)?$/.test(f.rows[end - 1] || "")) end--;
+  return end;
+}
+
 function run(rule, files) {
   const name = rule.files.name ? str(rule.files.name) : () => true;
   const where = (rule.where || []).map(predicate);
@@ -752,10 +785,14 @@ function run(rule, files) {
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
-    const seen = new Set();
-    for (const [o, raw] of found) seen.add(line(f, o, raw));
+    const seen = new Map(); // a finding's line: its last line, the largest of the nodes found on it
+    for (const [o, raw] of found) {
+      const n = line(f, o, raw);
+      seen.set(n, Math.max(seen.get(n) || n, lastLine(f, o, raw)));
+    }
     if (seen.size) {
-      results.push({ filePath: real, messages: [...seen].map((n) => ({ ruleId: null, severity: 2, line: n })) });
+      const messages = [...seen].map(([n, end]) => ({ ruleId: null, severity: 2, line: n, endLine: end }));
+      results.push({ filePath: real, messages });
     }
   }
   return { results, unparsed, checked };

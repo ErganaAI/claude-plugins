@@ -89,8 +89,8 @@ def pattern(rule, check_id="s-check", folders=("db",), engine=9):
             "folders": list(folders)}
 
 
-def results(top, checks):
-    payload = {"top": top, "session_top": top, "checks": checks, "budget": 120}
+def results(top, checks, **extra):
+    payload = dict({"top": top, "session_top": top, "checks": checks, "budget": 120}, **extra)
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=ENV, cwd=top, timeout=300)
     try:
@@ -586,18 +586,18 @@ try:
     answers = [json.loads(line) for line in p.stdout.splitlines()]
     got = [(a["code"], [(r["filePath"], m["line"]) for r in json.loads(a["out"] or "[]") for m in r["messages"]], a["err"])
            for a in answers]
-except (ValueError, KeyError):
+except (ValueError, KeyError, TypeError):
     got = p.stdout + p.stderr
 check("one engine process runs several checks in their folders: same findings, a crashing check fails alone",
       p.returncode == 0 and got == [(1, [(os.path.join(folder, "a.go"), 6)], ""), (2, [], "error: engine"),
                                     (1, [(os.path.join(other, "b.sql"), 1)], "")], got)
-# Jobs of one process stay apart: each reads only its own folder and gets a fresh node budget (600 holds 20 statements,
-# not 40, so a budget carried over caps the second job).
+# Jobs of one process stay apart: each reads only its own folder and gets a fresh node budget (1,300 holds 20 statements
+# and their findings' end lines, measured at 1,000, not 40, at 1,950, so a budget carried over caps the second job).
 write(os.path.join(other, "t.sql"), "CREATE TABLE a (x int);\n" * 20)
 jobs = [{"check_id": "t%d" % i, "rule": TABLES, "folder": other, "files": ["t.sql"]} for i in range(3)]
 jobs.insert(1, {"check_id": "out", "rule": code_rule([".go"]), "folder": other,
                 "files": [os.path.join("..", os.path.basename(folder), "a.go")]})
-e = dict(ENV, ERGANA_PATTERN_LIMITS="600")
+e = dict(ENV, ERGANA_PATTERN_LIMITS="1300")
 p = subprocess.run(["node", ENGINE], input=json.dumps({"jobs": jobs}), capture_output=True, text=True, env=e, cwd=TMP,
                    timeout=300)
 got = [(a["code"], a["err"]) for a in map(json.loads, p.stdout.splitlines())] if p.returncode == 0 else p.stderr
@@ -716,6 +716,58 @@ top = repo(DB, {"db/acct.sql": "CREATE TABLE acct (a int);\n",
 out, by = results(top, [pattern(NO_RLS, "no_rls")])
 check("unless over the folder: unknown, so not reported, when a file of it cannot be read",
       lines(by.get("no_rls", {})) == [] and by.get("no_rls", {}).get("outcome") == "passed", out)
+
+# DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
+# another language's strings included (lines are the host file's)
+OLD_PY = 'def f(cursor):\n    cursor.execute("select * from users")\n'
+top = repo({"db/package.json": "{}", "db/r.py": OLD_PY, "db/m.sql": "select * from users;\n"},
+           {"db/r.py": OLD_PY + 'def g(cursor):\n    cursor.execute("select a from users")\n',
+            "db/m.sql": "select * from users;\nselect b from users;\n"})
+out, by = results(top, [pattern(code_rule([".py"]), "pysplit"), pattern(code_rule([".sql"]), "sqlsplit")], lines=True)
+py, sq = by.get("pysplit", {}), by.get("sqlsplit", {})
+check("pack-checks.py splits the shared SQL process's findings on changed lines, SQL in a Python string included",
+      out.get("changed_lines") is True and lines(py) == [("db/r.py", 4)] and py.get("finding_count") == 1
+      and [(f["file"], f["line"]) for f in py.get("older", [])] == [("db/r.py", 2)] and py.get("older_count") == 1
+      and lines(sq) == [("db/m.sql", 2)] and sq.get("older_count") == 1, out)
+out, by = results(top, [pattern(code_rule([".py"]), "pysplit")])
+check("pack-checks.py: without lines asked, the shared SQL process's findings are not split",
+      "changed_lines" not in out and lines(by.get("pysplit", {})) == [("db/r.py", 2), ("db/r.py", 4)]
+      and "older" not in by.get("pysplit", {}), out)
+
+# a finding spans its node: an edit inside a multi-line statement counts it as changed, an edit beside a column does not
+MULTI = 'def h(cursor):\n    cursor.execute("""\nselect *\nfrom t\nwhere a = 1\n""")\n'
+OLD_TABLES = "".join("CREATE TABLE t%d (a int);\n" % i for i in range(25))
+top = repo({"db/package.json": "{}", "db/s.py": MULTI, "db/c.sql": "CREATE TABLE t1 (\n  a int,\n  b timetz,\n  c int\n);\n",
+            "db/many.sql": OLD_TABLES},
+           {"db/s.py": MULTI.replace("a = 1", "a = 2"), "db/c.sql": "CREATE TABLE t1 (\n  a int,\n  b timetz,\n  c bigint\n);\n",
+            "db/many.sql": OLD_TABLES + "CREATE TABLE t99 (a int);\n"})
+out, by = results(top, [pattern(code_rule([".py"], node=N("SelectStmt")), "span"), pattern(TIMETZ, "column"),
+                        pattern(sql(N("CreateStmt"), name={"prefix": "many"}), "many")], lines=True)
+check("pack-checks.py: an edit on an inner line of a multi-line SQL statement in a Python string counts its finding as changed",
+      lines(by.get("span", {})) == [("db/s.py", 3)] and by["span"].get("older_count") == 0, out)
+check("pack-checks.py: an edit on another column leaves a column's SQL finding older",
+      lines(by.get("column", {})) == [] and by.get("column", {}).get("older_count") == 1, out)
+check("pack-checks.py: SQL findings are split before the 20-finding cap",
+      lines(by.get("many", {})) == [("db/many.sql", 26)] and by["many"].get("older_count") == 25
+      and len(by["many"].get("older", [])) == 20, out)
+
+# the engine's span: a finding runs to its statement's last line (keyword-only lines included), not to trailing comments
+SPANS = [
+    ("SelectStmt", "s.sql", "SELECT a\n FROM t\n LIMIT 5\n FOR UPDATE;\n", [(1, 4)]),
+    ("Constraint", "k.sql", "CREATE TABLE a (\n id int\n REFERENCES u(id)\n ON DELETE CASCADE\n);\n", [(3, 5)]),
+    ("UpdateStmt", "f.sql", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  UPDATE t\n   SET x = 1\n"
+     "   WHERE y = 2;\n  PERFORM 1;\nEND\n$$;\n", [(3, 5)]),
+    ("ColumnDef", "c.sql", "CREATE TABLE t (\n  a text,\n  -- c holds the owner\n\n  c int\n);\n", [(2, 2), (5, 6)]),
+]
+for node, name, text, want in SPANS:
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    write(os.path.join(folder, name), text)
+    p = engine(folder, sql(N(node)), [name])
+    try:
+        got = sorted((f["line"], f["endLine"]) for r in json.loads(p.stdout) for f in r["messages"])
+    except (ValueError, KeyError, TypeError):
+        got = None
+    check("engine: a %s finding spans lines %s" % (node, " and ".join("%d to %d" % w for w in want)), got == want, (got, p.stdout, p.stderr))
 
 print()
 if failed:
