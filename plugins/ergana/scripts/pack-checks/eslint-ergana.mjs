@@ -258,6 +258,37 @@ const fieldOfNames = (node) => {
   return n.type === "Identifier" || n.type === "ThisExpression";
 };
 
+// A field a variant may lack: fieldOfNames, and, when the file has types, a declared property that
+// is optional or holds undefined. Not one that is only null until set (a React ref's current, an
+// event's currentTarget, an input's form), nor an index signature's lookup (an element's dataset).
+const missingField = (node, context) => {
+  if (!fieldOfNames(node)) return false;
+  const services = context.sourceCode.parserServices;
+  if (!services?.program) return true;
+  const n = node.type === "ChainExpression" ? node.expression : node;
+  const symbol = services.getSymbolAtLocation(n.property);
+  if (!symbol?.declarations?.length) return false;
+  if (symbol.declarations.some((decl) => decl.questionToken)) return true;
+  const checker = services.program.getTypeChecker();
+  const type = checker.getTypeOfSymbol(symbol);
+  const undef = checker.getUndefinedType();
+  return type === undef || (type.isUnion() && type.types.includes(undef));
+};
+
+// The method unbound-method reports (a.m, or m in const { m } = a) is a class's own, never one an
+// interface, a props type or an object literal declares.
+const classMethod = (node, context) => {
+  const services = context.sourceCode.parserServices;
+  const checker = services.program.getTypeChecker();
+  let symbols;
+  if (node.type === "MemberExpression") symbols = [services.getSymbolAtLocation(node.property)];
+  else {
+    const type = services.getTypeAtLocation(node.parent.parent);
+    symbols = (type.isUnion() ? type.types : [type]).map((t) => t.getProperty(node.name));
+  }
+  return symbols.some((s) => s?.declarations?.some((decl) => checker.getTypeAtLocation(decl.parent).isClass()));
+};
+
 // The RGAA pack's jsx-a11y rules. An element whose content or label comes from elsewhere: a render
 // prop (`render={<a href="#" />}`, `render={(p) => <a {...p} />}`), which the parent component
 // fills, or a self-closing element that spreads its props, a wrapper whose children and htmlFor
@@ -677,19 +708,19 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
         return !(a?.type === "JSXAttribute" && listed(STYLE_ATTRS, a.name?.name));
       });
     }],
-    // The TypeScript pack. unbound-method, not on a reference handed to a test's expect(), which
-    // reads it and never calls it, nor on one assigned as another object's property
-    // (a.toString = b.toString), which is called on that object.
-    "unbound-method-outside-expect": [typeChecked ? ts["unbound-method"] : undefined, (d) => {
+    // The TypeScript pack. unbound-method, on a class's method only, not on a reference handed to
+    // a test's expect(), which reads it and never calls it, nor on one assigned as another object's
+    // property (a.toString = b.toString), which is called on that object.
+    "unbound-method-outside-expect": [typeChecked ? ts["unbound-method"] : undefined, (d, context) => {
       const parent = d.node?.parent;
       const expected = parent?.type === "CallExpression" && parent.callee.type === "Identifier" &&
         parent.callee.name === "expect" && parent.arguments.includes(d.node);
       const reattached = parent?.type === "AssignmentExpression" && parent.right === d.node &&
         parent.left.type === "MemberExpression";
-      return !expected && !reattached;
+      return !expected && !reattached && classMethod(d.node, context);
     }],
-    // no-non-null-assertion, only on a field read through a chain of names (shape.radius!).
-    "no-non-null-assertion-on-values": [ts["no-non-null-assertion"], (d) => fieldOfNames(d.node?.expression)],
+    // no-non-null-assertion, only on a field a variant may lack (shape.radius!).
+    "no-non-null-assertion-on-values": [ts["no-non-null-assertion"], (d, context) => missingField(d.node?.expression, context)],
     // The RGAA pack (eslint-plugin-jsx-a11y), each rule where the code can show the fault.
     "anchor-has-content": [a11y["anchor-has-content"], (d) => !filledElsewhere(d.node)],
     "heading-has-content": [a11y["heading-has-content"], (d) => !filledElsewhere(d.node)],

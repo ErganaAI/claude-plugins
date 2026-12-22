@@ -183,6 +183,8 @@ TS = ("import tseslint from 'typescript-eslint';\n"
       "export default tseslint.config(tseslint.configs.base, {files: ['**/*.ts', '**/*.tsx']%s});\n")
 TYPED = TS % ", languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}}"
 NON_NULL, UNBOUND = "ergana/no-non-null-assertion-on-values", "ergana/unbound-method-outside-expect"
+UNBOUND_FOUND = [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad-generic.ts", 10),
+                 ("web/unbound-bad-generic.ts", 11), ("web/unbound-bad.ts", 10)]
 
 
 def ts_repo(config):
@@ -201,23 +203,28 @@ def found_in(r):
 
 typed = ts_repo(TYPED)
 r = run_rules(typed, [NON_NULL])
-check("no-non-null-assertion-on-values: a field read through names fails (.ts, .tsx), its 6 edge cases and good pass",
-      r.get("outcome") == "failed" and found_in(r) == [("web/non-null-bad-component.tsx", 7), ("web/non-null-bad.ts", 9),
-                                                        ("web/non-null-bad.ts", 11)], r)
+check("no-non-null-assertion-on-values: a field a variant may lack fails (optional, | undefined, .tsx), its 8 edge cases"
+      " (a React ref's current, DOM values) and good pass",
+      r.get("outcome") == "failed" and found_in(r) == [("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-undefined.ts", 8),
+                                                        ("web/non-null-bad.ts", 9), ("web/non-null-bad.ts", 11)], r)
 r = run_rules(typed, [UNBOUND])
-check("unbound-method-outside-expect: a detached method fails (.ts, .tsx), expect() and reattached cases and good pass",
-      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+check("unbound-method-outside-expect: a detached class method fails (.ts, .tsx, generic, destructured), expect(),"
+      " reattached, props and object-literal methods and good pass",
+      r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
 r = run_rules(typed, [NON_NULL, UNBOUND, "@typescript-eslint/no-explicit-any"])
 check("both wrappers in one check beside an upstream rule: both findings",
-      r.get("outcome") == "failed" and len(found_in(r)) == 5, r)
+      r.get("outcome") == "failed" and len(found_in(r)) == 8, r)
 
 untyped = ts_repo(TS % "")
 r = run_rules(untyped, [UNBOUND])
 check("unbound-method-outside-expect without a typed config is not run (tool_missing), never passed nor a crash",
       r.get("outcome") == "tool_missing", r)
 r = run_rules(untyped, [NON_NULL])
-check("no-non-null-assertion-on-values reads no types: it runs without a typed config",
-      r.get("outcome") == "failed" and len(found_in(r)) == 3, r)
+check("no-non-null-assertion-on-values without a typed config runs on names alone: a ref's current and DOM values too",
+      r.get("outcome") == "failed" and found_in(r) == [
+          ("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-undefined.ts", 8), ("web/non-null-bad.ts", 9),
+          ("web/non-null-bad.ts", 11), ("web/non-null-edge-dom.ts", 3), ("web/non-null-edge-dom.ts", 7),
+          ("web/non-null-edge-ref.tsx", 9)], r)
 
 
 # typescript-eslint scoped to TypeScript files, its parserOptions on every file: a .js file (espree) gets no types
@@ -227,7 +234,7 @@ mixed = ts_repo("import tseslint from 'typescript-eslint';\n"
 change(mixed, "web/a.js", "const o = {m() { return this; }};\nexport const f = o.m;\n")
 r = run_rules(mixed, [UNBOUND])
 check("unbound-method-outside-expect runs on the typed .ts files only: a .js file under typed parserOptions is no crash",
-      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+      r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
 
 def without(*left_out):
     def node_modules(nm):
