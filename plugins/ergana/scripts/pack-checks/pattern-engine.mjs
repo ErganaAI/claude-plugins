@@ -71,7 +71,6 @@
 // jsx node (tag as written), `:x` the attribute x, `v-bind="o"` a spread, any other directive the attribute
 // v-<name>[:<arg>] (@click is v-on:click, a dynamic argument is []), `{{ e }}` an expression child; scripts are the
 // program's statements; modules, importers, pairs, identifier free and the local_function_or_import kind are refused.
-import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import * as values from "./pattern-values.mjs";
@@ -82,24 +81,21 @@ import { capitalized, str } from "./lib/strings.mjs";
 import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
 
 import { vueProgram } from "./vue.mjs";
+import { babel, children, parse } from "./js.mjs";
 
 // The literals and names the rule holds, counted across all its value matchers (at most 20 in the whole rule).
 const tally = values.tally();
-const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_READ_FILES = 20000;
 const MAX_READ_BYTES = 200 * 1024 * 1024;
 const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
 const PY = /\.(py|pyi)$/;
-const NO_JSX = /\.(ts|mjs|cjs)$/;
 const VUE = /\.(vue|html)$/;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
 // Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
-const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
-  "innerComments", "range", "comments", "tokens", "errors"]);
 
 let visited = 0;
 
@@ -124,11 +120,8 @@ function info(file) {
     found = { ast: { program: tree.root }, text, file, broken: tree.broken, imports: new Map() };
   } else if (text !== null) {
     try {
-      const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
-      const ast = vue ? { program: vueProgram(text, file, babel) } : babel.parse(text, { sourceType: "module",
-        errorRecovery: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowUndeclaredExports: true,
-        plugins });
-      found = facts(ast, text, file);
+      const ast = vue ? { program: vueProgram(text, file, babel) } : parse(text, file);
+      found = ast && facts(ast, text, file);
     } catch (error) {
       if (error instanceof Limit) throw error;
       found = null;
@@ -136,19 +129,6 @@ function info(file) {
   }
   parsed.set(file, found);
   return found;
-}
-
-// Every child node of a Babel node, in source order.
-function* children(node) {
-  for (const key of Object.keys(node)) {
-    if (NOT_CHILDREN.has(key)) continue;
-    const value = node[key];
-    if (Array.isArray(value)) {
-      for (const item of value) if (item && typeof item.type === "string") yield [item, key];
-    } else if (value && typeof value.type === "string") {
-      yield [value, key];
-    }
-  }
 }
 
 // One step of the node budget: a node visited, a class token compared, a sibling looked at.

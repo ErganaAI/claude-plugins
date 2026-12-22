@@ -1,0 +1,225 @@
+// The SQL strings of a JS, TS or Python file: the literal text of the database calls the file makes (the sql and
+// $queryRaw tags, $queryRaw* and $executeRaw*, raw, query, unsafe and pg-promise calls; Python text, execute*, fetch*,
+// raw and RunSQL) and of constants that start with a capital SQL keyword, for the SQL checks (sql-engine.mjs).
+// A literal is a list of parts: { text, line } (the file line of the part's first character) and { hole: true } for an
+// interpolation. A file is parsed only when a quote, backtick or parenthesis is followed, after any blanks and
+// newlines, by an SQL keyword in any case.
+import { Limit } from "./lib/files.mjs";
+import { children, parse as parseJs } from "./js.mjs";
+import * as python from "./python.mjs";
+
+const KEYWORDS = "select|insert|update|delete|with|create|alter|drop|truncate|merge|grant|revoke|explain|copy|call|values|" +
+  "begin|vacuum|reindex|comment|lock|set";
+// A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword.
+const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b", "i");
+const CAPITAL_SQL = new RegExp("^\\s*(?:" + KEYWORDS.toUpperCase() + ")\\b");
+const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
+const PY_FILE = /\.(py|pyi)$/;
+
+const JS_TAGS = /^(sql|\$queryRaw\w*|\$executeRaw\w*)$/;
+const JS_CALLS = /^(sql|raw|query|unsafe|\$queryRaw\w*|\$executeRaw\w*|none|one|oneOrNone|many|manyOrNone|any|result|multi|multiResult|stream|func|proc)$/;
+const PY_CALLS = /^(text|execute\w*|fetch\w*|raw|RunSQL)$/;
+
+const lineAt = (starts, offset) => {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (starts[mid] <= offset) low = mid;
+    else high = mid - 1;
+  }
+  return low + 1;
+};
+
+const lineStarts = (text) => {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  return starts;
+};
+
+const hole = { hole: true };
+const startsSql = (parts) => {
+  const first = parts.find((p) => !p.hole && p.text.trim() !== "");
+  return Boolean(first) && CAPITAL_SQL.test(first.text);
+};
+
+// -- JavaScript and TypeScript ---------------------------------------------------------------------------------------
+
+const calleeName = (node) => node.type === "Identifier" ? node.name
+  : (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") && !node.computed && node.property.type === "Identifier"
+    ? node.property.name : "";
+
+// The parts of a string-valued expression (a string, a template, a concatenation), or null for anything else.
+function jsParts(node) {
+  switch (node.type) {
+    case "StringLiteral":
+      return [{ text: node.value, line: node.loc.start.line }];
+    case "TemplateLiteral": {
+      const parts = [];
+      node.quasis.forEach((quasi, i) => {
+        if (i > 0) parts.push(hole);
+        parts.push({ text: quasi.value.cooked ?? quasi.value.raw, line: quasi.loc.start.line });
+      });
+      return parts;
+    }
+    case "BinaryExpression": {
+      if (node.operator !== "+") return null;
+      const left = jsParts(node.left);
+      const right = jsParts(node.right);
+      if (!left && !right) return null;
+      return [...(left || [hole]), ...(right || [hole])];
+    }
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+      return jsParts(node.expression);
+    default:
+      return null;
+  }
+}
+
+function jsLiterals(ast, tick) {
+  const found = [];
+  const walk = (node) => {
+    tick();
+    let parts = null;
+    if (node.type === "TaggedTemplateExpression") {
+      if (JS_TAGS.test(calleeName(node.tag))) parts = jsParts(node.quasi);
+    } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      if (node.arguments.length && JS_CALLS.test(calleeName(node.callee))) parts = jsParts(node.arguments[0]);
+    } else if (node.type === "VariableDeclarator" && node.init) {
+      const own = jsParts(node.init);
+      if (own && startsSql(own)) parts = own;
+    } else if (node.type === "AssignmentExpression" && node.operator === "=") {
+      const own = jsParts(node.right);
+      if (own && startsSql(own)) parts = own;
+    }
+    if (parts) {
+      found.push(parts);
+      return;
+    }
+    for (const [child] of children(node)) walk(child);
+  };
+  walk(ast.program);
+  return found;
+}
+
+// -- Python ----------------------------------------------------------------------------------------------------------
+
+const significant = (kids) => kids.filter((k) => k.type !== "Comment");
+
+// A Python escape as SQL reads it. A newline, tab or return escape reads as a space, never as a line break, so each
+// later character keeps its file line; SQL reads both as white space.
+const PY_ESCAPE = /\\(\r\n|\n|[\\'"abfnrtv]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|N\{[^}]*\})/g;
+const ESCAPED = { "\\": "\\", "'": "'", '"': '"', a: "\x07", b: "\b", f: " ", n: " ", r: " ", t: " ", v: " " };
+const unescape = (s) => s.replace(PY_ESCAPE, (m, e) => {
+  if (e === "\n" || e === "\r\n") return "";
+  if (e in ESCAPED) return ESCAPED[e];
+  if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
+  const cp = e[0] === "N" ? NaN : parseInt(e.slice(1), 16);
+  return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "?";
+});
+
+// The parts of a Python string token: a String, or a FormatString whose replacements are holes; null for bytes.
+function pyString(node, text, starts) {
+  const open = /^([A-Za-z]*)("""|'''|"|')/.exec(text.slice(node.start, node.end));
+  if (!open) return null;
+  const prefix = open[1].toLowerCase();
+  if (prefix.includes("b")) return null;
+  const value = prefix.includes("r") ? (s) => s : unescape;
+  const from = node.start + open[0].length;
+  const to = node.end - open[2].length;
+  const parts = [];
+  let at = from;
+  const piece = (end) => {
+    if (end > at) parts.push({ text: value(text.slice(at, end)), line: lineAt(starts, at) });
+  };
+  if (node.type === "FormatString") {
+    for (const kid of node.kids) {
+      if (kid.type !== "FormatReplacement") continue;
+      piece(kid.start);
+      parts.push(hole);
+      at = kid.end;
+    }
+  }
+  piece(to);
+  if (!parts.length) parts.push({ text: "", line: lineAt(starts, from) });
+  return parts;
+}
+
+function pyParts(node, text, starts) {
+  switch (node.type) {
+    case "String":
+    case "FormatString":
+      return pyString(node, text, starts);
+    case "ContinuedString": {
+      const parts = [];
+      for (const kid of significant(node.kids)) {
+        const own = pyParts(kid, text, starts);
+        if (!own) return null;
+        parts.push(...own);
+      }
+      return parts;
+    }
+    case "ParenthesizedExpression": {
+      const inner = significant(node.kids).filter((k) => k.type !== "(" && k.type !== ")");
+      return inner.length === 1 ? pyParts(inner[0], text, starts) : null;
+    }
+    case "BinaryExpression": {
+      const kids = significant(node.kids);
+      if (kids.length !== 3 || kids[1].type !== "ArithOp" || text.slice(kids[1].start, kids[1].end) !== "+") return null;
+      const left = pyParts(kids[0], text, starts);
+      const right = pyParts(kids[2], text, starts);
+      if (!left && !right) return null;
+      return [...(left || [hole]), ...(right || [hole])];
+    }
+    default:
+      return null;
+  }
+}
+
+function pyLiterals(root, text, tick) {
+  const starts = lineStarts(text);
+  const found = [];
+  const walk = (node) => {
+    tick();
+    let parts = null;
+    if (node.py === "Call" && PY_CALLS.test(node.callee)) {
+      const args = node.kids.find((k) => k.type === "ArgList");
+      const first = args && significant(args.kids).find((k) => k.type !== "(");
+      if (first) parts = pyParts(first, text, starts);
+    } else if (node.type === "AssignStatement") {
+      const value = significant(node.kids).at(-1);
+      const own = value && node.kids.length >= 3 ? pyParts(value, text, starts) : null;
+      if (own && startsSql(own)) parts = own;
+    }
+    if (parts) {
+      found.push(parts);
+      return;
+    }
+    for (const kid of node.kids) walk(kid);
+  };
+  walk(root);
+  return found;
+}
+
+// The SQL literals of a file's text, as { literals } in source order, or { literals: [], failed: true } when the file
+// is not JS, TS or Python code or cannot be parsed. `tick` counts the nodes visited (it throws the run's Limit).
+export function sqlStrings(text, file, tick = () => {}) {
+  const js = JS_FILE.test(file);
+  if ((!js && !PY_FILE.test(file)) || !OPENS_SQL.test(text)) return { literals: [] };
+  try {
+    if (js) {
+      const ast = parseJs(text, file);
+      return ast ? { literals: jsLiterals(ast, tick) } : { literals: [], failed: true };
+    }
+    const tree = python.parse(text, tick, (reason) => {
+      throw new Limit(reason);
+    });
+    // A file the parser marks broken could have a literal read as code (python.mjs's header): it is not read.
+    return tree.broken ? { literals: [], failed: true } : { literals: pyLiterals(tree.root, text, tick) };
+  } catch (error) {
+    if (error instanceof Limit) throw error;
+    return { literals: [], failed: true };
+  }
+}

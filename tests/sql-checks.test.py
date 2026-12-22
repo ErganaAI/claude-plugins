@@ -424,6 +424,35 @@ for name, rule, want in (("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), 
     check("quoted body lines: %s reports on line %d" % (name, want), got
           and [m["line"] for r in got for m in r["messages"]] == [want], (p.returncode, p.stdout, p.stderr))
 
+# -- 6 code strings: the SQL literals of JS, TS and Python files, each on its file line -----------------------------
+
+STRINGS = os.path.join(SCRIPTS, "pack-checks", "sql-strings.mjs")
+
+
+def literals(file, text):
+    """The module's literals of `text` as a list of parts: (line, text) or None for an interpolation."""
+    src = os.path.join(TMP, "code-strings.mjs")
+    write(src, "import { sqlStrings } from %s;\nconst [file, text] = JSON.parse(process.argv[2]);\n"
+          "process.stdout.write(JSON.stringify(sqlStrings(text, file)));\n" % json.dumps("file://" + STRINGS))
+    out = sh("node", src, json.dumps([file, text]), cwd=TMP)
+    got = json.loads(out)
+    return [[None if p.get("hole") else (p["line"], p["text"]) for p in lit] for lit in got["literals"]]
+
+
+check("code strings: text(...) in Python, a lowercase statement on the line after the quote",
+      literals("a.py", 'x = 1\ny = text("""\nselect a from t\n""")\n') == [[(2, "\nselect a from t\n")]])
+check("code strings: an f-string's interpolation is a hole and the next piece keeps its line",
+      literals("a.py", 'db.execute(f"select {a}\\n from t")\n') == [[(1, "select "), None, (1, "  from t")]])
+check("code strings: a raw string keeps its backslashes, bytes are not read",
+      literals("a.py", 'execute(r"select \\d")\nexecute(b"select 1")\n') == [[(1, "select \\d")]])
+check("code strings: a sql tagged template in TypeScript, lowercase on the next line",
+      literals("a.ts", "const a = 1;\nawait sql`\nselect * from t where id = ${id}\n`;\n")
+      == [[(2, "\nselect * from t where id = "), None, (3, "\n")]])
+check("code strings: a capital-keyword constant is found, a lowercase one is not",
+      literals("a.ts", 'const Q = "SELECT 1";\nconst q = "select 1";\n') == [[(1, "SELECT 1")]])
+check("code strings: a file without a keyword after a quote or parenthesis is not parsed",
+      literals("a.py", 'print("hello")\n') == [] and literals("a.ts", "foo(selected)\n") == [])
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))
