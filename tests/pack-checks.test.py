@@ -104,7 +104,7 @@ def write(path, text=""):
         f.write(text)
 
 
-def new_repo(upstream=True):
+def new_repo(upstream=True, base_files=None):
     """A checkout with web/ (pnpm) and docs/ (npm) projects, pushed to a bare remote on main, then branched."""
     top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
     bare = top + ".git"
@@ -118,6 +118,8 @@ def new_repo(upstream=True):
     write(os.path.join(top, "docs", "package-lock.json"))
     write(os.path.join(top, "docs", "c.js"), "x\n")
     write(os.path.join(top, ".gitignore"), "ignored.js\n")
+    for rel, text in (base_files or {}).items():
+        write(os.path.join(top, rel), text)
     git(top, "add", "-A")
     git(top, "commit", "-q", "-m", "first")
     git(top, "remote", "add", "origin", bare)
@@ -149,11 +151,12 @@ def coded_check(folders=("web",), **extra):
     return c
 
 
-def run_checks(top, checks, budget=30, session_top="same", env=None, path=FAKE_PATH):
+def run_checks(top, checks, budget=30, session_top="same", env=None, path=FAKE_PATH, **more):
     e = {"PATH": path, "HOME": HOME, "FAKE_LOG": LOG, "GIT_CONFIG_GLOBAL": "/dev/null"}
     e.update(env or {})
     payload = {"top": top, "session_top": top if session_top == "same" else session_top, "checks": checks,
                "budget": budget, "plugin_root": PLUGIN}
+    payload.update(more)
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=e, cwd=top, timeout=budget + 60)
     try:
@@ -1175,6 +1178,104 @@ def probe_states(toml):
 
 check_toml("probe: a pyproject.toml with [tool.ruff] is present", probe_states(True) == [("api", "present")], probe_states(True))
 check("probe without tomllib: no state for the detect file it cannot read", probe_states(False) == [], probe_states(False))
+
+# -- changed lines: a finding on a line the push did not change is sent apart (DR-0484.D1) ---------------------------
+def numbered(n, prefix="line"):
+    return "".join("%s %d\n" % (prefix, i) for i in range(1, n + 1))
+
+
+def lm(line, end=None, rule="r/x"):
+    m = {"ruleId": rule, "message": "m", "severity": 2}
+    if line is not None:
+        m["line"] = line
+    if end is not None:
+        m["endLine"] = end
+    return m
+
+
+def split_run(top, found, **more):
+    """found: {repo path: [eslint messages]}; the fake eslint answers them with exit 1."""
+    reset()
+    data = [{"filePath": os.path.join(top, rel), "messages": ms} for rel, ms in found.items()]
+    env = {"FAKE_RC": "1", "FAKE_OUT": out_file(json.dumps(data)), "FAKE_ERR": out_file("")}
+    p, out = run_checks(top, [eslint_check()], env=env, **more)
+    return out, (out.get("results") or [{}])[0]
+
+
+def lines_of(r, key="findings"):
+    return [f.get("line") for f in r.get(key, [])]
+
+
+top_l = new_repo(base_files={"web/e.ts": numbered(5), "web/big.ts": numbered(40), "web/r.ts": numbered(20, "rename"),
+                             "web/p.ts": numbered(20, "pure"), "web/d.ts": numbered(10, "del")})
+git(top_l, "mv", "web/r.ts", "web/r2.ts")
+git(top_l, "mv", "web/p.ts", "web/p2.ts")
+d_lines = numbered(10, "del").split("\n")
+del d_lines[4]
+commit(top_l, {"web/e.ts": numbered(5).replace("line 3", "edited"),
+               "web/big.ts": numbered(39) + "last changed\n",
+               "web/n.ts": numbered(3, "new"),
+               "web/r2.ts": numbered(20, "rename").replace("rename 10", "renamed ten"),
+               "web/d.ts": "\n".join(d_lines)})
+out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=True)
+check("lines: a finding on a changed line is kept, one on another line goes to older, both counted",
+      out.get("changed_lines") is True and lines_of(r) == [3] and lines_of(r, "older") == [5] and r.get("finding_count") == 1
+      and r.get("older_count") == 1 and r.get("outcome") == "failed", (out, r))
+out, r = split_run(top_l, {"web/big.ts": [lm(i) for i in range(1, 26)] + [lm(40)]}, lines=True)
+check("lines: 25 older findings before one changed: the changed one is kept, 20 older shown, 25 counted",
+      lines_of(r) == [40] and r.get("finding_count") == 1 and len(r.get("older", [])) == 20 and r.get("older_count") == 25, r)
+out, r = split_run(top_l, {"web/n.ts": [lm(2)]}, lines=True)
+check("lines: a new file is all changed", lines_of(r) == [2] and r.get("older_count") == 0, r)
+out, r = split_run(top_l, {"web/r2.ts": [lm(10), lm(3)]}, lines=True)
+check("lines: a rename with an edit: only the edited line is changed", lines_of(r) == [10] and lines_of(r, "older") == [3], r)
+out, r = split_run(top_l, {"web/p2.ts": [lm(4)]}, lines=True)
+check("lines: a pure rename: every finding is older, the result stays failed with no finding",
+      r.get("outcome") == "failed" and r.get("findings") == [] and r.get("finding_count") == 0 and lines_of(r, "older") == [4]
+      and r.get("older_count") == 1, r)
+out, r = split_run(top_l, {"web/d.ts": [lm(3), lm(4), lm(5), lm(6)]}, lines=True)
+check("lines: a deleted line marks the line before and the line after it",
+      lines_of(r) == [4, 5] and lines_of(r, "older") == [3, 6], r)
+out, r = split_run(top_l, {"web/e.ts": [lm(None), lm(5)]}, lines=True)
+check("lines: a finding with no line on a changed file is changed", len(r.get("findings", [])) == 1
+      and "line" not in r["findings"][0] and lines_of(r, "older") == [5], r)
+out, r = split_run(top_l, {"web/e.ts": [lm(1, 5)]}, lines=True)
+check("lines: an ESLint span across a changed line is changed", lines_of(r) == [1] and r.get("older_count") == 0
+      and "_end" not in r["findings"][0] and "endLine" not in r["findings"][0], r)
+out, r = split_run(top_l, {"web/e.ts": [lm(1, 2)]}, lines=True)
+check("lines: a span that misses every changed line is older", r.get("findings") == [] and r.get("older_count") == 1, r)
+top_u = new_repo(base_files={"web/u.ts": numbered(5), "web/é.ts": numbered(5)})
+commit(top_u, {"web/u.ts": numbered(5).replace("line 2", "edited"), "web/é.ts": numbered(5).replace("line 4", "edited")})
+write(os.path.join(top_u, "web", "u.ts"), "added on top\n" + numbered(5).replace("line 2", "edited"))
+out, r = split_run(top_u, {"web/u.ts": [lm(1), lm(3), lm(5)]}, lines=True)
+check("lines: an uncommitted edit counts as changed, line numbers as the tools read them",
+      lines_of(r) == [1, 3] and lines_of(r, "older") == [5], r)
+out, r = split_run(top_u, {"web/é.ts": [lm(4), lm(1)]}, lines=True)
+check("lines: an accented path is read, not a fallback", out.get("changed_lines") is True and lines_of(r) == [4]
+      and lines_of(r, "older") == [1], (out, r))
+plain_out, plain = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]})
+check("no lines key: the output is today's (no changed_lines, no older)", "changed_lines" not in plain_out
+      and "older" not in plain and "older_count" not in plain and lines_of(plain) == [3, 5] and plain.get("finding_count") == 2,
+      (plain_out, plain))
+for odd in (False, "yes", 1):
+    out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=odd)
+    check("lines %r (not true): the output is today's" % (odd,), out == plain_out, (out, plain_out))
+
+top_n = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+sh("git", "init", "-q", "-b", "trunk", top_n)
+write(os.path.join(top_n, "web", "package.json"), "{}")
+write(os.path.join(top_n, "web", "pnpm-lock.yaml"))
+write(os.path.join(top_n, "web", "a.ts"), numbered(5))
+git(top_n, "add", "-A")
+git(top_n, "commit", "-q", "-m", "first")
+out, r = split_run(top_n, {"web/a.ts": [lm(3), lm(5)]}, lines=True)
+check("lines: no base, the changed lines cannot be known: changed_lines false, today's findings, no older",
+      out.get("changed_lines") is False and lines_of(r) == [3, 5] and "older" not in r and "older_count" not in r, (out, r))
+
+top_c = new_repo(base_files={"web/h.ts": numbered(5)})
+commit(top_c, {"web/huge.ts": ("x" * 999 + "\n") * 17500})
+out, r = split_run(top_c, {"web/h.ts": [lm(3)]}, lines=True)
+check("lines: a git output cut at its cap: changed_lines false, today's findings, no older",
+      out.get("changed_lines") is False and lines_of(r) == [3] and "older" not in r, (out, r))
 
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
 import hashlib  # noqa: E402

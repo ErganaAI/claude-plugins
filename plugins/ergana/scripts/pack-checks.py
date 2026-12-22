@@ -67,6 +67,7 @@ the line, nothing of what matched, but an engine 3 finding does confirm that the
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.
 """
 import ast
+import bisect
 import glob
 import json
 import math
@@ -839,24 +840,110 @@ def git(top, args, timeout=20):
     return r.stdout if r.returncode == 0 else None
 
 
-def changed_files(top):
-    """The files the push changes, repo-relative: between the upstream branch (or the merge-base with the default
-    branch) and HEAD, deletions left out, nothing under the ignored folders. With no base, every tracked file."""
+def base_of(top):
+    """The commit the push starts from: the merge-base of HEAD with the upstream branch, else with the default branch.
+    None when there is none."""
     ref = git(top, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     refs = [ref.decode().strip()] if ref and ref.strip() else []
     if not refs:
         head = git(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         refs = ([head.decode().strip()] if head and head.strip() else []) + ["origin/main", "origin/master", "main", "master"]
-    base = None
     for r in refs:
         found = git(top, ["merge-base", r, "HEAD"])
         if found and found.strip():
-            base = found.decode().strip()
-            break
+            return found.decode().strip()
+    return None
+
+
+def changed_files(top, base=False):
+    """The files the push changes, repo-relative: between `base` (base_of(top) when not given) and HEAD, deletions left
+    out, nothing under the ignored folders. With no base, every tracked file."""
+    base = base_of(top) if base is False else base
     raw = git(top, ["diff", "--name-only", "-z", "--diff-filter=ACMRT", base, "HEAD"]) if base else \
         git(top, ["ls-files", "-z"])
     names = sorted(n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n)
     return [n for n in names if not SKIP_DIRS & set(n.split("/"))]
+
+
+def _ranges(spans):
+    """Sorted, merged (starts, ends) of inclusive (first, last) spans."""
+    starts, ends = [], []
+    for a, b in sorted(spans):
+        if ends and a <= ends[-1] + 1:
+            ends[-1] = max(ends[-1], b)
+        else:
+            starts.append(a)
+            ends.append(b)
+    return starts, ends
+
+
+HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def parse_changed_lines(text):
+    """{path: None (every line) or (starts, ends) of the added or changed lines} of a `git diff -U0` text, or None when a
+    path is quoted (the text cannot be read with certainty)."""
+    found, name, spans, hunks, renamed = {}, None, [], False, False
+
+    def close():
+        if name is not None:
+            found[name] = None if not (hunks or renamed) else _ranges(spans)
+
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            close()
+            spans, hunks, renamed, name = [], False, False, None
+            rest = line[len("diff --git "):]
+            if rest.startswith('"') or ' "' in rest:
+                return None
+            if rest.startswith("a/"):
+                rest = rest[2:]
+                n = (len(rest) - 3) // 2
+                if n > 0 and rest[n:n + 3] == " b/" and rest[:n] == rest[n + 3:]:
+                    name = rest[:n]
+        elif line.startswith("@@"):  # a hunk's content lines all start with +, - or a space
+            hunks = True
+            m = HUNK.match(line)
+            if m:
+                c, d = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                spans.append((c, c + d - 1) if d else (c, c + 1))  # a deletion marks the line before and the line after
+        elif hunks:
+            continue
+        elif line.startswith("+++ "):
+            target = line[4:].rstrip("\t")
+            if target.startswith('"'):
+                return None
+            name = target[2:] if target.startswith("b/") else None  # /dev/null: a deleted file, nothing to name
+        elif line.startswith("rename to "):
+            renamed = True
+            target = line[len("rename to "):]
+            if target.startswith('"'):
+                return None
+            name = target
+    close()
+    return found
+
+
+def changed_lines(top, base, files, timeout):
+    """{path: None (every line) or (starts, ends)} of the lines the push adds or changes since `base`, or None
+    when they cannot be known: the diff failed, timed out, was cut at its cap, or names a quoted path."""
+    # the working tree against the base: the tools read the working tree, so uncommitted edits count as changed
+    argv = ["git", "-C", top, "-c", "core.quotePath=false", "--literal-pathspecs", "diff", "-U0", "-M", "--text",
+            "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"] + files
+    code, out, _err, timed_out, cut = run(argv, top, timeout)
+    if code != 0 or timed_out or cut:
+        return None
+    return parse_changed_lines(out)
+
+
+def in_changed(finding, lines):
+    """Whether a finding (file, line, _end) touches a line the push changed. What cannot be placed counts as changed."""
+    path, line = finding.get("file"), finding.get("line")
+    if path not in lines or lines[path] is None or line is None:
+        return True
+    starts, ends = lines[path]
+    i = bisect.bisect_right(starts, finding.get("_end") or line) - 1
+    return i >= 0 and ends[i] >= line
 
 
 def load_packs():
@@ -939,14 +1026,14 @@ def command(check, manager, files, tool=None):
 
 
 def run(argv, cwd, timeout, given=None):
-    """(exit code, stdout, stderr, timed out) of argv in cwd, with no shell, in its own process group, cut at 1 MB.
-    `given` (bytes) is written to its stdin, else stdin is empty. The exit code is None when the program does not
-    exist."""
+    """(exit code, stdout, stderr, timed out, cut) of argv in cwd, with no shell, in its own process group, with its
+    output cut at a cap (cut: whether stdout or stderr was). `given` (bytes) is written to its stdin, else stdin is
+    empty. The exit code is None when the program does not exist."""
     try:
         p = subprocess.Popen(argv, cwd=cwd, env=child_env(), stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError:
-        return None, "", "", False
+        return None, "", "", False, False
     if given is not None:
         def feed():
             try:
@@ -955,7 +1042,7 @@ def run(argv, cwd, timeout, given=None):
             except (OSError, ValueError):
                 pass
         threading.Thread(target=feed, daemon=True).start()
-    boxes = ([], [])
+    boxes, cuts = ([], []), []
 
     def pump(stream, box, cap):
         kept = bytearray()
@@ -964,6 +1051,8 @@ def run(argv, cwd, timeout, given=None):
                 chunk = stream.read(65536)
                 if not chunk:
                     break
+                if len(chunk) > cap - len(kept):
+                    cuts.append(True)
                 if len(kept) < cap:
                     kept += chunk[:cap - len(kept)]
         except (OSError, ValueError):
@@ -987,14 +1076,14 @@ def run(argv, cwd, timeout, given=None):
     for t in threads:
         t.join(2)
     out, err = ((b[0] if b else b"").decode("utf-8", "replace") for b in boxes)
-    return p.returncode, out, err, timed_out
+    return p.returncode, out, err, timed_out, bool(cuts)
 
 
 UNCONFIGURED = "no matching configuration was supplied"
 
 
 def eslint_entries(data):
-    """(entries, not_linted) of an ESLint JSON result: entries are (path, rule id, line, message, fatal), one per message;
+    """(entries, not_linted) of an ESLint JSON result: entries are (path, rule id, line, message, fatal, end line), one per message;
     not_linted is True when some file had no configuration (its only message says so: it is left out) and no file was
     linted. None when the data is not that JSON."""
     if not isinstance(data, list):
@@ -1010,12 +1099,13 @@ def eslint_entries(data):
             continue
         linted += 1
         for m in messages:
-            entries.append((entry.get("filePath"), m.get("ruleId"), m.get("line"), m.get("message"), m.get("fatal") is True))
+            entries.append((entry.get("filePath"), m.get("ruleId"), m.get("line"), m.get("message"), m.get("fatal") is True,
+                            m.get("endLine")))
     return entries, bool(unconfigured and not linted)
 
 
 def ruff_entries(data):
-    """(entries, False) of Ruff's JSON list: (filename, code, location.row, message, fatal) per entry, fatal (and with no
+    """(entries, False) of Ruff's JSON list: (filename, code, location.row, message, fatal, end_location.row) per entry, fatal (and with no
     rule id, so never a finding) when the code is invalid-syntax or missing. None when the data is not that JSON."""
     if not isinstance(data, list):
         return None
@@ -1025,14 +1115,15 @@ def ruff_entries(data):
             continue
         code = entry.get("code")
         fatal = not isinstance(code, str) or not code or code == "invalid-syntax"
-        location = entry.get("location")
+        location, end_location = entry.get("location"), entry.get("end_location")
         entries.append((entry.get("filename"), None if fatal else code,
-                        location.get("row") if isinstance(location, dict) else None, entry.get("message"), fatal))
+                        location.get("row") if isinstance(location, dict) else None, entry.get("message"), fatal,
+                        end_location.get("row") if isinstance(end_location, dict) else None))
     return entries, False
 
 
 def squawk_entries(data):
-    """(entries, False) of Squawk's JSON list: (file, rule_name, line + 1, message, fatal) per entry (Squawk counts lines
+    """(entries, False) of Squawk's JSON list: (file, rule_name, line + 1, message, fatal, None) per entry (Squawk counts lines
     from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing. None when the data
     is not that JSON."""
     if not isinstance(data, list):
@@ -1045,7 +1136,8 @@ def squawk_entries(data):
         fatal = not isinstance(rule, str) or not rule or rule == "syntax-error"
         line = entry.get("line")
         entries.append((entry.get("file"), None if fatal else rule,
-                        line + 1 if isinstance(line, int) and not isinstance(line, bool) else None, entry.get("message"), fatal))
+                        line + 1 if isinstance(line, int) and not isinstance(line, bool) else None, entry.get("message"), fatal,
+                        None))
     return entries, False
 
 
@@ -1065,7 +1157,7 @@ def findings_of(kind, text, top, folder, rules):
         return None
     entries, not_linted = read
     found, fatal = [], False
-    for path, rule, line, message, is_fatal in entries:
+    for path, rule, line, message, is_fatal, end in entries:
         fatal = fatal or is_fatal
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
@@ -1076,6 +1168,8 @@ def findings_of(kind, text, top, folder, rules):
                 item["file"] = os.path.relpath(real, top).replace(os.sep, "/")
         if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 10000000:
             item["line"] = line
+            if isinstance(end, int) and not isinstance(end, bool) and line < end <= 10000000:
+                item["_end"] = end  # for judge's split by changed lines: never leaves the script
         found.append(item)
     return found, fatal, not_linted
 
@@ -1090,44 +1184,76 @@ def run_eslint(check, folder, top, files, deadline):
     lead = ["yarn", "node"] if pnp else ["node"] if find_tool(top, folder, os.path.join("node_modules", ".bin", "eslint")) \
         else None
     if lead:
-        code, out, err, timed_out = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
+        code, out, err, timed_out, _cut = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
                                         json.dumps({"rules": check["rules"]}).encode())
         if code != 3 or timed_out:
             return code, out, err, timed_out, []
-    code, out, err, timed_out = run(command(check, manager, files), folder, deadline - time.monotonic())
+    code, out, err, timed_out, _cut = run(command(check, manager, files), folder, deadline - time.monotonic())
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
 
-def judge(check, code, out, err, top, folder):
-    """(outcome, findings, finding_count) of a finished run: the count is after the rule filter, before the cap."""
+def judge(check, code, out, err, top, folder, lines=None):
+    """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
+    the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
+    count are those on changed lines, older and older_count the others; older is None when the lines are not known."""
+    def failed(found):
+        found = found[:MAX_COUNT]
+        if lines is None:
+            return "failed", clean(found[:MAX_FINDINGS]), len(found), None, 0
+        changed = [f for f in found if in_changed(f, lines)]
+        older = [f for f in found if not in_changed(f, lines)]
+        return "failed", clean(changed[:MAX_FINDINGS]), len(changed), clean(older[:MAX_FINDINGS]), len(older)
+
     if code is None or code == 127:
-        return "tool_missing", [], 0
+        return "tool_missing", [], 0, None, 0
     if check["kind"] in ("coded", "pattern"):
         if code == 0:
-            return "passed", [], 0
+            return "passed", [], 0, None, 0
         if code == 1:
             read = findings_of("eslint_json", out, top, folder, [])
             found = read[0] if read else []
             if check["kind"] == "pattern":  # the check's id, the file and the line: nothing of what matched
-                found = [dict({k: v for k, v in f.items() if k in ("file", "line")}, rule_id=check["check_id"], message="")
-                         for f in found]
+                found = [dict({k: v for k, v in f.items() if k in ("file", "line", "_end")}, rule_id=check["check_id"],
+                              message="") for f in found]
             # a crash exits 1 too: never a refusal
-            return ("failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)) if found else ("error", [], 0)
-        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0
+            return failed(found) if found else ("error", [], 0, None, 0)
+        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
     read = findings_of(check["result"], out, top, folder, check["rules"]) if code in (0, 1) else None
     if read is not None:
         found, fatal, not_linted = read
         if code == 1 and found:
-            return "failed", found[:MAX_FINDINGS], min(len(found), MAX_COUNT)
+            return failed(found)
         # a parse error is no pass; nothing linted is no tool
-        return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0
-    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0
+        return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0, None, 0
+    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0, None, 0
+
+
+def clean(findings):
+    """The findings without the fields that never leave the script."""
+    return [{k: v for k, v in f.items() if k != "_end"} for f in findings]
 
 
 def deepest(folders, name):
     """The deepest of the repo-relative `folders` (`.` for the root) that holds the file `name`, or None."""
     held = [f for f in folders if f == "." or name.startswith(f + "/")]
     return max(held, key=lambda f: 0 if f == "." else len(f) + 1) if held else None
+
+
+def budget_seconds(payload):
+    budget = payload.get("budget")
+    return float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0 else 0.0
+
+
+def changed_lines_of(top, base, files, budget, capped):
+    """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
+    or None with no base or no way to know."""
+    if base is None:
+        return None
+    deleted = []
+    if not capped:
+        raw = git(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, "HEAD"])
+        deleted = [n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n]
+    return changed_lines(top, base, files + deleted, min(10, budget / 4))
 
 
 def run_all(payload):
@@ -1140,12 +1266,19 @@ def run_all(payload):
         return {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
-    files = changed_files(top)
+    asked = time.monotonic()
+    base = base_of(top)
+    files = changed_files(top, base)
     known = {}
     home = {f: nearest_project(top, f, known) for f in files}
     if len(files) > MAX_FILES:
         files = files[:MAX_FILES]
         notes.append("capped")
+    lines = None
+    if payload.get("lines") is True and files:
+        # the diff's time is nobody's: it never marks a check timed out nor the budget exhausted
+        lines = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
+        deadline += time.monotonic() - asked
     patterns = 0
     for raw in checks:
         check = valid(raw)
@@ -1196,12 +1329,15 @@ def run_all(payload):
             if check["tool"] == "eslint" and check["kind"] == "tool":
                 code, out, err, timed_out, unrun = run_eslint(check, folder, top, mine, deadline)
             else:
-                code, out, err, timed_out = run(command(check, manager_of(folder, top), mine, tool), folder, left, given)
+                code, out, err, timed_out, _cut = run(command(check, manager_of(folder, top), mine, tool), folder, left, given)
             if timed_out:
                 result["outcome"] = "timed_out"
                 exhausted = True
             else:
-                result["outcome"], result["findings"], result["finding_count"] = judge(check, code, out, err, top, folder)
+                result["outcome"], result["findings"], result["finding_count"], older, older_count = judge(
+                    check, code, out, err, top, folder, lines)
+                if older is not None:
+                    result["older"], result["older_count"] = older, older_count
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
                 if code is not None:
@@ -1211,7 +1347,10 @@ def run_all(payload):
                 break
         if exhausted:
             break
-    return {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
+    answer = {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
+    if payload.get("lines") is True:
+        answer["changed_lines"] = lines is not None
+    return answer
 
 
 def main():
