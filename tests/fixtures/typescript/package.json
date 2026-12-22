@@ -1,0 +1,9 @@
+{
+  "name": "typescript-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The typescript package the Tailwind coded checks and their parity cases run against (tests/npm_fixture.py: npm ci --ignore-scripts).",
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

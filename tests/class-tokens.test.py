@@ -4,12 +4,11 @@ pack-checks/class-tokens.mjs through
 pack-checks/pattern-engine.mjs, and its grammar in pack-checks.py, with a real `node`:
 
     python3 tests/class-tokens.test.py
-    TAILWIND_TS=<a typescript package folder> python3 tests/class-tokens.test.py    (also the parity cases)
 
 Each condition finds its bad fixture and passes its good twin; only class-value positions give tokens; a limit hit is
 exit 2 with no finding; every malformed rule runs nothing; no output carries a token of the code (fuzz). The parity
 cases run the Tailwind pack's data rules (TAILWIND4_RULES) next to their scripts (pack-checks/tailwind-*.mjs, which
-need the folder's `typescript`) on the pack's bench cases (tests/fixtures/class-tokens/<item>/, copied from the
+need the folder's `typescript`, installed pinned from tests/fixtures/typescript by tests/npm_fixture.py) on the pack's bench cases (tests/fixtures/class-tokens/<item>/, copied from the
 server's bench/tailwind4/cases): the same findings, as (file, line) sets.
 """
 import importlib.util
@@ -23,6 +22,8 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import npm_fixture  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
 ENGINE = os.path.join(SCRIPTS, "pack-checks", "pattern-engine.mjs")
@@ -209,6 +210,7 @@ bad_rules = {
     "a non-boolean present": rule(jsx(classes=[{"token": {"utility": ["a"]}, "present": "no"}])),
     "a relation nested in a relation": rule(jsx(parent={"classes": [tok(utility=["a"])], "parent": {"classes": [tok(utility=["a"])]}})),
     "a jsx matcher in a relation": rule(jsx(later={"classes": [tok(utility=["a"])], "jsx": {}})),
+    "an absent token in an attr matcher's classes": rule({"attr": {"classes": [{"token": {"utility": ["a"]}, "present": False}]}}, 5),
     "a relation without classes": rule(jsx(earlier={"present": False})),
     "a rule past 32768 characters": rule(jsx(classes=[tok(utility=["x" * 190 + str(i) for i in range(200)])])),
 }
@@ -304,11 +306,24 @@ capped = run(far, probe5, limit=60)
 check("e5 limits: a budget hit in the ancestor walk exits 2 with no finding", capped.returncode == 2 and capped.stdout == "", capped)
 
 import time  # noqa: E402
-huge = folder({"a.tsx": 'export const J = () => <p className="w-[%s] x-[a%sb] y-[%s" />;\n' % ("1" * 400000, "_" * 400000, "9." * 200000)})
+huge = folder({"a.tsx": 'export const J = () => <p className="w-[%s] x-[a%sb] y-[%s]" />;\n' % ("1" * 400000, "_" * 400000, "9." * 200000)})
 t0 = time.time()
 slow = run(huge, rule({"attr": {"classes": [tok(value={"units": {"some": ["px"]}, "names": {"some": ["zz"]}})]}}, 5))
 check("e5 facts: a 400 KB bracketed value is read in linear time (V3)", slow.returncode == 0 and time.time() - t0 < 5,
       (slow.returncode, time.time() - t0, slow.stderr[:200]))
+
+many = folder({"a.tsx": 'export const J = () => <p className="w-[%s]" />;\n' % ",".join("n%d" % i for i in range(1000))})
+names = rule(jsx(classes=[tok(value={"names": {"some": ["zz"]}})]), 5)
+check("e5 limits: a value's names count against the budget", run(many, names, limit=200).returncode == 2
+      and run(many, names, limit=2000).returncode == 0, (run(many, names, limit=200), run(many, names, limit=2000)))
+
+# the names charged never depend on where the matching token sits: `some` stopping at it spends no fewer ticks
+others = " ".join("w-[%s]" % ",".join("m%d_%d" % (j, i) for i in range(100)) for j in range(5))
+hit = "w-[%s]" % ",".join(["zz"] + ["k%d" % i for i in range(100)])
+first, last = (folder({"a.tsx": 'export const J = () => <p className="%s" />;\n' % c}) for c in (hit + " " + others, others + " " + hit))
+names_at = [(lim, run(first, names, limit=lim).returncode, run(last, names, limit=lim).returncode) for lim in range(50, 2000, 50)]
+check("e5 limits: the matching token's place never changes the names charged", all(a == b for _, a, b in names_at)
+      and {a for _, a, _ in names_at} == {1, 2}, names_at)
 
 E5 = jsx(classes=[tok(root=["text"], value={"has_space": True})])
 check("grammar: an engine 5 facts rule is valid", pc.pattern_ok(rule(E5, 5)) and pc.pattern_ok(rule(jsx(classes=[CQ], ancestor=NEAR), 5))
@@ -448,10 +463,9 @@ TAILWIND5_RULES = {
 }
 TAILWIND4_RULES.update(TAILWIND5_RULES)
 
-ts = os.environ.get("TAILWIND_TS")
-if not ts:
-    print("skip parity: TAILWIND_TS (a typescript package folder) is not set; the scripts need it")
-else:
+TS_DIR = npm_fixture.install("typescript", check, os.path.join(TMP, "ts"))
+if TS_DIR:
+    ts = os.path.join(TS_DIR, "node_modules", "typescript")
     for item, (script, r) in TAILWIND4_RULES.items():
         check("parity: %s's rule is valid (%d characters)" % (item, len(json.dumps(r))), pc.pattern_ok(r))
         for role in ("bad", "good"):
