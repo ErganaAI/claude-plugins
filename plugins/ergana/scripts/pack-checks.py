@@ -58,7 +58,7 @@ of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less 
 and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
 (children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
 of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
-.sql files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
+.sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
 a count), looks for nodes inside it (has, lacks, with `same` pairs of values) and for others in the file or the folder
 (also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A finding carries the
@@ -157,7 +157,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 8 is the one engine of language "vue": a .vue single-file component or .html in-DOM template read as
 #: JSX-shaped elements, its scripts as statements and its style blocks' element selectors (DR-0459.D1,
 #: pack-checks/vue.mjs's header), with jsx's self_closing and the selector matcher on vue only.
-#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files (sql-engine.mjs's header).
+#: Engine 9 is the one engine of language "sql": PostgreSQL's parse tree on .sql files and on the SQL strings of JS, TS and
+#: Python files (sql-engine.mjs's header); a rule's files.extensions says which of them a check reads.
 #: Engine 10 is the one engine of language "python": .py and .pyi files on the embedded @lezer/python parser
 #: (pack-checks/python.mjs's header), with decorator and attr blocks; a Python rule of engine 1 keeps this script's
 #: stdlib ast (pattern mode).
@@ -183,7 +184,7 @@ MAX_LIST = 200
 MAX_ENTRIES = 20  # literals and names in the whole rule, and the length of each list of the value grammar (V1)
 MAX_SAFE = 2 ** 53 - 1
 LANGUAGES = {"js": (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"), "python": (".py", ".pyi"),
-             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"), "sql": (".sql",)}
+             "css": (".css", ".scss", ".less", ".vue"), "vue": (".vue", ".html"), "sql": (".sql", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py")}
 TEXT_OPS = ("equals", "prefix", "suffix", "contains", "word", "word_prefix")
 #: Tuples, not sets: a served value that is a list or a table is refused, never an unhashable crash.
 KINDS = {"js": ("none", "true", "false", "string", "function", "local_function_or_import"),
@@ -1157,7 +1158,9 @@ def run_all(payload):
             continue
         pattern = check["kind"] == "pattern"
         # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
+        # (an sql check routes each file as its language's own checks do: .py by folder, the rest by package.json)
         ruff = check["tool"] == "ruff" or (pattern and check["rule"]["language"] == "python")
+        py_sql = pattern and check["rule"]["language"] == "sql"
         extensions = CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
             if pattern else EXTENSIONS[check["tool"]]
         pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
@@ -1171,7 +1174,8 @@ def run_all(payload):
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
             here = name.strip("/") or "."
             mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
-                    and (deepest(pack_folders, f) if ruff else home.get(f)) in ((here,) if ruff else (None, here))]
+                    and ((deepest(pack_folders, f) == here) if ruff or (py_sql and f.lower().endswith(LANGUAGES["python"]))
+                         else home.get(f) in (None, here))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if not mine:
                 continue
