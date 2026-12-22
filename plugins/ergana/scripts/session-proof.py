@@ -9,7 +9,7 @@ A record per session, in $XDG_STATE_HOME/ergana/sessions/<session id> (0600 in 0
 the workspace, the Claude process's pid and start time, the boot id, the pid namespace, the host id, and `process`, the
 sha256 of host|boot|ns|pid|start. Only that hash and the session ids leave the machine. At start this session's record is
 written, every other record of the same workspace is judged, and one session_process call (through ergana-hook.py)
-stores this session's process and declares the sessions whose process ended, at most 20, oldest first:
+stores this session's process and declares the sessions whose process ended, at most 20, newest first:
 
   another workspace: not judged;            older than 30 days: deleted, whatever its workspace, never sent;
   no trusted process list (ps missing, or this session's own Claude not in it): nothing written, nothing sent;
@@ -254,7 +254,7 @@ def start(hook, sid, owner, slug):
         return
     now = time.time()
     others = sorted(((s, r) for s, r in records(now).items() if s != sid and r["workspace"] == slug),
-                    key=lambda e: e[1]["at"])
+                    key=lambda e: e[1]["at"], reverse=True)  # newest first: records the server keeps refusing never crowd out new ones
     table = lookup([owner] + sorted({r["pid"] for _, r in others} - {owner}))
     if table is None or owner not in table:
         log("start: no trusted process list")

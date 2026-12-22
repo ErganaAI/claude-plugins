@@ -315,8 +315,8 @@ now = time.time()
 for i in range(21):
     put("s%02d" % i, 200 + i, at=now - 1000 + i)
 run("start")
-check("21 records: 20 sent, oldest first", [s for s, _ in ended() or []] == ["s%02d" % i for i in range(20)], srv.calls)
-check("21 records: the newest waits for the next start", "s20" in records() and "s00" not in records(), records())
+check("21 records: 20 sent, newest first", [s for s, _ in ended() or []] == ["s%02d" % i for i in range(20, 0, -1)], srv.calls)
+check("21 records: the oldest waits for the next start", "s00" in records() and "s20" not in records(), records())
 
 fresh()
 os.makedirs(SESSIONS)
