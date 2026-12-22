@@ -73,9 +73,14 @@ of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sq
 .sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
 a count), looks for nodes inside it (has, lacks, with `same` and `differs` pairs of values) and for others in the file
-or the folder (also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A pushed file
-the SQL engine cannot parse (another dialect, psql's :VAR) is skipped with the note `unparsed`; the check is an error
-only when none of its files parsed. A finding carries the
+or the folder (also, unless), and may narrow the files (where); the grammar is in sql-engine.mjs's header. A `differs`
+pair holds only when both paths hold a value and none of one is one of the other's; when the engine cannot tell (a value
+missing, a list position past the end, a node missing) the test is false, so an unknown never reports. A path may end
+in an integer step, a list position (0 the first, -1 the last). `name` reads only name fields (relname, colname,
+conname... and `newname`, the new name of a RENAME) and the qualified-name lists of functions, types and domains, never a
+literal. A function or DO body in sql or plpgsql is parsed and its statements are searched too; a body in another
+language is opaque text (parsed false, no statements). A pushed file the SQL engine cannot parse (another dialect,
+psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
 values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a push.

@@ -50,8 +50,12 @@
 //   K     [step...]: a field name or node type walked into, a list on the way walked item by item; or an integer i,
 //         the item at position i of a list there (0 the first, -1 the last; none when the list is shorter, nothing
 //         on a value that is not a list)
-//   S     lib/strings.mjs's matcher, on names only: a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS)
-//         or in [L, "String", "sval"], L a name list (SQL_NAME_LISTS), integer steps aside
+//   S     lib/strings.mjs's matcher, on names only: a path ending in a name field (pack-checks.py's SQL_NAME_FIELDS:
+//         relname, schemaname, catalogname, colname, conname, idxname, indexname, policy_name, trigname, rulename,
+//         rolename, typname, defname, name, refname, accessMethod and newname, the new name of a RENAME) or in
+//         [L, "String", "sval"], L a name list (SQL_NAME_LISTS: funcname, names, defnames, typeName, domainname, the
+//         qualified names of functions, types and domains), integer steps aside. A string literal (A_Const) is never a
+//         name: its value is read only by `in`, exact equality.
 // When the engine cannot tell (a value missing on either side of a `differs` pair, a position past a list's end, the
 // path's node missing), the test is false: `differs` is refused in lacks and unless, so an unknown never reports. An
 // `unless` over the folder that finds nothing is unknown, so false, when a .sql file of the folder cannot be read.
