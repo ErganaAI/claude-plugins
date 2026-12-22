@@ -841,6 +841,66 @@ got = sorted((os.path.relpath(c["cwd"], topq2), [a for a in c["args"][6:]]) for 
 check("ruff: folders . and api: api/x.py goes to api only, the rest (a.py, a workspace member's, a nested package's) to .",
       got == [(".", ["a.py", "libs/m/z.py", "web/w.py"]), ("api", ["x.py"])], (got, out))
 
+# a Ruff check with a rule_filter that would pass reads the resolved settings of its changed files (`--show-settings`) and
+# answers tool_missing when no changed file enables a rule of the filter; the fake answers that call from FAKE_SET_*
+FAKE_RUFF = FAKE.replace(
+    '[ -n "$FAKE_SLEEP" ]',
+    'case " $* " in *" --show-settings "*)\n[ -n "$FAKE_SET_SLEEP" ] && sleep "$FAKE_SET_SLEEP"\n'
+    '[ -n "$FAKE_SET_OUT" ] && cat "$FAKE_SET_OUT"\nexit "${FAKE_SET_RC:-0}";;\nesac\n[ -n "$FAKE_SLEEP" ]')
+assert FAKE_RUFF != FAKE
+
+
+def settings_out(*codes):
+    return "Resolved settings for: \"/x/web/x.py\"\n\n# Linter Settings\nlinter.exclude = []\nlinter.rules.enabled = [\n" \
+           + "".join("\tsome-rule (%s),\n" % c for c in codes) + "]\nlinter.rules.should_fix = [\n]\n"
+
+
+topf = new_repo()
+commit(topf, {"web/x.py": "x = 1\n", "web/y.pyi": "y: int\n", "web/sub/z.py": "z = 1\n"})
+write(os.path.join(topf, "web", ".venv", "bin", "ruff"), FAKE_RUFF)
+os.chmod(os.path.join(topf, "web", ".venv", "bin", "ruff"), 0o755)
+SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
+
+
+def settings_calls():
+    return [c for c in calls() if "--show-settings" in c["args"]]
+
+
+def fake_filtered(settings, rc="0", rule_filter=("FAST002",), main="[]", main_rc="0", **env):
+    reset()
+    e = {"FAKE_OUT": out_file(main), "FAKE_RC": main_rc, "FAKE_SET_OUT": out_file(settings), "FAKE_SET_RC": rc}
+    e.update(env)
+    p, out = run_checks(topf, [ruff_check(rule_filter=list(rule_filter))], env=e)
+    return (out.get("results") or [{}])[0], out
+
+
+r, out = fake_filtered(settings_out("FAST001", "FAST002"))
+c = settings_calls()
+check("ruff rule_filter: the settings are read with the exact command line, cwd the pack's folder, one call once the rule is found",
+      r.get("outcome") == "passed" and len(c) == 1 and c[0]["args"] == SETTINGS + ["sub/z.py"] and c[0]["cwd"] == os.path.join(topf, "web"),
+      (calls(), r))
+r, out = fake_filtered(settings_out("E501"))
+c = settings_calls()
+check("ruff rule_filter: one settings call per folder of the changed files while the rule is not found, then tool_missing",
+      r.get("outcome") == "tool_missing" and [x["args"] for x in c] == [SETTINGS + ["sub/z.py"], SETTINGS + ["x.py"]], (calls(), r))
+r, out = fake_filtered(settings_out("E501"), rc="2")
+check("ruff rule_filter: settings exiting non-zero count as run: passed", r.get("outcome") == "passed", (r, out))
+for name, body in {"empty": "", "another version's output": "Resolved settings for: x\nlinter.rules = [E501]\n"}.items():
+    r, out = fake_filtered(body)
+    check("ruff rule_filter: settings exiting 0 with no rule list (%s) is tool_missing, never a pass" % name,
+          r.get("outcome") == "tool_missing", (r, out))
+r, out = fake_filtered("", rule_filter=(), )
+check("ruff: without a rule_filter no settings are read", r.get("outcome") == "passed" and settings_calls() == [], (calls(), r))
+r, out = fake_filtered(settings_out("E501"), main=ruff_json(("FAST002", "x.py", 1, "m")), main_rc="1")
+check("ruff rule_filter: a failed run reads no settings", r.get("outcome") == "failed" and settings_calls() == [], (calls(), r))
+t0 = time.monotonic()
+reset()
+p, out = run_checks(topf, [ruff_check(rule_filter=["FAST002"])], budget=2,
+                    env={"FAKE_OUT": out_file("[]"), "FAKE_SET_SLEEP": "20", "FAKE_SET_OUT": out_file(settings_out("FAST002"))})
+r = (out.get("results") or [{}])[0]
+check("ruff rule_filter: the settings call runs out of the time left: timed_out and the budget exhausted",
+      r.get("outcome") == "timed_out" and out.get("time_budget_exhausted") is True and time.monotonic() - t0 < 15, (r, out))
+
 # -- real Ruff 0.17.3 (pip --require-hashes --only-binary, linked as the project's .venv/bin/ruff) -------------------
 RUFF_DIR = os.path.join(TMP, "ruff-tools")
 pip = subprocess.run([sys.executable, "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--target", RUFF_DIR,
@@ -882,6 +942,56 @@ if RUFF_OK:
     commit(topw, {"api/routes.py": "def broken(:\n"})
     r = ruff_run(topw)
     check("real Ruff: a file Ruff cannot parse is error", r.get("outcome") == "error", r)
+
+    # a rule_filter the project's own configuration never enables is tool_missing (the settings are read with the real Ruff)
+    FASTIC = "from fastapi import APIRouter, Depends\n\nrouter = APIRouter()\n\n\ndef dep():\n    return 1\n\n\n" \
+             "@router.get('/')\nasync def read(x: int = Depends(dep)):\n    return x\n"
+
+    def ruff_repo(config, files):
+        top = new_repo()
+        write(os.path.join(top, ".gitignore"), ".venv\n")
+        for rel, text in config.items():
+            write(os.path.join(top, rel), text)
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "tooling")
+        git(top, "push", "-q", "-u", "origin", "feat/x")
+        os.makedirs(os.path.join(top, "api", ".venv", "bin"))
+        os.symlink(os.path.join(RUFF_DIR, "bin", "ruff"), os.path.join(top, "api", ".venv", "bin", "ruff"))
+        commit(top, files)
+        return top
+
+    def filtered_run(top):
+        p, out = run_checks(top, [ruff_check(folders=["api"], rule_filter=["FAST002"])], path=REAL_PATH, budget=120)
+        return (out.get("results") or [{}])[0]
+
+    def lint(*lines):
+        return '[project]\nname = "api"\n\n[tool.ruff.lint]\n' + "".join(l + "\n" for l in lines)
+
+    ANNOTATED = FASTIC.replace("x: int = Depends(dep)", "x: Annotated[int, Depends(dep)]").replace(
+        "from fastapi", "from typing import Annotated\n\nfrom fastapi")
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["E"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: a project that selects only E gives tool_missing", r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: FAST selected, Depends as a default fails with FAST002",
+          r.get("outcome") == "failed" and (r.get("findings") or [{}])[0].get("rule_id") == "FAST002", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]')}, {"api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: FAST selected, the Annotated form passes", r.get("outcome") == "passed", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": '[project]\nname = "api"\n\n[tool.ruff]\nextend = "../base.toml"\n',
+                                "base.toml": '[lint]\nselect = ["FAST"]\n'}, {"api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: FAST selected by extend of a parent file counts", r.get("outcome") == "passed", r)
+    nested = {"api/pyproject.toml": lint('select = ["FAST"]'), "api/sub/ruff.toml": '[lint]\nselect = ["E"]\n'}
+    r = filtered_run(ruff_repo(nested, {"api/sub/n.py": "n = 1\n"}))
+    check("real Ruff, rule_filter: a nested ruff.toml without FAST gives tool_missing for its file alone",
+          r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo(nested, {"api/sub/n.py": "n = 1\n", "api/routes.py": ANNOTATED}))
+    check("real Ruff, rule_filter: the same nested file beside a file of the parent's config passes (judged across the files)",
+          r.get("outcome") == "passed", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]', 'ignore = ["FAST002"]')}, {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: FAST002 ignored by the project gives tool_missing", r.get("outcome") == "tool_missing", r)
+    r = filtered_run(ruff_repo({"api/pyproject.toml": lint('select = ["FAST"]', 'per-file-ignores = {"routes.py" = ["FAST002"]}')},
+                               {"api/routes.py": FASTIC}))
+    check("real Ruff, rule_filter: a per-file ignore of the changed file stays the project's choice: passed",
+          r.get("outcome") == "passed", r)
 
 # -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
 def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):

@@ -45,7 +45,12 @@ the config's when it is empty), and the React, TypeScript and RGAA packs' `ergan
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
 config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
-(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; Squawk
+(ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
+with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
+until every rule is found) lists the rules the project's configuration enables, and a rule enabled for no changed file is
+`tool_missing` (the project's configuration decides its own scope, a per-file ignore included); a call that exits non-zero
+counts as run, one that exits 0 with no `linter.rules.enabled` list (another Ruff version's) is `tool_missing`, and one that
+runs out of the time left is `timed_out`; Squawk
 (squawk_json; `--reporter json`, the changed .sql files glob-escaped) from `node_modules/.bin/squawk` in the pack's
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
@@ -155,6 +160,9 @@ CODED = {"tailwind-theme-top-level": TW_CSS,
          "tailwind-no-preprocessor": TW_PRE, "tailwind-no-resolve-config": TW_JS}
 ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css")
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
+RUFF_SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
+RUFF_ENABLED = re.compile(r"^linter\.rules\.enabled = \[\n(.*?)^\]", re.M | re.S)
+RUFF_CODE = re.compile(r"\(([A-Za-z0-9_-]+)\)\s*,?\s*$", re.M)
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
 SQUAWK_EXTENSIONS = (".sql",)
@@ -1285,6 +1293,32 @@ def run_eslint(check, folder, top, files, deadline):
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
 
+def ruff_unrun(check, tool, folder, files, deadline):
+    """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
+    run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
+    it, stopping once every rule is found) lists the rules enabled for that file as `linter.rules.enabled`. A call that
+    exits non-zero (a file Ruff skips, a configuration it cannot read) counts as run, as ESLint's unreadable configs do;
+    one that exits 0 without that list (another Ruff version's output) proves nothing."""
+    unrun = set(check["rules"])
+    firsts = {}
+    for f in files:
+        firsts.setdefault(posixpath.dirname(f), f)
+    for f in firsts.values():
+        code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
+        if timed_out:
+            return unrun, True
+        if code is None:
+            continue
+        if code != 0:
+            return set(), False
+        block = RUFF_ENABLED.search(out)
+        if block:
+            unrun -= set(RUFF_CODE.findall(block.group(1)))
+        if not unrun:
+            break
+    return unrun, False
+
+
 def judge(check, code, out, err, top, folder, lines=None):
     """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
     the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
@@ -1595,6 +1629,14 @@ def run_all(payload):
                     check, code, out, err, top, folder, lines)
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
+                if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":
+                    # a rule the project's Ruff enables for no changed file did not run, as with ESLint below
+                    unrun, timed_out = ruff_unrun(check, tool, folder, mine, deadline)
+                    if timed_out:
+                        result["outcome"], result["findings"], result["finding_count"] = "timed_out", [], 0
+                        result.pop("older", None)
+                        result.pop("older_count", None)
+                        exhausted = True
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
                 if code is not None:
