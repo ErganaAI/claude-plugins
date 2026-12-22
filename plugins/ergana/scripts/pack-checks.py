@@ -9,7 +9,17 @@
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
-stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped"]}
+stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped"],
+         "changed_lines": bool, only when stdin has "lines": true}
+
+Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
+(`git -c core.quotePath=false --literal-pathspecs diff -U0 -M --text --no-relative --no-color --no-ext-diff
+--no-textconv <base> -- <changed + deleted files>`, bounded at min(10 s, budget / 4) and 16 MB of output) says which
+lines the push adds or changes. A pure deletion marks the lines either side, a pure rename has no changed line, a
+file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
+as changed. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
+`older_count`. When the lines are unknown (no base, git fails, times out or is cut, a quoted path), `changed_lines`
+is false and the output is as before: every finding in `findings`, no `older`.
 
 The server's answer is data, never a command: this script alone builds each command line, from the templates
 below, one per (tool, result kind) or coded check, with `--` before the file list. A check that names anything
