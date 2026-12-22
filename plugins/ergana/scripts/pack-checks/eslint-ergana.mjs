@@ -8,12 +8,11 @@
 //
 // It imports nothing: the caller passes eslint-plugin-react-hooks, @eslint-react/eslint-plugin, ESLint's builtinRules
 // (eslint/use-at-your-own-risk), @typescript-eslint/eslint-plugin and eslint-plugin-jsx-a11y, the project's own.
-// ergana/button-has-associated-label reads 5 levels deep (control-has-associated-label's depth) unless its options
-// say otherwise. unbound-method-outside-expect
-// reads types (typescript-eslint's unbound-method does): it is built only when typeChecked says the files it runs on
-// have a typed config (parserOptions.projectService or project). A wrapper whose upstream rule is absent (a plugin not
-// given, an older version without that rule, no type information) is left out of the plugin, so its id is unknown and
-// the check that names it reports it as not run, never as passed.
+// ergana/button-has-associated-label reads 5 levels deep (control-has-associated-label's depth) unless its options say
+// otherwise. unbound-method-outside-expect reads types (typescript-eslint's unbound-method does): it is built only when
+// typeChecked says the files it runs on have a typed config (parserOptions.projectService or project). A wrapper whose
+// upstream rule is absent (a plugin not given, an older version without that rule, no type information) is left out of
+// the plugin, so its id is unknown and the check that names it reports it as not run, never as passed.
 
 // Some rules fire on more than their items cover, so each is wrapped to report only there (a
 // rule's own options cannot). The wrapper holds a rule's reports until the whole file is read,
@@ -299,9 +298,20 @@ const attrValue = (opening, name) =>
   opening.attributes.find((a) => a.type === "JSXAttribute" && a.name?.name === name)?.value?.value;
 const hasAttr = (opening, names) =>
   opening.attributes.some((a) => a.type === "JSXAttribute" && listed(names, a.name?.name));
+// The element's type as jsx-a11y reads it: the project's settings may map a component to an element
+// (components: { Button: "button" }) or name a prop that sets it (polymorphicPropName: "as").
+const elementType = (opening, context) => {
+  const settings = context.settings?.["jsx-a11y"] ?? {};
+  let type = opening.name?.name;
+  const as = settings.polymorphicPropName ? attrValue(opening, settings.polymorphicPropName) : undefined;
+  if (typeof as === "string" && (!Array.isArray(settings.polymorphicAllowList) || settings.polymorphicAllowList.includes(type)))
+    type = as;
+  const map = settings.components;
+  return map && typeof type === "string" && Object.hasOwn(map, type) ? map[type] : type;
+};
 // Criterion 11.9's buttons: a link's name is 6.2's anchor-has-content.
-const isButton = (opening) => {
-  const tag = opening.name?.name;
+const isButton = (opening, context) => {
+  const tag = elementType(opening, context);
   if (tag === "button" || attrValue(opening, "role") === "button") return true;
   return tag === "input" && listed(["button", "submit", "reset", "image"], attrValue(opening, "type"));
 };
@@ -695,7 +705,7 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
     // control-has-associated-label on buttons only, reading 5 levels deep unless told otherwise.
     "button-has-associated-label": [
       withDefaults(a11y["control-has-associated-label"], { depth: 5 }),
-      (d) => isButton(d.node) && !filledElsewhere(d.node),
+      (d, context) => isButton(d.node, context) && !filledElsewhere(d.node),
     ],
   };
   const rules = {};

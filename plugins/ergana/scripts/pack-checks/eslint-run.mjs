@@ -116,7 +116,9 @@ async function main() {
       typescriptEslint: (await registered(tsConfig, "@typescript-eslint", "@typescript-eslint/eslint-plugin", load)) ??
         (await load("typescript-eslint"))?.plugin, // the meta package, under pnpm the only one the folder resolves
       typeChecked: typed.size > 0,
-      jsxA11y: await registered(config, "jsx-a11y", "eslint-plugin-jsx-a11y", load),
+      // from the first changed file's config that registers it: a project may register it for JSX files only
+      jsxA11y: await registered([...targets.values()].find((c) => c.plugins?.["jsx-a11y"]) ?? config, "jsx-a11y",
+        "eslint-plugin-jsx-a11y", load),
     });
     const built = ours.filter((id) => Object.hasOwn(ergana.rules, id.slice(7)));
     const errors = (ids) => Object.fromEntries(ids.map((id) => [id, "error"]));

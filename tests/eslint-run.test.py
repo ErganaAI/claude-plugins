@@ -295,6 +295,42 @@ ids = subprocess.run(["node", "--input-type=module", "-e", "import { erganaPlugi
                       % json.dumps(os.path.join(os.path.dirname(RUNNER), "eslint-ergana.mjs"))],
                      capture_output=True, text=True)
 check("erganaPlugin() without jsxA11y builds no RGAA wrapper, as before", ids.stdout.strip() == "[]", ids)
+ids = subprocess.run(["node", "--input-type=module", "-e", "import { erganaPlugin } from %s;\nimport a from %s;\n"
+                      "console.log(JSON.stringify(Object.keys(erganaPlugin({ jsxA11y: a }).rules).sort()))"
+                      % (json.dumps(os.path.join(os.path.dirname(RUNNER), "eslint-ergana.mjs")),
+                         json.dumps(os.path.join(MODULES, "eslint-plugin-jsx-a11y", "lib", "index.js")))],
+                     capture_output=True, text=True)
+check("erganaPlugin({ jsxA11y }) builds the nine RGAA wrappers",
+      ids.stdout.strip() == json.dumps(sorted(r[7:] for r in RGAA)).replace(", ", ","), ids)
+
+# jsx-a11y installed, not registered: the folder's own; registered for .tsx files only and absent from the folder (a
+# shared config's dependency): taken from the .tsx file's config, though the .ts file comes first
+A11Y_IMPORT = "import jsxA11y from %s;\n" % json.dumps(os.path.join(MODULES, "eslint-plugin-jsx-a11y", "lib", "index.js"))
+IMG = "export const I = () => <img src=\"a.png\" />;\n"
+unregistered = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": A11Y.replace(
+    ", jsxA11y.flatConfigs.recommended", "")})
+change(unregistered, "web/b.tsx", IMG)
+r = run_rules(unregistered, ["ergana/alt-text"])
+check("jsx-a11y installed but not registered: the folder's own builds the wrappers",
+      r.get("outcome") == "failed" and found_in(r) == [("web/b.tsx", 1)], r)
+tsx_only = repo(without("eslint-plugin-jsx-a11y"), extra={"web/eslint.config.mjs": A11Y_IMPORT + (
+    "import tseslint from 'typescript-eslint';\nexport default [{files: ['**/*.{ts,tsx}'], languageOptions: "
+    "{parser: tseslint.parser}}, {...jsxA11y.flatConfigs.recommended, files: ['**/*.tsx']}];\n")})
+change(tsx_only, "web/a.ts", "export const a = 1;\n")
+change(tsx_only, "web/b.tsx", IMG)
+r = run_rules(tsx_only, ["ergana/alt-text"])
+check("jsx-a11y registered for .tsx files only: taken from that file's config, not the .ts file's",
+      r.get("outcome") == "failed" and found_in(r) == [("web/b.tsx", 1)], r)
+
+# the project's jsx-a11y settings: a component mapped to a button, or made one by its polymorphic prop, is a button
+mapped = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": A11Y.replace(
+    "jsxA11y.flatConfigs.recommended]", "jsxA11y.flatConfigs.recommended, {settings: {'jsx-a11y': "
+    "{components: {Button: 'button'}, polymorphicPropName: 'as'}}}]")})
+change(mapped, "web/b.tsx", "export const B = () => (\n  <>\n    <Button />\n    <Box as=\"button\" />\n"
+       "    <Box as=\"div\" />\n  </>\n);\n")
+r = run_rules(mapped, ["ergana/button-has-associated-label"])
+check("button-has-associated-label reads the project's jsx-a11y settings (components, polymorphicPropName)",
+      r.get("outcome") == "failed" and found_in(r) == [("web/b.tsx", 3), ("web/b.tsx", 4)], r)
 
 
 def old_eslint(nm):
