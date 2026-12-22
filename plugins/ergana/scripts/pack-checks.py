@@ -1085,7 +1085,8 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
-        if by_message and rule in by_message and not any(names(i, item["message"]) for i in by_message[rule]):
+        ids = (by_message or {}).get(item["rule_id"])  # the rule id as the server reads it, cut
+        if ids is not None and not any(names(i, item["message"]) for i in ids):
             continue
         if isinstance(path, str) and path:
             real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
