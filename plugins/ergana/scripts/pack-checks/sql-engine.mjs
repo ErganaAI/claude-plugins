@@ -1,9 +1,10 @@
 // The pattern engine's SQL language (DR-0456.D1, DR-0459.D1): it runs a check the server serves as data, a rule of a
-// closed grammar, on the .sql files a push changes and the SQL strings of its JS, TS and Python files (sql-strings.mjs),
+// closed grammar, on the .sql files a push changes and the SQL strings of its code files (sql-strings.mjs),
 // with PostgreSQL's own parser (libpg_query 18, vendored as
 // vendor/libpg-query.cjs and .wasm, run by Node's WebAssembly: nothing installed, nothing fetched).
 //
-//   node sql-engine.mjs -- <file>...      run by pack-checks.py in the checked folder, files relative to it
+//   node sql-engine.mjs -- <file>...      one check, in the checked folder, files relative to it
+//   node sql-engine.mjs                   a push's checks, stdin {"jobs": [...]}: run by pack-checks.py (end of file)
 //
 // stdin: {"check_id": <the check's id>, "rule": <the rule, already validated by pack-checks.py's _sql_node_ok()>}. The
 // rule is never an argument. A finding carries the check's id, the file and the line, never what matched, and an error
@@ -25,7 +26,8 @@
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
-//   E     ".sql" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" | ".py"  (a code file: its SQL strings)
+//   E     ".sql" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" | ".vue" | ".py" | ".go" | ".java" | ".kt" | ".kts"
+//         | ".rb" | ".php" | ".cs"  (a code file: its SQL strings)
 //   R     {node: Q, outermost?: bool, once?: bool}
 //   P     {name: S} | {segment: S} | {has: Q} | {lacks: Q} | {not: P} | {all: [P]} | {any: [P]}
 //   Q     {node: N} | {any: [Q]}
@@ -42,20 +44,22 @@
 //   K     [key...]: field names and node types walked into, a list on the way walked item by item
 //   S     lib/strings.mjs's matcher, on names only
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
-// inside it; else its statement's first line after blanks and comments. Exit 1 with findings (ESLint's JSON shape), 0
-// with none, 2 on an error (a limit hit, the parser failing, a pushed file it cannot read and no finding).
+// inside it; else its statement's first line after blanks and comments. Its end line (endLine): the line before the
+// next line of its statement holding a node, else the statement's last line, blank and comment lines left out. Exit 1
+// with findings (ESLint's JSON shape), 0 with none, 2 on an error (a limit hit, the parser failing, a pushed file it cannot read and no finding).
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { str } from "./lib/strings.mjs";
-import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader } from "./lib/files.mjs";
+import { Limit, MAX_NODES, SKIP, dotted, enter, fail, finish, folder, realOrNull, reader } from "./lib/files.mjs";
 import { sqlStrings } from "./sql-strings.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_DEPTH = 2;
-const reads = reader({ fileBytes: 5 * 1024 * 1024, files: 5000, bytes: 50 * 1024 * 1024 });
-
+const LIMITS = { fileBytes: 5 * 1024 * 1024, files: 5000, bytes: 50 * 1024 * 1024 };
+// A check's own budgets and caches: run() starts them anew for each check.
+let reads = reader(LIMITS);
 let visited = 0;
 const spend = () => {
   if (++visited > MAX_NODES) throw new Limit("node budget");
@@ -155,10 +159,10 @@ function* nodes(value, inline = false) {
   }
 }
 
-const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|py)$/;
+const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|vue|py|go|java|kt|kts|rb|php|cs)$/;
 const readable = (p) => p.endsWith(".sql") || CODE_FILE.test(p);
 
-const parsed = new Map();
+let parsed = new Map();
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
 // those of its SQL strings (sql-strings.mjs); a code file its own parser cannot read counts as unparsed, like a .sql
 // file PostgreSQL refuses (DR-0432.D1).
@@ -174,6 +178,7 @@ function info(real) {
       found = codeFacts(text, real);
     }
   }
+  if (found) found.text = text;
   parsed.set(real, found);
   return found;
 }
@@ -183,12 +188,13 @@ function info(real) {
 function codeFacts(text, real) {
   const { literals, failed } = sqlStrings(text, real, spend);
   if (failed) return null;
-  const found = { roots: [], lines: new Map() };
+  const found = { roots: [], lines: new Map(), ends: new Map(), starts: new Map() };
   for (const parts of literals) {
     const one = literal(parts);
     if (!one) continue;
     for (const raw of one.roots) found.roots.push(raw);
     for (const [node, n] of one.lines) found.lines.set(node, n);
+    for (const [raw, n] of one.ends) found.ends.set(raw, n);
   }
   return found;
 }
@@ -287,12 +293,22 @@ function fileLines(bytes) {
 
 function facts(bytes, stmts, lineAt) {
   const lines = new Map();
+  const ends = new Map();
   for (const raw of stmts) {
-    lines.set(raw, lineAt(skipBlank(bytes, raw.stmt_location || 0)));
+    const from = raw.stmt_location || 0;
+    lines.set(raw, lineAt(skipBlank(bytes, from)));
+    ends.set(raw, lineAt(lastByte(bytes, from, raw.stmt_len ? from + raw.stmt_len : bytes.length)));
     place(raw.stmt, (o) => o, 0, lines, lineAt);
     attachBody(raw, bytes, (o) => o, lines, lineAt, 0);
   }
-  return { roots: stmts, lines };
+  return { roots: stmts, lines, ends, starts: new Map() };
+}
+
+// The offset of a statement's last byte before `to`, blanks and semicolons left out.
+// ponytail: a comment after the file's last statement still counts as part of it (its end line reaches further).
+function lastByte(bytes, from, to) {
+  while (to > from + 1 && (bytes[to - 1] <= 32 || bytes[to - 1] === 59)) to--;
+  return to - 1;
 }
 
 // The first byte at or after `at` that is not white space or a comment.
@@ -687,6 +703,26 @@ function line(f, obj, raw) {
   return first === Infinity ? f.lines.get(raw) : first;
 }
 
+// A node's last line: the line before the next line of its statement that holds a located node after its own last one,
+// or its statement's last line when none does, blank and comment lines before it left out. Lines made only of keywords (ON DELETE CASCADE, FOR UPDATE, a closing
+// parenthesis) thus belong to the node before them, so a push that changes any line of a finding counts it as changed
+// (DR-0484.D1).
+function lastLine(f, obj, raw) {
+  let last = line(f, obj, raw);
+  for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) last = Math.max(last, f.lines.get(o));
+  if (!f.starts.has(raw)) {
+    const found = new Set();
+    for (const [, o] of nodes(raw.stmt, true)) if (f.lines.has(o)) found.add(f.lines.get(o));
+    f.starts.set(raw, [...found].sort((a, b) => a - b));
+  }
+  const next = f.starts.get(raw).find((n) => n > last);
+  let end = next ? next - 1 : Math.max(last, f.ends.get(raw) || last);
+  // ponytail: blank and `--` lines are left out, a /* */ comment's lines are not
+  f.rows ||= f.text.split("\n");
+  while (end > last && /^\s*(--.*)?$/.test(f.rows[end - 1] || "")) end--;
+  return end;
+}
+
 function run(rule, files) {
   const name = rule.files.name ? str(rule.files.name) : () => true;
   const where = (rule.where || []).map(predicate);
@@ -709,13 +745,45 @@ function run(rule, files) {
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
-    const seen = new Set();
-    for (const [o, raw] of found) seen.add(line(f, o, raw));
+    const seen = new Map(); // a finding's line: its last line, the largest of the nodes found on it
+    for (const [o, raw] of found) {
+      const n = line(f, o, raw);
+      seen.set(n, Math.max(seen.get(n) || n, lastLine(f, o, raw)));
+    }
     if (seen.size) {
-      results.push({ filePath: real, messages: [...seen].map((n) => ({ ruleId: null, severity: 2, line: n })) });
+      const messages = [...seen].map(([n, end]) => ({ ruleId: null, severity: 2, line: n, endLine: end }));
+      results.push({ filePath: real, messages });
     }
   }
   return { results, unparsed };
+}
+
+// One check on its files: { code, out, err } as the engine's exit code, stdout and stderr (the header's).
+function check(input, files) {
+  reads = reader(LIMITS);
+  visited = 0;
+  parsed = new Map();
+  all = null;
+  pushedCode = [];
+  if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
+    return { code: 2, out: "", err: "no file given" };
+  }
+  if (!input || typeof input !== "object") return { code: 2, out: "", err: "error: no rule on stdin" };
+  const id = typeof input.check_id === "string" ? input.check_id : "pattern";
+  let outcome;
+  try {
+    outcome = run(input.rule, files);
+  } catch (error) {
+    // The parser may be left broken (a trap, its heap limit): the next check starts a new one.
+    pg = null;
+    // A fixed text: a message from the parser or the runtime may quote the code.
+    return { code: 2, out: "", err: error instanceof Limit ? "capped: limit" : error instanceof RangeError ? "capped: depth" : "error: engine" };
+  }
+  for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
+  if (!outcome.results.length && outcome.unparsed) {
+    return { code: 2, out: "", err: "error: " + outcome.unparsed + " file(s) the parser cannot read" };
+  }
+  return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err: "" };
 }
 
 let input;
@@ -724,17 +792,23 @@ try {
 } catch {
   fail("error: no rule on stdin");
 }
-const dash = process.argv.indexOf("--");
-const files = dash === -1 ? [] : process.argv.slice(dash + 1);
-if (!files.length) fail("no file given");
-const id = typeof input.check_id === "string" ? input.check_id : "pattern";
-let outcome;
-try {
-  outcome = run(input.rule, files);
-} catch (error) {
-  // A fixed text: a message from the parser or the runtime may quote the code.
-  fail(error instanceof Limit ? "capped: limit" : error instanceof RangeError ? "capped: depth" : "error: engine");
+if (input && Array.isArray(input.jobs)) {
+  // A push's SQL checks, one process for all (the parser starts once): stdin {"jobs": [{check_id, rule, folder,
+  // files}...]}, each a check in its folder (an absolute path); stdout one JSON line {code, out, err} a check, in
+  // order, written as each ends, so a crash of the process keeps the answers before it. Exit 0.
+  for (const job of input.jobs) {
+    let answer;
+    try {
+      enter(job.folder);
+      answer = check(job, job.files);
+    } catch {
+      answer = { code: 2, out: "", err: "error: engine" };
+    }
+    fs.writeSync(1, JSON.stringify(answer) + "\n");
+  }
+  process.exit(0);
 }
-for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
-if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
-finish(JSON.stringify(outcome.results) + "\n", outcome.results.length ? 1 : 0);
+const dash = process.argv.indexOf("--");
+const answer = check(input, dash === -1 ? [] : process.argv.slice(dash + 1));
+if (answer.err) process.stderr.write(answer.err + "\n");
+finish(answer.out, answer.code);
