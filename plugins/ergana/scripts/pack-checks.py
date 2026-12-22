@@ -35,7 +35,7 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`.
 
-Pattern checks (kind pattern, engines 1 to 10): a rule of a closed grammar, served as data with its pack, that this plugin's
+Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor) and on Python (language python, engine 10: pack-checks/python.mjs reads .py and .pyi files with
 the embedded @lezer/python parser, blocks call, import, identifier, decorator and attr), pack-checks/vue.mjs on
@@ -163,7 +163,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 10 is the one engine of language "python": .py and .pyi files on the embedded @lezer/python parser
 #: (pack-checks/python.mjs's header), with decorator and attr blocks; a Python rule of engine 1 keeps this script's
 #: stdlib ast (pattern mode).
-ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+#: Engine 11 is engine 7 plus descendant on a JSX element (an element written between its tags, at any depth) and
+#: calls_only on a JSX attribute (an inline function that only calls listed names): pattern-engine.mjs's descends()
+#: and callsOnly().
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -409,7 +412,8 @@ def _node_ok(q, lang, d, eng):
         if not _shape(a, (), ("tag", "tag_last", "tag_import", "attrs", "spread") + (("self_closing",) if vue else ())
                       + (CLASS_KEYS if lang == "js" and eng >= 2 else ())
                       + (("ancestor",) if lang == "js" and eng >= 5 else ())
-                      + (("children", "attr_value") if lang == "js" and eng >= 7 else ())) \
+                      + (("children", "attr_value") if lang == "js" and eng >= 7 else ())
+                      + (("descendant",) if lang == "js" and eng >= 11 else ())) \
                 or not _flag(a.get("self_closing", False)):
             return False
         if a.get("children", "none") not in CHILDREN or not _flag(a.get("attr_value", True)):
@@ -418,8 +422,13 @@ def _node_ok(q, lang, d, eng):
                 or not all(_relation_ok(a[k], eng) for k in ("parent", "earlier", "later") if k in a) \
                 or ("ancestor" in a and not _relation_ok(a["ancestor"], eng, stop=True)):
             return False
-        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if lang == "js" and eng >= 4 else ())) \
-            and s(x["name"]) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
+        inside = a.get("descendant")
+        if "descendant" in a and not (_shape(inside, ("node",), ("present",)) and _flag(inside.get("present", True))
+                                       and _node_ok(inside["node"], lang, d + 1, eng) and _jsx_only(inside["node"])):
+            return False
+        attr = lambda x: _shape(x, ("name",), ("present", "value", "value_not", "is") + (("client_prop",) if lang == "js" and eng >= 4 else ())
+                                + (("calls_only",) if lang == "js" and eng >= 11 else ())) \
+            and s(x["name"]) and ("calls_only" not in x or s(x["calls_only"])) and _flag(x.get("present", True)) and x.get("value", "none") in kinds \
             and x.get("value_not", "none") in kinds and ("is" not in x or _value(x["is"], 1)) \
             and x.get("client_prop", "unread") in CLIENT_PROP  # noqa: E731
         ti = a.get("tag_import")

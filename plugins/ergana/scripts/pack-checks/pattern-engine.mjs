@@ -29,7 +29,7 @@
 // it is given (the push's); other files are read only to decide about those.
 //
 // The grammar (pack-checks.py's valid() refuses anything else; engine 6's, language "css", is in stylesheets.mjs's header):
-//   rule    {engine: 1-5 or 7, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
+//   rule    {engine: 1-5, 7 or 11, language: "js", files: {extensions: [...], name?: S}, where?: [P...], report: R}
 //           | {engine: 8, language: "vue", files: {extensions: [".vue"|".html"...], name?: S}, where?: [P...], report: R}
 //           | {engine: 10, language: "python", files: {extensions: [".py"|".pyi"...], name?: S}, where?: [P...], report: R}
 //   R       {node: Q, outermost?: bool, once?: bool, pairs?: (with a jsx node, or any of jsx) {dirs: ["parent_children"|"parent"|"children"...],
@@ -39,14 +39,15 @@
 //           | {importers: {depth: 0-4, reaches: P, through?: P}}
 //   Q       {call: {callee: S, args?: [G]}} | {jsx: {tag?: S, tag_last?: S, tag_import?: {from: S, name: S}, attrs?: [A],
 //            spread?: bool, classes?: [C], parent?: R, earlier?: R, later?: R, ancestor?: R5, children?: "none"|"text" (engine 7),
-//            attr_value?: bool (engine 7)}} | {fragment: {}} |
+//            attr_value?: bool (engine 7), descendant?: {node: Q, present?: bool} (engine 11, Q of jsx only)}}
+//            | {fragment: {}} |
 //            {attr: {name?: S, tag?: S, value?: K, is?: V, classes?: [C] (engine 5)}} | {child: {value: K}}
 //           | {identifier: {name: S, free?: bool}} | {import: {from: S, bindings?: bool}} | {export_from: {}}
 //           | {directive: S} | {heritage: {}} | {property: {name: [names], is?: V}} | {any: [Q]}
 //           | {selector: {element: S, scoped?: bool}}                                  (vue only, engine 8)
 //           jsx's self_closing?: bool (vue only, engine 8): the tag written <x/> (true) or not (false)
 //   A       {name: S, present?: bool, value?: K, value_not?: K, is?: V, client_prop?: "unread"|"few_fields" (engine 4,
-//           clientProp())}
+//           clientProp()), calls_only?: S (engine 11, callsOnly())}
 //   V, G    the value matchers (a literal, a kind, an object's properties, not, any) and the conditions on a call's
 //           arguments (an index, present, is): grammar, equality, three-valued matching (a spread hides what it may
 //           hold, so it never reports) and limits in pattern-values.mjs's header.
@@ -71,6 +72,9 @@
 // jsx node (tag as written), `:x` the attribute x, `v-bind="o"` a spread, any other directive the attribute
 // v-<name>[:<arg>] (@click is v-on:click, a dynamic argument is []), `{{ e }}` an expression child; scripts are the
 // program's statements; modules, importers, pairs, identifier free and the local_function_or_import kind are refused.
+// Engine 11 is engine 7 plus, on a jsx node, an element written between its tags, at any depth (descendant, present
+// false for none; descends()), and, on an attribute, an inline function that does nothing but call methods S names
+// (calls_only; callsOnly()): both read the tree's shape and names, never a text or a value.
 import fs from "node:fs";
 import path from "node:path";
 import * as values from "./pattern-values.mjs";
@@ -297,6 +301,63 @@ function some3(parts, run) {
   return values.or3(seen);
 }
 
+// ---- engine 11: an element written inside another, and a handler that only calls listed names ----
+// Whether an element written between n's tags, at any depth (in an expression too: {on && <input />}, a .map's
+// arrow), matches `match`. Only this file's code is read: what a component tag renders is not. Three-valued: one
+// that matches decides true; else one the matcher cannot decide (an attribute a spread may override) leaves it
+// unknown (null).
+function descends(n, match, f) {
+  let hit = false;
+  for (const c of n.children) {
+    walk(c, (x, p, k) => {
+      if (hit === true) return false;
+      if (x.type === "JSXElement") {
+        const r = match(x, p, k, f);
+        if (r === true || (r === null && hit === false)) hit = r;
+      }
+      return hit !== true;
+    }, n, "children");
+    if (hit === true) break;
+  }
+  return hit;
+}
+
+const isCall = (n) => n.type === "CallExpression" || n.type === "OptionalCallExpression";
+const calleeName = (c) => (c.type === "Identifier" ? c.name
+  : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
+    c.property.type === "Identifier" ? c.property.name : "");
+// What a called object or an argument may be for the call to stay the handler's only effect: names, members and
+// literals, through a type cast (its type is not read). A nested call, an assignment, a new, an await, a function:
+// never only.
+const INERT = new Set(["Identifier", "ThisExpression", "MemberExpression", "OptionalMemberExpression", "TSNonNullExpression",
+  "StringLiteral", "NumericLiteral", "BooleanLiteral", "NullLiteral", "ObjectExpression", "ObjectProperty", "PrivateName"]);
+const CASTS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion"]);
+function inert(node) {
+  tick();
+  if (CASTS.has(node.type)) return inert(node.expression);
+  if (!INERT.has(node.type)) return false;
+  for (const [c, k] of children(node)) if (!TYPE_KEYS.has(k) && !inert(c)) return false;
+  return true;
+}
+// Whether an attribute's value is an inline function whose body does nothing but call methods `name` holds, each call
+// on names, members and literals only: (e) => e.stopPropagation(), () => { ref.current?.focus(); }. A named
+// handler (onClick={go}), a declaration, a condition, any other statement, or a parameter that is not a plain name
+// (a default runs on every call) is not.
+// `fn` is the attribute's value as pattern-values.mjs's jsxValue gives it (a container's expression).
+function callsOnly(fn, name) {
+  if (!isFunction(fn) || !fn.params.every((p) => p.type === "Identifier")) return false;
+  const body = fn.body;
+  const steps = body.type === "BlockStatement" ? body.body.map((s) => (s.type === "ExpressionStatement" ? s.expression : null)) : [body];
+  return steps.length > 0 && steps.every((e) => {
+    tick();
+    if (!e || !isCall(e) || !name(calleeName(e.callee))) return false;
+    // A method call only: a bare call (focus()) may be a local function of the same name that does anything.
+    const c = e.callee;
+    return (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && inert(c.object) &&
+      e.arguments.every(inert);
+  });
+}
+
 // ---- node matchers: a compiled query is (node, parent, key, facts) -> true, false or null (unknown) ----
 // Unknown is what the engine cannot see: a call's argument behind a spread, a JSX attribute's value a later spread
 // may override, an object property under a later spread (pattern-values.mjs). Only true reports.
@@ -312,12 +373,7 @@ function query(q) {
       const callee = str(arg.callee);
       const given = "args" in arg ? values.args(arg.args, tally) : null;
       return (n) => {
-        if (n.type !== "CallExpression" && n.type !== "OptionalCallExpression") return false;
-        const c = n.callee;
-        const name = c.type === "Identifier" ? c.name
-          : (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") && !c.computed &&
-            c.property.type === "Identifier" ? c.property.name : "";
-        if (!callee(name)) return false;
+        if (!isCall(n) || !callee(calleeName(n.callee))) return false;
         return given ? given(n) : true;
       };
     }
@@ -326,11 +382,17 @@ function query(q) {
       const last = arg.tag_last && str(arg.tag_last);
       const from = arg.tag_import && str(arg.tag_import.from);
       const imported = arg.tag_import && str(arg.tag_import.name);
-      const attrs = (arg.attrs || []).map((a) => ({ name: str(a.name), present: a.present !== false, value: a.value,
-        not: a.value_not, is: "is" in a ? values.value(a.is, tally) : null,
-        prop: a.client_prop }));
+      // calls_only reads the value like `is` does: the last attribute of its name decides, and a later spread may
+      // override it (unknown).
+      const attrs = (arg.attrs || []).map((a) => {
+        const is = "is" in a ? values.value(a.is, tally) : null;
+        const only = "calls_only" in a ? str(a.calls_only) : null;
+        return { name: str(a.name), present: a.present !== false, value: a.value, not: a.value_not, prop: a.client_prop,
+          is: only ? (v) => values.and3([callsOnly(v, only), is ? is(v) : true]) : is };
+      });
       const classes = classTokens.compile(arg, tick);
       const inValue = "attr_value" in arg ? arg.attr_value : null;
+      const inside = arg.descendant ? { node: query(arg.descendant.node), present: arg.descendant.present !== false } : null;
       return (n, p, k, f) => {
         if (n.type !== "JSXElement") return false;
         const o = n.openingElement;
@@ -361,6 +423,11 @@ function query(q) {
           f.elements ??= classTokens.elementTable(f.ast.program, children, tick);
           const e = f.elements.get(n);
           if (!e || !classes(e)) return false;
+        }
+        if (inside) {
+          const d = descends(n, inside.node, f);
+          if (d === null) unknown = true;
+          else if (d !== inside.present) return false;
         }
         return unknown ? null : true;
       };
