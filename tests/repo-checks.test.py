@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """repo-checks.py: the list of a repository's own checks, read from the merged default branch only, never
-given to a shell, and each check's command with the changed files it receives (DR-0491.D1):
+given to a shell, each check's command with the changed files it receives (DR-0491.D1), and the run of them on
+an agent's commit, through ergana-hook.py, with the person's yes (DR-0490.D1, DR-0492.D1):
     python3 tests/repo-checks.test.py
 """
 import json
 import os
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "plugins", "ergana", "scripts", "repo-checks.py")
@@ -138,6 +145,9 @@ class Reader(unittest.TestCase):
         self.assertEqual((result["state"], result["checks"]), ("unknown", []))
         self.assertEqual(len(result["lines"]), 1)
         self.assertIn("git remote set-head origin -a", result["lines"][0])
+        write(top, ".ergana", "workspace = acme\n")
+        self.assertEqual(self.read(top)["lines"], [])
+        write(top, ".ergana", MERGED)
         git(top, "remote", "remove", "origin")
         result = self.read(top)
         self.assertEqual((result["state"], result["lines"]), ("unknown", []))
@@ -252,6 +262,588 @@ class Reader(unittest.TestCase):
         ran = subprocess.run([sys.executable, "-I", SCRIPT, top], capture_output=True, text=True, cwd=self.root)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(json.loads(ran.stdout)["checks"][0]["name"], "lint")
+
+
+HOOK = os.path.join(os.path.dirname(SCRIPT), "ergana-hook.py")
+ALLOW = {"en": "Allow this commit", "fr": "Autoriser ce commit"}
+# The sample repository's check: a file saying FAIL fails it, SLOW never ends (with a child of its own), NOISE
+# prints what a missing program would; the control file (outside the repository) makes any run slow.
+CHECK = """import os, subprocess, sys, time
+log = os.environ["CHECK_LOG"]
+with open(log, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+text = "".join(open(p).read() for p in sys.argv[1:])
+with open(log + ".env", "w") as f:
+    f.write("\\n".join(sorted(os.environ)))
+if "SLOW" in text or os.path.exists(log + ".slow"):
+    child = subprocess.Popen(["sleep", "300"])
+    with open(log + ".pids", "a") as f:
+        f.write("%d\\n%d\\n" % (os.getpid(), child.pid))
+    time.sleep(300)
+if "NOISE" in text:
+    print("error TS2307: Cannot find module 'x'")
+    print("sh: tsc: not found")
+    sys.exit(2)
+if "FAIL" in text:
+    print("LINT-BROKEN in " + " ".join(sys.argv[1:]))
+    sys.exit(1)
+"""
+
+
+def check_lines(name="lint", command=None, files="**/*.py"):
+    command = command or "%s check.py {files}" % sys.executable
+    return "check.%s = %s\ncheck.%s.files = %s\n" % (name, command, name, files)
+
+
+class Stub:
+    """An /mcp server: answers `text` after `delay` seconds."""
+
+    def __init__(self):
+        self.text, self.delay, self.calls = "", 0, 0
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                stub.calls += 1
+                stub.released.wait(stub.delay)
+                body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                                   "result": {"content": [{"type": "text", "text": stub.text}]}}).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+        self.released = threading.Event()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.released.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:  # a zombie nobody has reaped yet is not a process left running
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+class Commit(unittest.TestCase):
+    """A commit of the agent's runs the merged checks (DR-0490.D1, DR-0492.D1). The numbers are the task's cases."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = os.path.realpath(temporary.name)
+        self.stub = Stub()
+        self.addCleanup(self.stub.close)
+        self.home = os.path.join(self.root, "home")
+        self.data = os.path.join(self.root, "data")
+        self.log = os.path.join(self.root, "check.log")
+        self.lang = "en_US.UTF-8"
+        self.calls = 0
+        secrets = os.path.join(self.home, ".config", "ergana", self.stub.origin.split("//")[1].replace(":", "_"))
+        os.makedirs(secrets)
+        write(secrets, "acme", json.dumps({"access": "T", "refresh": "R", "expires_at": int(time.time()) + 3600,
+                                           "origin": self.stub.origin}))
+        self.addCleanup(self.kill_left)
+
+    def kill_left(self):
+        for pid in self.pids():
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    def repo(self, checks=None, name="repo"):
+        ergana = "workspace = acme\n" + (check_lines() if checks is None else checks)
+        top = repository(self.root, name, ergana)
+        write(top, "check.py", CHECK)
+        write(top, "a.py", "ok\n")
+        write(top, "b.py", "ok\n")
+        commit(top)
+        git(top, "push", "-q", "origin", "main")
+        reader = load()
+        reader["changed_line"](reader["read"](top, top), self.data)  # the list was seen here before
+        return top
+
+    def env(self, top):
+        return {"PATH": os.environ["PATH"], "HOME": self.home, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+                "ERGANA_ORIGIN": self.stub.origin, "LANG": self.lang, "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1", "CLAUDE_PROJECT_DIR": top, "CLAUDE_PLUGIN_DATA": self.data,
+                "ERGANA_COMMIT_WAIT": "2", "CHECK_LOG": self.log, "ERGANA_SECRET": "x"}
+
+    def argv(self, timeout):
+        return [sys.executable, "-I", HOOK, "before_edit", str(timeout), "agent_type=.agent_type",
+                "agent_id=.agent_id", "command=.tool_input.command"]
+
+    def payload(self, top, command, session="s1", **more):
+        return json.dumps(dict({"session_id": session, "cwd": top, "tool_input": {"command": command}}, **more))
+
+    def commit(self, top, command="git commit -m x", timeout=90, **more):
+        ran = subprocess.run(self.argv(timeout), input=self.payload(top, command, **more), capture_output=True,
+                             text=True, env=self.env(top), cwd=top, timeout=timeout)
+        body = json.loads(ran.stdout) if ran.stdout.startswith("{") else {}
+        out = body.get("hookSpecificOutput", {})
+        return {"code": ran.returncode, "stdout": ran.stdout, "stderr": ran.stderr, "body": body,
+                "denied": out.get("permissionDecision") == "deny", "line": out.get("permissionDecisionReason", ""),
+                "context": out.get("additionalContext", ""), "message": body.get("systemMessage", "")}
+
+    def stage(self, top, name="a.py", text="FAIL\n"):
+        write(top, name, text)
+        git(top, "add", name)
+
+    def runs(self):
+        try:
+            with open(self.log) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def pids(self):
+        try:
+            with open(self.log + ".pids") as f:
+                return [int(x) for x in f.read().split()]
+        except FileNotFoundError:
+            return []
+
+    def assert_none_left(self):
+        end = time.time() + 5
+        while any(alive(p) for p in self.pids()) and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual([p for p in self.pids() if alive(p)], [])
+
+    def assert_passes(self, result):
+        self.assertEqual((result["code"], result["denied"]), (0, False), result)
+
+    # The question dialog: its two hooks, as Claude Code calls them.
+    def question(self, result):
+        line = next(x for x in result["context"].split("\n") if x.startswith('{"questions"'))
+        return json.loads(line)["questions"][0]
+
+    def dialog(self, top, event, payload):
+        ran = subprocess.run([sys.executable, "-I", SCRIPT, event], input=json.dumps(payload), capture_output=True,
+                             text=True, env=self.env(top), cwd=top, timeout=10)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return ran.stdout
+
+    def answer(self, top, questions, label=None, before=None, after=None, session="s1"):
+        """The call of AskUserQuestion with `questions`, answered `label` on the first. Returns what the agent
+        is then told."""
+        self.calls += 1
+        base = {"session_id": session, "cwd": top, "tool_name": "AskUserQuestion", "tool_use_id": "t%d" % self.calls}
+        given = dict({"questions": questions}, **(before or {}))
+        self.assertEqual(self.dialog(top, "asked", dict(base, tool_input=given)), "")
+        answers = {questions[0]["question"]: label or ALLOW[self.lang[:2]]}
+        response = dict({"questions": questions, "answers": answers}, **(after or {}))
+        told = self.dialog(top, "answered", dict(base, tool_input=dict(given, answers=answers),
+                                                 tool_response=response))
+        return json.loads(told)["hookSpecificOutput"]["additionalContext"] if told else ""
+
+    def test_01_passing_checks_add_nothing(self):
+        top = self.repo()
+        self.stage(top, text="fine\n")
+        result = self.commit(top)
+        self.assertEqual((result["code"], result["stdout"], result["stderr"]), (0, "", ""))
+        self.assertEqual(self.runs(), ["./a.py"])
+        self.stub.text = '{"systemMessage":"from the server"}'
+        self.stage(top, text="fine again\n")
+        self.assertEqual(self.commit(top)["stdout"], self.stub.text)
+
+    def test_01_a_changed_list_is_told_to_the_person_once(self):
+        top = self.repo()
+        write(top, ".ergana", "workspace = acme\n" + check_lines() + "check.more = true\ncheck.more.files = **\n")
+        git(top, "add", ".ergana")
+        git(top, "commit", "-q", "-m", "c")
+        git(top, "push", "-q", "origin", "main")
+        self.stage(top, text="fine\n")
+        result = self.commit(top)
+        self.assertIn("more", result["message"])
+        self.assertEqual((result["denied"], result["context"]), (False, ""))
+        self.assertEqual(self.commit(top)["stdout"], "")
+
+    def test_12_a_link_to_a_folder_does_not_lose_the_state(self):
+        top = self.repo()
+        os.symlink(self.root, os.path.join(top, "node_modules"))
+        os.symlink("nowhere", os.path.join(top, "broken"))
+        self.stage(top)
+        self.answer(top, [self.question(self.commit(top))])
+        self.assertFalse(self.commit(top)["denied"])
+
+    def test_02_a_failing_check_refuses(self):
+        top = self.repo()
+        self.stage(top)
+        result = self.commit(top)
+        self.assertTrue(result["denied"], result)
+        self.assertEqual(result["code"], 0)
+        self.assertIn("lint", result["line"])
+        self.assertNotIn("\n", result["line"])
+        self.assertEqual(result["message"], "")
+        for part in ("lint", "check.py {files}", "LINT-BROKEN in ./a.py", "tool's output"):
+            self.assertIn(part, result["context"])
+        self.assertNotIn("LINT-BROKEN", result["line"])
+
+    def test_02_only_the_end_of_a_long_output_is_given(self):
+        command = "%s -c \"print('ST' 'ART' + 'x' * 3000000 + 'END'); raise SystemExit(1)\"" % sys.executable
+        top = self.repo(check_lines(command=command))
+        self.stage(top)
+        context = self.commit(top)["context"]
+        self.assertIn("END", context)
+        self.assertNotIn("x" * 4100, context)
+        self.assertLess(len(context), 7000)
+
+    def test_03_refused_until_it_passes(self):
+        top = self.repo()
+        self.stage(top)
+        self.assertTrue(self.commit(top)["denied"])
+        self.assertTrue(self.commit(top)["denied"])
+        write(self.root, "check.log.slow")
+        write(top, "unrelated.txt", "x")
+        slow = self.commit(top, timeout=14)
+        self.assertTrue(slow["denied"], slow)
+        self.assertIn("LINT-BROKEN", slow["context"])
+        self.assert_none_left()
+        os.remove(self.log + ".slow")
+        write(top, "check.py", "raise SystemExit(127)\n")  # now the program is missing
+        self.assertTrue(self.commit(top)["denied"])
+        # a commit whose files do not concern the check is not held
+        git(top, "reset", "-q", "--hard")
+        self.stage(top, "notes.txt", "x\n")
+        self.assert_passes(self.commit(top))
+        git(top, "reset", "-q", "--hard")
+        self.stage(top, text="fixed\n")
+        self.assert_passes(self.commit(top))
+        write(self.root, "check.log.slow")
+        self.stage(top, text="other\n")
+        self.assertFalse(self.commit(top, timeout=12)["denied"])
+
+    def test_04_the_person_s_yes_lets_one_commit_past(self):
+        for lang, name in (("en_US.UTF-8", "repo"), ("fr_FR.UTF-8", "depot")):
+            with self.subTest(lang):
+                self.lang = lang
+                top = self.repo(name=name)
+                self.stage(top)
+                question = self.question(self.commit(top))
+                self.assertIn("lint", question["question"])
+                self.assertEqual(question["multiSelect"], False)
+                self.assertEqual(question["options"][1]["label"], ALLOW[lang[:2]])
+                self.assertEqual(len(question["options"]), 2)
+                self.assertTrue(all(o["description"] for o in question["options"]))
+                self.assertLessEqual(len(question["header"]), 12)
+                self.assertTrue(self.answer(top, [question]))
+                before = len(self.runs())
+                self.assert_passes(self.commit(top))
+                self.assertEqual(len(self.runs()), before)
+                git(top, "commit", "-q", "-m", "allowed")
+                self.stage(top, "b.py")
+                self.assertTrue(self.commit(top)["denied"])
+
+    def test_05_nothing_else_is_a_yes(self):
+        top = self.repo()
+        self.stage(top)
+        question = self.question(self.commit(top))
+        keep = question["options"][0]["label"]
+        altered = []
+        for key in ("question", "header"):
+            altered.append((key, dict(question, **{key: question[key] + " "})))
+        for key in ("label", "description"):
+            options = [dict(question["options"][0]), question["options"][1]]
+            options[0][key] += "."
+            altered.append((key, dict(question, options=options)))
+        altered.append(("multiSelect", dict(question, multiSelect=True)))
+
+        def still_refused(*what):
+            self.assertTrue(self.commit(top)["denied"], what)
+
+        self.answer(top, [question], label=keep)
+        still_refused("the other option")
+        for part, changed in altered:
+            told = self.answer(top, [changed], label=changed["options"][1]["label"])
+            self.assertIn({"multiSelect": "single"}.get(part, part), told, part)
+            still_refused(part)
+        second = dict(question, question="Another one?")
+        self.assertIn("question", self.answer(top, [question, second]))
+        still_refused("a second question")
+        filled = {"answers": {question["question"]: ALLOW["en"]}}
+        self.assertIn("filled", self.answer(top, [question], before=filled))
+        still_refused("pre-filled")
+        for mark in ({"afkTimeoutMs": 60000}, {"response": "later"}, {"somethingNew": True}):
+            self.assertIn(list(mark)[0], self.answer(top, [question], after=mark))
+            still_refused(mark)
+        self.answer(top, [question], session="s2")
+        still_refused("another session")
+        # the answer with no PreToolUse hook seen
+        payload = {"session_id": "s1", "cwd": top, "tool_use_id": "never", "tool_input": {"questions": [question]},
+                   "tool_response": {"questions": [question], "answers": {question["question"]: ALLOW["en"]}}}
+        self.dialog(top, "answered", payload)
+        still_refused("not seen before")
+
+    def test_05_a_yes_is_for_one_state_one_session_and_one_commit(self):
+        top = self.repo()
+        self.stage(top)
+        question = self.question(self.commit(top))
+        self.assertTrue(self.answer(top, [question]))
+        two = self.commit(top, "git commit -m x && git commit -m y --allow-empty")
+        self.assertTrue(two["denied"], "a line with two commits")
+        self.assertTrue(self.commit(top, session="s2")["denied"], "another session")
+        write(top, "a.py", "FAIL differently\n")
+        self.assertTrue(self.commit(top)["denied"], "a changed file")
+
+    def test_06_a_commit_git_refused_keeps_the_yes(self):
+        top = self.repo()
+        self.stage(top)
+        self.answer(top, [self.question(self.commit(top))])
+        self.assert_passes(self.commit(top))
+        self.assert_passes(self.commit(top))  # git refused it: HEAD did not move
+        git(top, "commit", "-q", "-m", "done")
+        git(top, "reset", "-q", "--soft", "HEAD~1")  # back to the same state: HEAD has moved all the same
+        self.assertTrue(self.commit(top)["denied"])
+
+    def test_07_past_the_budget_the_commit_goes_through(self):
+        top = self.repo()
+        self.stage(top, text="SLOW\n")
+        started = time.monotonic()
+        result = self.commit(top, timeout=12)
+        self.assertLess(time.monotonic() - started, 11)
+        self.assert_passes(result)
+        self.assertIn("lint", result["message"])
+        self.assertNotIn("\n", result["message"])
+        self.assertEqual(result["context"], "")
+        self.assertEqual(len(self.pids()), 2)
+        self.assert_none_left()
+
+    def test_07_a_process_a_finished_check_leaves_is_killed(self):
+        script = ("import os, subprocess; p = subprocess.Popen(['sleep', '300']); "
+                  "open(os.environ['CHECK_LOG'] + '.pids', 'w').write(str(p.pid))")
+        top = self.repo(check_lines(command="%s -c %s" % (sys.executable, shlex.quote(script))))
+        self.stage(top)
+        self.assert_passes(self.commit(top, timeout=20))
+        self.assertEqual(len(self.pids()), 1)
+        self.assert_none_left()
+
+    def test_07_four_at_a_time(self):
+        nap = "%s -c 'import time; time.sleep(2)'" % sys.executable
+        top = self.repo("".join(check_lines("n%d" % i, nap) for i in range(4)))
+        self.stage(top)
+        started = time.monotonic()
+        self.assert_passes(self.commit(top))
+        self.assertLess(time.monotonic() - started, 7)
+
+    def test_08_ergana_is_waited_for_20_seconds(self):
+        with open(HOOK, encoding="utf-8") as f:
+            self.assertIn("\nCOMMIT_WAIT = 20\n", f.read())
+
+    def test_08_a_slow_or_silent_server_does_not_hold_the_checks(self):
+        top = self.repo()
+        self.stage(top)
+        for delay in (4, 3600):
+            self.stub.delay = delay
+            started = time.monotonic()
+            result = self.commit(top)
+            self.assertTrue(result["denied"], result)
+            self.assertLess(time.monotonic() - started, 8)
+        self.stage(top, text="SLOW\n")
+        started = time.monotonic()
+        result = self.commit(top, timeout=14)
+        self.assertLess(time.monotonic() - started, 13)
+        self.assertTrue(result["denied"], result)  # it had failed: the standing refusal
+        self.assert_none_left()
+
+    def test_09_a_killed_hook_leaves_no_process(self):
+        top = self.repo()
+        self.stage(top, text="SLOW\n")
+        for how in ("SIGTERM", "parent"):
+            with self.subTest(how):
+                if os.path.exists(self.log + ".pids"):
+                    os.remove(self.log + ".pids")
+                argv = self.argv(90)
+                if how == "parent":
+                    argv = ["sh", "-c", 'exec 3<&0; "$@" <&3; true', "sh", *argv]
+                hook = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, env=self.env(top), cwd=top, text=True)
+                hook.stdin.write(self.payload(top, "git commit -m x"))
+                hook.stdin.close()
+                end = time.time() + 20
+                while len(self.pids()) < 2 and time.time() < end:
+                    time.sleep(0.05)
+                self.assertEqual(len(self.pids()), 2)
+                hook.send_signal(signal.SIGTERM if how == "SIGTERM" else signal.SIGKILL)
+                hook.wait(timeout=10)
+                self.assert_none_left()
+
+    def test_10_a_missing_program_alone(self):
+        for command in ("nothingxyz {files}", "./nothing.sh", "sh -c 'exit 126'", "sh -c 'nothingxyz'"):
+            with self.subTest(command):
+                top = self.repo(check_lines(command=command), name="m%d" % len(os.listdir(self.root)))
+                self.stage(top)
+                result = self.commit(top)
+                self.assert_passes(result)
+                self.assertIn("lint", result["message"])
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is not installed")
+    def test_10_a_missing_program_behind_uv(self):
+        top = self.repo(check_lines(command="uv run nothingxyz {files}"))
+        write(top, "pyproject.toml", '[project]\nname = "a"\nversion = "1"\ndependencies = ["six"]\n')
+        self.stage(top)
+        result = self.commit(top)
+        self.assert_passes(result)
+        self.assertIn("lint", result["message"])
+        self.assertFalse(os.path.exists(os.path.join(top, ".venv", "lib", "site-packages", "six.py")))
+        self.assertFalse(os.path.exists(os.path.join(top, "uv.lock")))
+
+    @unittest.skipUnless(shutil.which("pnpm"), "pnpm is not installed")
+    def test_10_a_missing_program_behind_pnpm(self):
+        top = self.repo(check_lines(command="pnpm exec nothingxyz {files}"))
+        write(top, "package.json", '{"name":"a","private":true,"dependencies":{"left-pad":"1.3.0"}}')
+        self.stage(top)
+        result = self.commit(top)
+        self.assert_passes(result)
+        self.assertIn("lint", result["message"])
+        self.assertFalse(os.path.exists(os.path.join(top, "node_modules")))
+
+    def test_10_a_real_failure_is_not_a_missing_program(self):
+        top = self.repo()
+        self.stage(top, text="NOISE\n")
+        result = self.commit(top)
+        self.assertTrue(result["denied"], result)
+        self.assertIn("Cannot find module", result["context"])
+        # the runner's words printed by a check that does not name that runner
+        script = "print('error: Failed to spawn: x'); raise SystemExit(2)"
+        other = self.repo(check_lines(command="%s -c %s" % (sys.executable, shlex.quote(script))), "other")
+        self.stage(other)
+        self.assertTrue(self.commit(other)["denied"])
+
+    def test_11_the_files_the_commit_takes(self):
+        top = self.repo()
+
+        def files(command, cwd=None):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            shutil.rmtree(self.data, ignore_errors=True)
+            self.commit(top, command)
+            return self.runs()[0].split() if self.runs() else []
+
+        write(top, "new.py")
+        self.assertEqual(files("git commit -m x"), [])
+        write(top, "a.py", "changed\n")
+        self.assertEqual(files("git commit -m x"), [])
+        self.assertEqual(files("git commit -am x"), ["./a.py"])
+        self.assertEqual(files("git commit --all -m x"), ["./a.py"])
+        self.assertEqual(files("git add new.py && git commit -m x"), ["./new.py"])
+        self.assertEqual(files("git add -A && git commit -m x"), ["./a.py", "./new.py"])
+        self.assertEqual(files("git add -u && git commit -m x"), ["./a.py"])
+        write(top, "b.py", "changed\n")
+        git(top, "add", "b.py")
+        self.assertEqual(files("git commit a.py -m x"), ["./a.py"])
+        self.assertEqual(files("git commit -m x -- a.py"), ["./a.py"])
+        self.assertEqual(files("git commit --include a.py -m x"), ["./a.py", "./b.py"])
+        write(top, "with space.py")
+        git(top, "add", "with space.py")
+        git(top, "commit", "-q", "-m", "s", "with space.py")
+        write(top, "with space.py", "changed\n")
+        self.commit(top, 'git commit "with space.py" -m x')
+        self.assertIn("./with space.py", self.runs()[-1])
+        git(top, "reset", "-q", "--hard")
+        git(top, "rm", "-q", "a.py")
+        self.assertEqual(files("git commit -m x"), [])  # deleted: chooses the check, is not passed
+        heredoc = "git add new.py && git commit -m \"$(cat <<'EOF'\nA \"quoted\" (message)\nEOF\n)\" 2>&1 | tail -3"
+        self.assertEqual(files(heredoc), ["./new.py"])
+
+    def test_12_a_passed_state_is_not_run_twice(self):
+        top = self.repo()
+        self.stage(top, text="fine\n")
+        self.commit(top)
+        self.commit(top)
+        self.assertEqual(len(self.runs()), 1)
+        write(top, "untracked.txt", "new")
+        self.commit(top)
+        self.assertEqual(len(self.runs()), 2)
+        self.stage(top, text="SLOW\n")
+        self.commit(top, timeout=12)
+        self.commit(top, timeout=12)
+        self.assertEqual(len(self.runs()), 4)
+
+    def test_13_no_ergana_variable_reaches_a_check(self):
+        top = self.repo()
+        self.stage(top, text="fine\n")
+        self.commit(top)
+        with open(self.log + ".env") as f:
+            names = f.read().split()
+        self.assertIn("UV_NO_SYNC", names)
+        self.assertIn("UV_OFFLINE", names)
+        self.assertEqual([n for n in names if n.startswith("ERGANA_")], [])
+
+    def test_14_no_list_behaves_as_before(self):
+        top = self.repo("")
+        self.stage(top)
+        result = self.commit(top)
+        self.assertEqual((result["code"], result["stdout"], result["stderr"]), (0, "", ""))
+        self.stub.text = "hello"
+        self.assertEqual(self.commit(top)["stdout"], "hello")
+
+    def test_15_the_server_s_refusal_wins(self):
+        top = self.repo()
+        self.stage(top)
+        self.stub.text = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                     "permissionDecision": "deny", "permissionDecisionReason": "server says no"}})
+        result = self.commit(top)
+        self.assertEqual(result["stdout"], self.stub.text)
+        self.assertEqual(self.runs(), [])
+
+    def test_16_an_unreachable_server(self):
+        top = self.repo()
+        self.stage(top)
+        self.stub.close()
+        self.assertTrue(self.commit(top)["denied"])
+        self.stage(top, text="fine\n")
+        result = self.commit(top)  # nothing to add: the hook fails as it did
+        self.assertEqual((result["code"], result["stdout"]), (1, ""))
+        self.assertIn("unreachable", result["stderr"])
+
+    def test_16_not_signed_in_runs_none(self):
+        top = self.repo()
+        self.stage(top)
+        shutil.rmtree(os.path.join(self.home, ".config"))
+        self.assertEqual(self.commit(top)["stdout"], "")
+        self.assertEqual(self.runs(), [])
+
+    def test_17_a_commit_anywhere_in_the_line(self):
+        top = self.repo()
+        self.stage(top)
+        sub = os.path.join(top, "sub dir")
+        os.mkdir(sub)
+        outside = os.path.join(self.root, "elsewhere")
+        os.mkdir(outside)
+        for command in ("git commit -m x && git push", "HUSKY=0 git commit -m x", "(git commit -m x)",
+                        "cd 'sub dir' && git commit -m x", 'git -C "%s" commit -m x' % top,
+                        "echo a; env A=1 git commit -m x", "if true; then git commit -m x; fi",
+                        "bash -c 'git commit -m x'", "git commit -m x # done"):
+            with self.subTest(command):
+                self.assertTrue(self.commit(top, command)["denied"], command)
+        for command in ("echo 'git commit'", "git log --grep commit", "cat <<'EOF'\ngit commit\nEOF",
+                        "cd %s && git commit -m x" % outside, "git commit-tree x"):
+            with self.subTest(command):
+                self.assertFalse(self.commit(top, command)["denied"], command)
+
+    def test_18_the_check_agent_triggers_nothing(self):
+        top = self.repo()
+        self.stage(top)
+        self.assertEqual(self.commit(top, agent_type="ergana:check")["stdout"], "")
+        self.assertEqual((self.runs(), self.stub.calls), ([], 0))
 
 
 if __name__ == "__main__":
