@@ -22,8 +22,8 @@ the default branch leaves it as it was, a write, a commit or a merge on the bran
 as its own checkout. No program a checkout's config names runs, since pre runs before the call is approved: no
 fsmonitor, and every filter driver emptied (a filtered file whose stat moved, git-lfs's included, then reads as
 modified until git refreshes the index: a call that only refreshes it counts as a change). Each half of a Bash call
-runs four git commands per checkout, its filters' config first: 109 ms at the 95th percentile on a checkout of 3,722
-files (Mac at load 24, 23 Dec 2026; 84 ms before the filters were read).
+runs five git commands per checkout, its filters' config first: 91 ms at the 95th percentile on a checkout of 3,722
+files (Mac at load 19, 23 Dec 2026; 84 ms before the filters were read).
 
 `list` prints check_done's, begin_check's or record_check's `checkouts` only when the kept answer of Ergana's tool list
 (server-fields.py) says the tool takes it: an older Ergana, or none known yet, gets none and judges the session's
@@ -53,8 +53,9 @@ DIRS = re.compile(r"""(?:^|[\s;&|<>=("'])((?:cd|pushd|-C)\s+)?(?:"([^"$`\\]+)"|'
 UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]""")
 UNSEEN = "?"
 #: No program a checkout's own config names (fsmonitor; filters: state) runs from these reads, before the call is
-#: approved; --no-optional-locks: no index written, so no hook.
-GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
+#: approved; --no-optional-locks: no index written, so no hook; no partial clone's fetch of a missing object (its
+#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and no transport.
+GIT = ["git", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "--no-optional-locks"]
 FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
@@ -80,16 +81,20 @@ def record_path(sid):
     return os.path.join(data(), "own", sid)
 
 
+def git_env():
+    return dict(os.environ, GIT_NO_LAZY_FETCH="1")
+
+
 def state(folder):
     """(top level, state) of the checkout holding `folder`, or None: outside one, or a git error."""
     base = GIT + ["-C", folder]
     run = [base + ["config", "--name-only", "--get-regexp", FILTERS], base + ["rev-parse", "--show-toplevel", "HEAD"],
-           base + ["rev-list", "HEAD", "--not", "origin/HEAD"]]
+           base + ["rev-list", "HEAD", "--not", "origin/HEAD"], base + ["ls-files", "--stage", "-z"]]
     procs = []
     try:
         until = time.monotonic() + GIT_SECONDS
         for c in run:
-            procs.append(subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+            procs.append(subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env()))
         drivers = {k[len("filter."):].rpartition(".")[0] for k in
                    procs[0].communicate(timeout=max(until - time.monotonic(), 0.1))[0].decode("utf-8", "replace")
                    .split("\n") if k}
@@ -98,23 +103,24 @@ def state(folder):
         # every filter driver emptied: git hashes the file as it is (a submodule's own config: read on its own)
         off = [o for d in sorted(drivers) for o in ("-c", "filter.%s.clean=" % d, "-c", "filter.%s.process=" % d,
                                                      "-c", "filter.%s.required=false" % d)]
-        status = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty"]
+        status = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames",
+                  "--ignore-submodules=dirty"]
         procs.append(subprocess.Popen(GIT + off + ["-C", folder] + status, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL))
+                                      stderr=subprocess.DEVNULL, env=git_env()))
         outs = [None] + [p.communicate(timeout=max(until - time.monotonic(), 0.1))[0] for p in procs[1:]]
     except (OSError, subprocess.SubprocessError):
         for p in procs:
             p.kill()
         return None
-    if procs[1].returncode not in (0, 128) or procs[3].returncode != 0:
+    if procs[1].returncode not in (0, 128) or procs[3].returncode != 0 or procs[4].returncode != 0:
         return None
     lines = outs[1].decode("utf-8", "surrogateescape").split("\n")
     if not lines[0] or not os.path.isabs(lines[0]):
         return None
     top = lines[0]
     ahead = outs[2] if procs[2].returncode == 0 else ("\n".join(lines[1:])).encode()  # no origin/HEAD: HEAD
-    digest = hashlib.sha256(outs[3] + b"\0\0" + ahead)
-    for entry in outs[3].split(b"\0"):
+    digest = hashlib.sha256(outs[4] + b"\0\0" + ahead)
+    for entry in outs[4].split(b"\0"):
         path = entry.split(b" ", FIELDS.get(entry[:1].decode("latin-1"), 0))[-1] if entry[:1] != b"#" else b""
         if not path:
             continue
@@ -123,13 +129,10 @@ def state(folder):
             digest.update(b"%d %d\0" % (st.st_size, st.st_mtime_ns))
         except OSError:
             digest.update(b"-\0")
-    try:
-        with open(os.path.join(top, ".gitmodules"), encoding="utf-8", errors="surrogateescape") as f:
-            subs = re.findall(r"^\s*path\s*=\s*(.+?)\s*$", f.read(), re.M)
-    except OSError:
-        subs = []
-    for sub in subs:  # each submodule set up inside this checkout, read as its own (its dirty files included)
-        folder = os.path.realpath(os.path.join(top, sub))
+    # each submodule (a gitlink of the index, in .gitmodules or not) checked out here, read as its own: its dirty files
+    subs = [e.partition(b"\t")[2] for e in outs[3].split(b"\0") if e.startswith(b"160000 ")]
+    for sub in subs:
+        folder = os.path.realpath(os.path.join(top, sub.decode("utf-8", "surrogateescape")))
         if folder.startswith(top + os.sep) and checkout_top(folder) == folder:
             found = state(folder)
             if found is None:
@@ -158,7 +161,7 @@ def top_of(path):
         folder = os.path.dirname(folder)
     try:
         r = subprocess.run(GIT + ["-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                           timeout=GIT_SECONDS)
+                           timeout=GIT_SECONDS, env=git_env())
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None

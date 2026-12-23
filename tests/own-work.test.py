@@ -265,9 +265,7 @@ for repo in (os.path.join(filtered, "lib"), filtered):
             f.write("x\n")
     git(repo, "-c", "filter.lfs.clean=sed s/x/oid/", "add", ".gitattributes", "f.txt", "big.bin")  # a pointer
     git(repo, "commit", "-qm", "f")
-with open(os.path.join(filtered, ".gitmodules"), "w") as f:
-    f.write('[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n')
-git(filtered, "add", ".gitmodules", "lib")
+git(filtered, "add", "lib")  # a gitlink with no .gitmodules: still read
 git(filtered, "commit", "-qm", "lib")
 armed(filtered)
 armed(os.path.join(filtered, "lib"))
@@ -281,12 +279,39 @@ found = listed(sid="s21")
 check("a write by path in a filtered checkout's submodule makes it changed (no cd)",
       len(found) == 2 and found[1].get("changed") is True, found)
 
+with open(os.path.join(filtered, "w.sh"), "w") as f:
+    f.write("printf 'z\\n' >> lib/f.txt\n")
+hook("start", {"session_id": "s25", "cwd": filtered, "source": "startup"})
+bash("sh w.sh", sid="s25", cwd=filtered)
+found = listed(sid="s25", cwd=filtered)
+check("a write in a submodule nothing names, with no .gitmodules entry, makes the checkout changed",
+      len(found) == 1 and found[0].get("changed") is True, found)
+
 hook("start", {"session_id": "s23", "cwd": mine, "source": "startup"})
 bash("printf 'x\\n' > %s/new.txt && cat ../peer/a.txt" % other, sid="s23")
 found = listed(sid="s23")
 check("a write by path to another checkout lists it, changed; a read by path does not",
       len(found) == 2 and found[1].get("changed") is True and found[1].get("branch") == "main", found)
 os.remove(os.path.join(other, "new.txt"))
+
+# Nor a partial clone's fetch of a missing object, through its remote's sshCommand (review R2).
+lazy = os.path.join(TMP, "lazy")
+git(TMP, "init", "-q", lazy)
+git(lazy, "commit", "-q", "--allow-empty", "-m", "l")
+for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                   ("remote.origin.url", "ssh://x/y"), ("remote.origin.promisor", "true"),
+                   ("protocol.ssh.allow", "always"), ("core.sshCommand", evil + " false")):
+    git(lazy, "config", key, value)
+with open(os.path.join(lazy, ".git", "refs", "heads", "missing"), "w") as f:
+    f.write("12" * 20 + "\n")
+git(lazy, "symbolic-ref", "HEAD", "refs/heads/missing")
+hook("start", {"session_id": "s24", "cwd": mine, "source": "startup"})
+if os.path.exists(ran):
+    os.remove(ran)  # the list's fingerprint.sh may run the filtered checkout's filters (#280)
+bash("ls ../lazy/", sid="s24", run=False)
+check("a partial clone's remote never runs from the hooks", not os.path.exists(ran))
+found = listed(sid="s24")
+check("its git error makes it changed", len(found) == 2 and found[1].get("changed") is True, found)
 
 # A list never brings back a call file its post removed meanwhile (#279).
 hook("start", {"session_id": "s22", "cwd": mine, "source": "startup"})
