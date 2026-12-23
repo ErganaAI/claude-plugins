@@ -291,7 +291,7 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 
 ## Quick checks before each commit
 
-From 0.39.0 a repository can list its own quick checks (lint, types, a few tests) in `.ergana`, at its root. When your
+From 0.40.0 a repository can list its own quick checks (lint, types, a few tests) in `.ergana`, at its root. When your
 agent commits, the ones that concern the committed files run: nothing is said when they pass, and a failing one
 refuses the commit until it passes or you allow that one commit in the question your agent asks. It needs a machine
 signed in to Ergana, and your own commits in a terminal are never checked. With no list, Ergana offers to have your
@@ -379,7 +379,7 @@ Besides the tool calls, a session sends Ergana:
 - the path of each file the agent edits, as Claude Code gives it: Ergana reduces it on arrival to its place in the
   repository and never keeps or logs it;
 - hashes of the checkout and of its changes, never the code itself;
-- from 0.39.0, with quick checks: how many the default branch lists (with that commit and its date) and, for each run,
+- from 0.40.0, with quick checks: how many the default branch lists (with that commit and its date) and, for each run,
   the commit's outcome and each check's name, result and duration, never a command, an output or a file name;
 - from 0.22.0, with the rules check: each changed file's path, the sha256 and length of its prepared diff, the names
   of the files left out and why (lock, generated, binary) and, only when the change suppresses a linter code or edits a

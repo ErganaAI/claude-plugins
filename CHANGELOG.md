@@ -2,7 +2,7 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
-## 0.39.0 (2026-12-23)
+## 0.40.0 (2026-12-23)
 
 - A repository can list its quick checks in `.ergana` on its default branch: they run when your agent commits, and a failing one refuses the commit until it passes or you allow that one commit.
 - With no list, Ergana offers to set one up: your agent finds the checks you already have and opens a pull request for you to approve.
