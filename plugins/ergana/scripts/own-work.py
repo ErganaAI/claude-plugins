@@ -41,10 +41,10 @@ ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 #: A folder a command moves to or names for git: `cd X`, `pushd X` or `-C X`, X plain or quoted (no variable
 #: or glob: post marks the checkout a call left the shell in when pre did not see it).
-DIRS = re.compile(r"""(?:^|[\s;&|(])(?:cd|pushd|-C)\s+(?:"([^"$`\\]+)"|'([^']+)'|([A-Za-z0-9_./~+@:-]+))""")
+DIRS = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+(?:"([^"$`\\]+)"|'([^']+)'|([A-Za-z0-9_./~+@:-]+))""")
 #: A folder a command moves to that no reading can tell (`cd $W`, `-C "$(...)"`): the record then claims no
 #: checkout unchanged (its line UNSEEN), as before this list.
-UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|(])(?:cd|pushd|-C)\s+["']?[$`]""")
+UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]""")
 UNSEEN = "?"
 #: No program a checkout's own config names (fsmonitor) runs from these reads, before the call is approved.
 GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]

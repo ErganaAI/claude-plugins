@@ -189,6 +189,11 @@ bash("W=../other; (cd $W && printf 'x\\n' > new.txt)", sid="s18")
 found = listed(sid="s18")
 check("a folder no reading can tell claims no checkout unchanged", "changed" not in found[0], found)
 os.remove(os.path.join(other, "new.txt"))
+hook("start", {"session_id": "s20", "cwd": mine, "source": "startup"})
+bash("W=other; bash -c \"cd ../$W && printf 'x\\n' > new.txt\"", sid="s20")
+found = listed(sid="s20")
+check("a variable inside the path, in a `bash -c`, claims no checkout unchanged", "changed" not in found[0], found)
+os.remove(os.path.join(other, "new.txt"))
 
 # A call still running when the list comes: its post still compares what moved later.
 hook("start", {"session_id": "s19", "cwd": mine, "source": "startup"})
