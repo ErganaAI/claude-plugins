@@ -49,8 +49,8 @@ config, which the runner cannot read, a rule the config defines counts as run) o
 findings it adds a `tool_missing` result for the same check and folder. A file ESLint cannot lint (a parse error, a file
 a typed config's type checker cannot find) is not checked, alone: when another file was linted, the check's outcome is
 the other files' and an `error` result for the same check and folder stands for the file, which `unchecked` names with
-ESLint's message (its absolute path made repo-relative), never a pass. Those two added results are dropped first when a
-report would pass the server's 200 results (fit_results); Ruff
+ESLint's message (its absolute path made repo-relative), never a pass. A failed result carries rule_counts, its findings per rule before the cap (the changed ones when split), and
+a tool_missing result for rules that did not run names them in unrun_rules (never an `ergana/*` wrapper); Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
 with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
 the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
@@ -109,6 +109,7 @@ values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a pu
 """
 import ast
 import bisect
+import collections
 import glob
 import json
 import math
@@ -1294,30 +1295,8 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
 
 
 NOT_ENABLED = re.compile(r"^rule not found or not enabled: (.+)$", re.M)
-#: The server's bound on one report's results (_RESULTS_MAX): a longer report is refused whole.
-MAX_RESULTS = 200
-
-
-def fit_results(results, notes):
-    """results within MAX_RESULTS, by dropping the extra ones (an error for a file not checked, a rule not run beside
-    findings), last first, never a judged one. An extra result carries "_of", the judged result it stands beside, and
-    for an error "_flipped", whether that result was an error before. Nothing dropped goes unseen: a result passed only
-    beside its dropped error is an error again, a dropped rule not run adds the not_run note. The marks are removed."""
-    for i in range(len(results) - 1, -1, -1):
-        if len(results) <= MAX_RESULTS:
-            break
-        extra = results[i]
-        if "_of" not in extra:
-            continue
-        del results[i]
-        if extra["outcome"] != "error":
-            notes.append("not_run")
-        elif extra["_flipped"]:
-            extra["_of"]["outcome"] = "error"
-    for result in results:
-        result.pop("_of", None)
-        result.pop("_flipped", None)
-    return results
+#: The server's bound on a result's unrun_rules (its _RULE_COUNTS_MAX too).
+MAX_UNRUN = 500
 
 
 def eslint_unchecked(text, top, folder):
@@ -1357,8 +1336,8 @@ def run_eslint(check, folder, top, files, deadline):
     (node_modules/.bin/eslint in the folder or a parent, or Yarn PnP's .pnp.cjs), pack-checks/eslint-run.mjs runs only
     the check's rules with it; it answers exit 3 when that ESLint has no flat config or ruleFilter, and the command line
     runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run.
-    Rules eslint-run.mjs ran on no file are not run too when its run has problems (exit 1); without (exit 2) judge
-    reads its stderr."""
+    Rules eslint-run.mjs ran on no file are not run too, named on its stderr beside problems (exit 1) or without (exit 2,
+    which judge reads as tool_missing)."""
     manager = manager_of(folder, top)
     pnp = manager == "yarn" and find_tool(top, folder, ".pnp.cjs", executable=False)
     lead = ["yarn", "node"] if pnp else ["node"] if find_tool(top, folder, os.path.join("node_modules", ".bin", "eslint")) \
@@ -1367,7 +1346,7 @@ def run_eslint(check, folder, top, files, deadline):
         code, out, err, timed_out, _cut = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
                                         json.dumps({"rules": check["rules"]}).encode())
         if code != 3 or timed_out:
-            unrun = NOT_ENABLED.search(err) if code == 1 else None  # beside findings: exit 1, the rules on stderr
+            unrun = NOT_ENABLED.search(err) if code in (1, 2) else None  # the rules on stderr, findings or not
             return code, out, err, timed_out, unrun.group(1).split() if unrun else []
     code, out, err, timed_out, _cut = run(command(check, manager, files), folder, deadline - time.monotonic())
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
@@ -1399,9 +1378,19 @@ def ruff_unrun(check, tool, folder, files, deadline):
     return unrun, False
 
 
+#: The server's bound on a result's rule_counts entries (_RULE_COUNTS_MAX).
+MAX_RULE_COUNTS = 500
+
+
+def rule_counts(found):
+    """{rule_id: findings} of `found`, the MAX_RULE_COUNTS rules with the most first."""
+    return dict(collections.Counter(f["rule_id"] for f in found).most_common(MAX_RULE_COUNTS))
+
+
 def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, deadline=None):
-    """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
-    the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
+    """(outcome, findings, finding_count, older, older_count, rule_counts) of a finished run. The count is after the rule
+    filter, before the cap, and so is rule_counts (server#4026: {rule_id: findings}, the MAX_RULE_COUNTS rules with the most,
+    on a failed result only, else None). With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
     count are those on changed lines, older and older_count the others; older is None when the lines are not known.
     Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
     judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
@@ -1409,16 +1398,17 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
     def failed(found):
         found = found[:MAX_COUNT]
         if lines is None:
-            return "failed", clean(found[:MAX_FINDINGS]), len(found), None, 0
+            return "failed", clean(found[:MAX_FINDINGS]), len(found), None, 0, rule_counts(found)
         changed = [f for f in found if in_changed(f, lines)]
         older = [f for f in found if not in_changed(f, lines)]
-        return "failed", clean(changed[:MAX_FINDINGS]), len(changed), clean(older[:MAX_FINDINGS]), len(older)
+        return ("failed", clean(changed[:MAX_FINDINGS]), len(changed), clean(older[:MAX_FINDINGS]), len(older),
+                rule_counts(changed))
 
     if code is None or code == 127:
-        return "tool_missing", [], 0, None, 0
+        return "tool_missing", [], 0, None, 0, None
     if check["kind"] in ("coded", "pattern"):
         if code == 0:
-            return "passed", [], 0, None, 0
+            return "passed", [], 0, None, 0, None
         if code == 1:
             read = findings_of("eslint_json", out, top, folder, [])
             found = read[0] if read else []
@@ -1426,8 +1416,8 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
                 found = [dict({k: v for k, v in f.items() if k in ("file", "line", "_end")}, rule_id=check["check_id"],
                               message="") for f in found]
             # a crash exits 1 too: never a refusal
-            return failed(found) if found else ("error", [], 0, None, 0)
-        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
+            return failed(found) if found else ("error", [], 0, None, 0, None)
+        return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0, None
     read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
         found, fatal, not_linted, unread = read
@@ -1441,8 +1431,8 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
         if code == 1 and found:
             return failed(found)
         # a parse error is no pass; nothing linted is no tool
-        return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0, None, 0
-    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0, None, 0
+        return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0, None, 0, None
+    return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0, None, 0, None
 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
@@ -1623,8 +1613,10 @@ def run_sql(units, top, left, lines, notes):
                 break
             check, name, folder, _ = units[answered]
             result = unit_result(check, name)
-            result["outcome"], result["findings"], result["finding_count"], older, older_count = judge(
+            result["outcome"], result["findings"], result["finding_count"], older, older_count, counts = judge(
                 check, job_code, job_out, job_err, top, folder, lines)
+            if counts is not None:
+                result["rule_counts"] = counts
             if older is not None:
                 result["older"], result["older_count"] = older, older_count
             result["exit_code"] = job_code
@@ -1757,8 +1749,10 @@ def run_all(payload):
                 result["outcome"] = "timed_out"
                 exhausted = True
             else:
-                result["outcome"], result["findings"], result["finding_count"], older, older_count = judge(
+                result["outcome"], result["findings"], result["finding_count"], older, older_count, counts = judge(
                     check, code, out, err, top, folder, lines, mine, notes, deadline)
+                if counts is not None:
+                    result["rule_counts"] = counts
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
                 if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":
@@ -1774,15 +1768,24 @@ def run_all(payload):
                     # file's own result is an error, never a pass
                     bad, checked = eslint_unchecked(out, top, folder)
                     if bad and checked:
-                        flipped = result["outcome"] == "error"
-                        if flipped:
+                        if result["outcome"] == "error":
                             result["outcome"] = "passed"
-                        more.append(dict(unit_result(check, name), outcome="error", _of=result, _flipped=flipped))
+                        more.append(dict(unit_result(check, name), outcome="error"))
                     unchecked += [u for u in bad if u not in unchecked]
+                missing = None
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
+                    missing = result
                 elif unrun and result["outcome"] == "failed":  # nor goes unseen beside findings
-                    more.insert(0, dict(unit_result(check, name), outcome="tool_missing", _of=result))
+                    missing = dict(unit_result(check, name), outcome="tool_missing")
+                    more.insert(0, missing)
+                elif unrun and result["outcome"] == "tool_missing" and code == 2:  # eslint-run.mjs: none ran
+                    missing = result
+                # server#4022: the rules the project's tool never enabled, for the server to name; an ergana/* wrapper is
+                # the plugin's own, no project setting
+                named = sorted({r for r in unrun if not r.startswith("ergana/")})[:MAX_UNRUN]
+                if missing is not None and named:
+                    missing["unrun_rules"] = named
                 if code is not None:
                     result["exit_code"] = code
             results.append(result)
@@ -1791,7 +1794,6 @@ def run_all(payload):
                 break
         if exhausted:
             break
-    results = fit_results(results, notes)
     answer = {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
     if unchecked:
         answer["unchecked"] = unchecked

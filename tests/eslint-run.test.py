@@ -159,7 +159,8 @@ r = run_rules(top, ["eqeqeq"])
 check("a parse error on a core rule the config turns on stays error", r.get("outcome") == "error", r)
 change(top, "web/a.js", "export const a = 1;\ndebugger;\n")
 r = run_rules(top, ["no-debugger"])
-check("a core rule the config never turns on is not run (tool_missing), not passed", r.get("outcome") == "tool_missing", r)
+check("a core rule the config never turns on is not run (tool_missing), not passed, and named (server#4022)",
+      r.get("outcome") == "tool_missing" and r.get("unrun_rules") == ["no-debugger"], r)
 scoped = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": CONFIG.replace(
     "]\n", ", {files: ['**/*.jsx'], rules: {'no-debugger': 'error'}}]\n")})
 change(scoped, "web/a.js", "export const a = 1;\ndebugger;\n")
