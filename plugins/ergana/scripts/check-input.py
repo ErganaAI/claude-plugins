@@ -97,6 +97,20 @@ def server_fields(data, session, cwd):
         return {}
 
 
+def own_checkouts(session, cwd, fingerprint, until):
+    """`checkouts` for the check's tool (own-work.py): the check's own checkout first and counted as changed, since its
+    diff is the one judged, under its repository's rules; then the others this session changed. None on any error."""
+    try:
+        hook = load("ergana-hook.py")
+        given = fingerprint if re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") else hook["fingerprints"](cwd, until)[0]
+        listed = load("own-work.py")["checkouts"](session, cwd, until, hook["checkout_of"], hook["fingerprints"], given)
+    except Exception:  # noqa: BLE001  a list that cannot be built leaves the check as it was
+        return None
+    if listed:
+        listed[0].pop("changed", None)
+    return listed
+
+
 def transcript_of(path, session, agent_id):
     """The judge's own transcript: <projects>/<session>/subagents/agent-<agent_id>.jsonl, beside the session's
     <projects>/<session>.jsonl that the hook gives (Claude Code 2.1.346), or the judge's own when the hook gives that."""
@@ -340,6 +354,11 @@ def main(argv):
         diff = read(folder, "diff.txt")
         if diff:
             new["diff"] = diff
+    if "checkouts" in server_fields(data, args.session, args.cwd).get(args.tool, []):
+        left = HOOK_SECONDS - (time.monotonic() - started)
+        listed = own_checkouts(args.session, args.cwd, args.fingerprint, time.monotonic() + min(10, left - 8))
+        if listed:
+            new["checkouts"] = listed
     check_id = (read(folder, "check_id") or "").strip()
     if check_id:
         new["check_id"] = check_id
