@@ -148,12 +148,34 @@ for what, params, use, outcome, names in (
 
 HELD = {"web/card.tsx": CARD % ("{ user }", ""), "web/ui.ts": "export { Card } from './card'\n", "web/all.ts": "export * from './card'\n",
         "web/server.tsx": "export function Card({ user }) { return <p /> }\n",
-        "web/base.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "web/tsconfig.json": '{"extends": "./base.json"}'}
-for source, names in (("./ui", ()), ("./all", ()), ("@/card", ()), ("card", ()), ("./server", ("web/page.tsx",)),
-                      ("some-package", ("web/page.tsx",))):
+        "web/base.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "web/tsconfig.json": '{"extends": "./base.json"}',
+        "node_modules/some-package/package.json": "{}", "web/node_modules/@scope/kit/package.json": "{}"}
+for source, names in (("./ui", ()), ("./all", ()), ("@/card", ()), ("card", ()), ("#card", ()), ("@components/card", ()),
+                      ("$lib/card", ()), ("not-installed", ()), ("./server", ("web/page.tsx",)),
+                      ("some-package", ("web/page.tsx",)), ("@scope/kit/card", ("web/page.tsx",))):
     r = run(repo({"web/page.tsx": PAGE.replace("./card", source)}, base=HELD), JSX)
     check("a prop passed to a component imported from %s: %s" % (source, "read" if names else "not known"),
           r.get("outcome") == "passed" and named(r, *names), r)
+
+for what, text, names in (
+        ("bound by a call", "import dynamic from 'some-package'\nconst Card = dynamic(() => import('./card'))\n", ()),
+        ("bound to an import", "import { Card as C } from './card'\nconst Card = C\n", ()),
+        ("declared in the file", "function Card() { return <p /> }\n", ("web/page.tsx",))):
+    r = run(repo({"web/page.tsx": text + "export default () => <Card user=\"a\" />\n"}, base=HELD), JSX)
+    check("a prop passed to a component %s: %s" % (what, "read" if names else "not known"),
+          r.get("outcome") == "passed" and named(r, *names), r)
+
+# The rule asks who imports the file: a source that may be this very file, not followed, hides an alert.
+IMPORTED = rule("js", 1, [".tsx"], {"jsx": {}}, where=[
+    {"name": {"equals": "card.tsx"}}, {"importers": {"depth": 1, "reaches": {"name": {"equals": "page.tsx"}}}}])
+for source, outcome, names in (("./card", "failed", ("web/card.tsx",)), ("@/card", "passed", ()), ("#card", "passed", ()),
+                               ("./card.js", "passed", ()), ("./gone.css", "passed", ("web/card.tsx",)),
+                               ("some-package", "passed", ("web/card.tsx",)), ("node:fs", "passed", ("web/card.tsx",)),
+                               ("server-only", "passed", ("web/card.tsx",))):
+    r = run(repo({"web/card.tsx": CARD % ("", "")}, base={**{k: v for k, v in HELD.items() if k != "web/card.tsx" and not k.endswith(".ts")},
+                                                         "web/page.tsx": PAGE.replace("./card", source)}), IMPORTED)
+    check("a file whose importer names %s: %s" % (source, "read" if names else "not known"),
+          r.get("outcome") == outcome and named(r, *names), r)
 
 r = run(repo({"web/a.html": "<p class=\"x\"></p>\n"}), CODED)
 check("a coded check names the files it read", r.get("outcome") == "passed" and named(r, "web/a.html"), r)

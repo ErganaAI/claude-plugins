@@ -76,6 +76,7 @@
 // false for none; descends()), and, on an attribute, an inline function that does nothing but call methods S names
 // (calls_only; callsOnly()): both read the tree's shape and names, never a text or a value.
 import fs from "node:fs";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 import * as values from "./pattern-values.mjs";
 import * as classTokens from "./class-tokens.mjs";
@@ -625,13 +626,16 @@ function clientProp(opening, attr, f) {
     return null;
   }
   const i = f.imports.get(opening.name.name);
-  if (!i || i.typeOnly || i.imported === "*") return null;
+  if (!i) {
+    // bound here by something else than a function (a dynamic import, an imported name): what it renders is not followed
+    doubt ||= capitalized(opening.name.name) && !topFunction(f.ast, opening.name.name);
+    return null;
+  }
+  if (i.typeOnly || i.imported === "*") return null;
   const where = resolve(i.from, path.dirname(f.file));
   const real = where.local && where.file ? realOrNull(where.file) : null;
   if (!real) {
-    // an alias `resolve` does not follow (a tsconfig's `extends`, a bare baseUrl) looks like a package
-    doubt ||= where.local || /^[@~#]\//.test(i.from) ||
-      Boolean(existing(path.resolve(aliasesFor(path.dirname(f.file)).base, i.from)));
+    doubt ||= where.local || !packaged(i.from, path.dirname(f.file));
     return null;
   }
   const id = real + "\0" + i.imported + "\0" + prop;
@@ -754,6 +758,20 @@ function resolve(spec, dir) {
   return { local: false };
 }
 
+// Whether a specifier `resolve` does not follow is a package: a Node module, one Next.js holds itself, or one installed
+// at or above `dir`. Any other may be an alias to a file of the folder (a tsconfig's `extends`, a bare baseUrl, `#name`).
+const packages = new Map();
+function packaged(spec, dir) {
+  const name = spec.split("/", spec.startsWith("@") ? 2 : 1).join("/");
+  if (isBuiltin(spec) || name === "server-only" || name === "client-only") return true;
+  const id = dir + "\0" + name;
+  if (!packages.has(id)) {
+    const up = path.dirname(dir);
+    packages.set(id, fs.existsSync(path.join(dir, "node_modules", name)) || (up !== dir && packaged(name, up)));
+  }
+  return packages.get(id);
+}
+
 // ---- file predicates: a compiled predicate is (file) -> true, false or null (unknown) ----
 // `has` is unknown when no node matches but one may, `lacks` and `not` keep unknown, `all` and `any` are three-valued,
 // `modules` and `importers` are unknown when an unknown decides them, and a file is checked only when every `where`
@@ -859,8 +877,10 @@ function modules(arg) {
   };
 }
 
-// Who imports whom among the folder's source files: real path -> importing paths, read once.
+// Who imports whom among the folder's source files: real path -> importing paths, read once. `unfollowed`: an import
+// may name a file of the folder that is not found (an alias, `./a.js` for a.ts), or a source file was not read.
 let index = null;
+let unfollowed = false;
 function importersIndex() {
   if (index) return index;
   index = new Map();
@@ -878,10 +898,16 @@ function importersIndex() {
         if (!SKIP.has(e.name)) scan(full);
       } else if (e.isFile() && SCAN.test(e.name) && !e.name.endsWith(".d.ts")) {
         const text = readCode(full, SCAN);
-        if (text === null) continue;
+        if (text === null) {
+          unfollowed = true;
+          continue;
+        }
         for (const m of text.matchAll(SPECIFIER)) {
           const where = resolve(m[1], dir);
-          if (!where.local || !where.file) continue;
+          if (!where.local || !where.file) {
+            unfollowed ||= m[1].startsWith(".") ? /\.[cm]?jsx?$/.test(m[1]) : where.local || !packaged(m[1], dir);
+            continue;
+          }
           const target = realOrNull(where.file);
           if (!target) continue;
           if (!index.has(target)) index.set(target, new Set());
@@ -932,7 +958,7 @@ function importers(arg) {
       }
       level = next;
     }
-    if (arg.depth > 0 && level.length) doubt = true; // a longer chain is not followed
+    if (unfollowed || (arg.depth > 0 && level.length)) doubt = true; // nor is a longer chain
     return unknown ? null : false;
   };
 }
