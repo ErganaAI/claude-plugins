@@ -4,9 +4,9 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.38.1 (2026-12-23)
 
-- Fewer false alarms from rule pack checks: two TypeScript rules report less, and SQL checks accept an index or a constraint on a table the same file just created.
-- One file ESLint cannot read no longer stops the check of the others: it is reported on its own, with the reason.
+- Fewer false alarms from rule pack checks, on two TypeScript rules and on tables a SQL file just created. One file ESLint cannot read no longer stops the others.
 - Ergana knows when a session has really ended: your computer keeps a private record of Claude's process and sends only a hash. When it is not sure, it says nothing.
+- Ergana holds a session only for the checkouts it changed itself, shell commands included. Before you approve a command, no program set in a repository's git config runs.
 
 ## 0.38.0 (2026-12-22)
 
