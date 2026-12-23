@@ -1613,6 +1613,16 @@ postgres://inside.example.com/app
 -----END KEY-----"
 AFTER=http://after.example.com/
 OPEN="http://open.example.com/
+EMAIL_HOST_PASSWORD=Secret
+EMAIL_HOST_USER=Secret
+SMTP_HOST_PASS=Secret.x
+DB_HOST_KEY=Secret
+HOST_TOKEN=Secret
+HOST_KEY_ID=Secret
+PASSWORD_URL=Secret.x
+DB_HOST_2=db2.example.com
+DB_HOST_REPLICA=db3.example.com
+ESCAPED="host=db4.example.com password=ab\\ host=Secret"
 LAST=http://127.0.0.1:9000/
 '''
 
@@ -1665,7 +1675,9 @@ def test_19_hosts():
         "GO_DATABASE": "cannot tell", "API_TOKEN": "cannot tell", "DATABASE_PATH": "a file", "SQLITE_URL": "a file",
         "DATABASE_NAME": "no host found", "PRIVATE": "inside.example.com (not local)",
         "AFTER": "after.example.com (not local)", "OPEN": "open.example.com (not local), cannot tell the rest",
-        "LAST": "127.0.0.1 (local)"}
+        "LAST": "127.0.0.1 (local)", "DB_HOST_2": "db2.example.com (not local)",
+        "DB_HOST_REPLICA": "db3.example.com (not local)", "HOST_KEY_ID": "cannot tell", "ESCAPED": "cannot tell",
+        "PASSWORD_URL": "cannot tell"}
     for where in (".env", "api/.env.local"):
         got = said.get(where, {})
         check("19 %s: every setting, its hosts" % where, got == expected,

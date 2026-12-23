@@ -36,6 +36,10 @@ DATABASE_WORDS = {"DATABASE", "DB", "DSN", "DATASOURCE", "SQLITE", "SQLALCHEMY",
                   "PGDATABASE", "MYSQL", "MARIADB", "MSSQL", "MONGO", "MONGODB", "REDIS", "DUCKDB"}
 SECRET_WORDS = {"PASSWORD", "PASSWD", "PGPASSWORD", "PASS", "PASSPHRASE", "PWD", "SECRET", "TOKEN", "SALT",
                 "CREDENTIALS"}
+#: What may follow HOST in the name of a setting that holds a host. After anything else its value is never printed.
+AFTER_HOST = {"NAME", "ADDR", "ADDRESS", "PRIMARY", "SECONDARY", "REPLICA", "READ", "READER", "WRITE", "WRITER", "RO",
+              "RW", "MASTER", "SLAVE", "MAIN", "BACKUP", "LOCAL", "DEV", "DEVELOPMENT", "TEST", "STAGING", "PROD",
+              "PRODUCTION", "INTERNAL", "EXTERNAL", "PUBLIC", "PRIVATE"}
 
 
 # ---- one value ----
@@ -131,6 +135,9 @@ def read_addresses(value, reading):
 
 def read_pairs(text, reading):
     """Server=, Data Source=, host= and the like, in a connection string or an address's query."""
+    if re.search(r"\\\s", text):  # an escaped space: what follows may still be the password
+        reading.unclear = True
+        return
     for key, value in PAIR.findall(text):
         value = value.strip("'\"").strip()
         if not HOST_KEY.search(key) or not value or "\0" in value:
@@ -153,12 +160,21 @@ def read_setting(name, value):
     """What to say of a setting, or None when it is about no host and no database."""
     words, reading = words_of(name), Reading()
     last = words[-1]
-    names_host = last in HOST_WORDS or last != "PORT" and any(
-        w.endswith(("HOST", "HOSTS", "HOSTNAME", "HOSTADDR")) and w != "GHOST" for w in words)
+    holds_host = [w in HOST_WORDS or w.endswith(("HOST", "HOSTS", "HOSTNAME", "HOSTADDR")) and w != "GHOST" for w in words]
+    until = len(words)
+    while until > 1 and not holds_host[until - 1] and (words[until - 1] in AFTER_HOST or words[until - 1].isdigit()):
+        until -= 1
+    names_host = holds_host[until - 1]
     names_url = last in ("URL", "URI", "URLS")
     if (SECRET_WORDS.intersection(words) or last == "KEY") and not (names_host or names_url or last == "DSN"):
         reading.unclear = True
         return reading if "://" in value else None
+    if any(holds_host) and not names_host and "://" not in value and last not in ("USER", "USERNAME", "PORT"):
+        reading.unclear = True
+        return reading
+    if SECRET_WORDS.intersection(words) and names_url and "://" not in value:
+        reading.unclear = True
+        return reading
     names_database = value.lower().startswith("jdbc:") or bool(DATABASE_WORDS.intersection(words)) \
         and last not in ("USER", "USERNAME", "PORT")
     read_pairs(read_addresses(value, reading), reading)
