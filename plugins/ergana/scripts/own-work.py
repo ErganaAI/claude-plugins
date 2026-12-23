@@ -54,8 +54,8 @@ UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]"""
 UNSEEN = "?"
 #: No program a checkout's own config names (fsmonitor; filters: state) runs from these reads, before the call is
 #: approved; --no-optional-locks: no index written, so no hook; no partial clone's fetch of a missing object (its
-#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and no transport.
-GIT = ["git", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "--no-optional-locks"]
+#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and GIT_ALLOW_PROTOCOL, over every protocol.* key.
+GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
 FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
@@ -82,7 +82,7 @@ def record_path(sid):
 
 
 def git_env():
-    return dict(os.environ, GIT_NO_LAZY_FETCH="1")
+    return dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none")
 
 
 def state(folder):
