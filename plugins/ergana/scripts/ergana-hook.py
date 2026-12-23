@@ -298,6 +298,8 @@ def shell_checkout(arguments, found, until):
 
 #: Seconds kept after the checks of a push for the report to Ergana (its fresh headers included).
 PACK_RESERVE = 30
+#: The server's bound on one report's results (_RESULTS_MAX): more go in several reports.
+PACK_PART = 200
 
 
 #: Seconds the push gives plugin_settings to learn the packs on and where they apply: a cold start of the server
@@ -351,10 +353,11 @@ def printable(line):
 def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=None):
     """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0405.D1, DR-0456.D1): `pack_checks`
     is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
-    runs them on the files the push changes, ONE report_pack_checks carries the results, and Ergana's answer decides:
-    refuse is a deny with its line and its findings as additionalContext, allow lets the push through (an Advisory
-    pack's findings, DR-0463.D1, still reach the agent as additionalContext and its line the developer). A report that
-    fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
+    runs them on the files the push changes, report_pack_checks carries the results (one report per PACK_PART, sent
+    one after another), and Ergana's answers decide: any refuse is a deny with its line and the findings as
+    additionalContext, allow lets the push through (an Advisory
+    pack's findings, DR-0463.D1, still reach the agent as additionalContext and its line the developer). With no refusal, a
+    report that fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
     not-run line to an answer that does not deny. The plugin words no line but those."""
     try:
         body = json.loads(text) if text.strip() else {}
@@ -397,43 +400,61 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
               for u in (unchecked if isinstance(unchecked, list) else [])
               if isinstance(u, dict) and isinstance(u.get("file"), str) and isinstance(u.get("reason"), str)]
     results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
-    answer = {}
+    answers, failure = [], None
     if (isinstance(results, list) and results) or exhausted:
-        # repo: the pushed checkout's origin, so the results are judged for its packs, not the session's (#2684)
-        pack = {"results": results if isinstance(results, list) else [], "time_budget_exhausted": exhausted, "repo": repo}
-        if start is not None:  # whole milliseconds from the hook's start to the report, a number only
-            pack["duration_ms"] = min(int((time.monotonic() - start) * 1000), 600000)  # the server's bound
-        if isinstance(found.get("changed_lines"), bool):  # an old pack-checks.py never sends it, nor an old server asks
-            pack["changed_lines"] = found["changed_lines"]
-        try:
-            r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks", "15",
-                                "results=.pack_report.results", "time_budget_exhausted=.pack_report.time_budget_exhausted",
-                                "repo=.pack_report.repo", "duration_ms=.pack_report.duration_ms",
-                                "changed_lines=.pack_report.changed_lines"],
-                               capture_output=True, text=True, timeout=25,
-                               input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
-        except (OSError, subprocess.SubprocessError):
-            fail(say("hook.server_too_slow"))
-        if r.returncode != 0:
-            fail(r.stderr or say("hook.server_unreachable"))
-        try:
-            answer = json.loads(r.stdout) if r.stdout.strip() else {}
-        except ValueError:
-            answer = {}
-        if not isinstance(answer, dict):
-            answer = {}
-    message = answer.get("message")
-    if answer.get("decision") == "refuse" and isinstance(message, str) and message.strip():
-        context = answer.get("additionalContext")
+        results = results if isinstance(results, list) else []
+        # the server takes PACK_PART results a report (#267): parts one after another, never two at once (two parts of a
+        # push writing the same pack's tool state could deadlock on the server), each in the time left; a refusal one
+        # part gave still refuses when another fails or the time runs out before it is sent
+        parts = [results[i:i + PACK_PART] for i in range(0, len(results), PACK_PART)] or [[]]
+        for i, part in enumerate(parts):
+            # repo: the pushed checkout's origin, so the results are judged for its packs, not the session's (#2684)
+            pack = {"results": part, "time_budget_exhausted": exhausted and i == len(parts) - 1, "repo": repo}
+            if start is not None and i == 0:  # whole milliseconds from the hook's start to the report, once a push
+                pack["duration_ms"] = min(int((time.monotonic() - start) * 1000), 600000)  # the server's bound
+            if isinstance(found.get("changed_lines"), bool):  # an old pack-checks.py never sends it, nor an old server asks
+                pack["changed_lines"] = found["changed_lines"]
+            left = min(deadline - time.monotonic(), 25)
+            if left < MIN_LEFT + 2:
+                failure = failure or say("hook.server_too_slow")
+                break
+            try:
+                r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks",
+                                    str(max(1, int(min(15, left - 2)))), "results=.pack_report.results",
+                                    "time_budget_exhausted=.pack_report.time_budget_exhausted",
+                                    "repo=.pack_report.repo", "duration_ms=.pack_report.duration_ms",
+                                    "changed_lines=.pack_report.changed_lines"],
+                                   capture_output=True, text=True, timeout=left,
+                                   input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
+            except (OSError, subprocess.SubprocessError):
+                failure = failure or say("hook.server_too_slow")
+                continue
+            if r.returncode != 0:
+                failure = failure or r.stderr or say("hook.server_unreachable")
+                continue
+            try:
+                answer = json.loads(r.stdout) if r.stdout.strip() else {}
+            except ValueError:
+                answer = {}
+            answers.append(answer if isinstance(answer, dict) else {})
+    said = lambda a: isinstance(a.get("message"), str) and a["message"].strip()
+    refused = [a for a in answers if a.get("decision") == "refuse" and said(a)]
+    if failure and not refused:
+        fail(failure)
+    ordered = refused + [a for a in answers if a not in refused]
+    contexts = [a["additionalContext"] for a in ordered if isinstance(a.get("additionalContext"), str)]
+    context = "\n\n".join(c for c in contexts if c.strip())
+    messages = list(dict.fromkeys(printable(a["message"]) for a in ordered if said(a)))
+    if refused:
         body["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": printable(message)}
-        if isinstance(context, str):
+                                      "permissionDecisionReason": messages[0]}
+        if contexts:
             body["hookSpecificOutput"]["additionalContext"] = context
-    elif isinstance(message, str) and message.strip():
-        shown.append(printable(message))
-        context = answer.get("additionalContext")
+        shown += messages[1:]
+    elif messages:
+        shown += messages
         out = body.get("hookSpecificOutput")
-        if isinstance(context, str) and context.strip() and (out is None or isinstance(out, dict)):
+        if context and (out is None or isinstance(out, dict)):
             out = body["hookSpecificOutput"] = out or {"hookEventName": "PreToolUse"}
             before = out.get("additionalContext")
             out["additionalContext"] = f"{before}\n\n{context}" if isinstance(before, str) and before else context

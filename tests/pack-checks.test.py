@@ -324,6 +324,14 @@ r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key"])
 check("rule_filter applies before the 20-finding cap: exactly the 3 inside",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["react/jsx-key"] * 3, r)
 check("finding_count after the rule filter: 3, not 25", r.get("finding_count") == 3, r)
+msgs = [msg("react/jsx-key", i + 1) for i in range(25)] + [msg("react/no-danger", 40 + i) for i in range(2)] \
+    + [msg("other/rule", 50)]
+r = eslint(1, eslint_output(msgs), rule_filter=["react/jsx-key", "react/no-danger"])
+check("rule_counts (server#4026): a failed result counts its findings per rule, after the rule filter, before the cap",
+      r.get("outcome") == "failed" and len(r["findings"]) == 20 and r.get("finding_count") == 27
+      and r.get("rule_counts") == {"react/jsx-key": 25, "react/no-danger": 2}, r)
+r = eslint(0, eslint_output([]), rule_filter=["react/jsx-key"])
+check("rule_counts: none on a result that did not fail", r.get("outcome") == "passed" and "rule_counts" not in r, r)
 own = [dict(msg("no-restricted-syntax", i + 1), message="The project bans this.") for i in range(20)]
 ours = dict(msg("no-restricted-syntax", 40), message="custom-variant-directive: use @custom-variant")
 reset()
@@ -459,6 +467,8 @@ class Fake:
                 outer.calls.append({"tool": name, "arguments": body["params"]["arguments"]})
                 time.sleep(outer.slow.get(name, 0))
                 answer = outer.answers.get(name, "{}")
+                if callable(answer):  # an answer that depends on the call's arguments
+                    answer = answer(body["params"]["arguments"])
                 if answer == "HTTP500":
                     data = b"{}"
                     self.send_response(500)
@@ -883,6 +893,10 @@ r, out = fake_filtered(settings_out("E501"))
 c = settings_calls()
 check("ruff rule_filter: one settings call per folder of the changed files while the rule is not found, then tool_missing",
       r.get("outcome") == "tool_missing" and [x["args"] for x in c] == [SETTINGS + ["sub/z.py"], SETTINGS + ["x.py"]], (calls(), r))
+check("unrun_rules (server#4022): the rule the project's Ruff never enables is named", r.get("unrun_rules") == ["FAST002"], r)
+r, out = fake_filtered(settings_out("FAST001"), rule_filter=("FAST002", "FAST001", "FAST003"))
+check("unrun_rules: only the rules not enabled, sorted", r.get("outcome") == "tool_missing"
+      and r.get("unrun_rules") == ["FAST002", "FAST003"], r)
 r, out = fake_filtered(settings_out("FAST002"), rc="2")
 check("ruff rule_filter: settings exiting non-zero prove nothing: tool_missing", r.get("outcome") == "tool_missing", (r, out))
 for name, body in {"empty": "", "another version's output": "Resolved settings for: x\nlinter.rules = [E501]\n"}.items():
@@ -1417,6 +1431,9 @@ out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(5)]}, lines=True)
 check("lines: a finding on a changed line is kept, one on another line goes to older, both counted",
       out.get("changed_lines") is True and lines_of(r) == [3] and lines_of(r, "older") == [5] and r.get("finding_count") == 1
       and r.get("older_count") == 1 and r.get("outcome") == "failed", (out, r))
+out, r = split_run(top_l, {"web/e.ts": [lm(3), lm(3, rule="r/y"), lm(5), lm(4, rule="r/z")]}, lines=True)
+check("rule_counts split by changed lines: only the changed findings are counted",
+      r.get("rule_counts") == {"r/x": 1, "r/y": 1}, r)
 # where by_message (the pack's own findings of a shared rule) meets changed lines: the project's finding on a changed
 # line is neither shown nor counted, kept or older; the pack's are split on the changed lines as any other
 def by_run(found):
@@ -1636,23 +1653,85 @@ out, r = split_run(top_m, {"web/e.ts": [lm(3), lm(6)]}, lines=True)
 check("a push on the default branch: the commit's lines are changed, the rest older",
       out.get("changed_lines") is True and found_of(r) == [("e.ts", 3)] and found_of(r, "older") == [("e.ts", 6)], (out, r))
 
-# -- the server takes 200 results at most: the extra ones (a file not checked, a rule not run) are dropped first ------
-judged = [{"outcome": "passed", "n": i} for i in range(199)]
-extras = [{"outcome": "error", "_of": judged[0], "_flipped": False}, {"outcome": "tool_missing", "_of": judged[1]},
-          {"outcome": "error", "_of": judged[2], "_flipped": False}]
-notes = []
-kept = pc.fit_results(judged + extras, notes)
-check("extra results are dropped first past the server bound: judged ones all kept, the first extra too, a dropped "
-      "rule not run noted",
-      len(kept) == 200 and all(j in kept for j in judged) and kept[199]["outcome"] == "error"
-      and not any("_of" in r or "_flipped" in r for r in kept) and notes == ["not_run"], (len(kept), notes))
-judged = [{"outcome": "passed"} for _ in range(199)] + [{"outcome": "failed", "findings": [1]}]
-extras = [{"outcome": "error", "_of": judged[0], "_flipped": True}, {"outcome": "tool_missing", "_of": judged[199]}]
-notes = []
-kept = pc.fit_results(judged + extras, notes)
-check("extra results dropped past the server bound still show: the check is an error again, the could-not-run note",
-      len(kept) == 200 and kept[0]["outcome"] == "error" and kept[199]["outcome"] == "failed" and notes == ["not_run"],
-      (len(kept), kept[0], notes))
+# -- unrun_rules through eslint-run.mjs (here the fake node): the rules it names as not run ------------------------------
+top_e = new_repo()
+write(os.path.join(top_e, "web", "node_modules", ".bin", "eslint"), "#!/bin/sh\nexit 0\n")
+os.chmod(os.path.join(top_e, "web", "node_modules", ".bin", "eslint"), 0o755)
+commit(top_e, {"web/a.tsx": "export const a = 2\n"})
+
+
+def runner(rc, out_text, err_text, rule_filter):
+    reset()
+    env = {"FAKE_RC": str(rc), "FAKE_OUT": out_file(out_text), "FAKE_ERR": out_file(err_text)}
+    return run_checks(top_e, [eslint_check(rule_filter=rule_filter)], env=env)[1].get("results") or [{}]
+
+
+results = runner(2, "", "rule not found or not enabled: react/jsx-key ergana/no-x\n", ["react/jsx-key", "ergana/no-x"])
+check("unrun_rules: the runner's exit 2 names the rules not run; an ergana/* wrapper is no project setting to enable",
+      [x.get("outcome") for x in results] == ["tool_missing"] and results[0].get("unrun_rules") == ["react/jsx-key"],
+      results)
+results = runner(2, "", "rule not found or not enabled: ergana/no-x\n", ["ergana/no-x"])
+check("unrun_rules: none when only ergana/* wrappers did not run", [x.get("outcome") for x in results] == ["tool_missing"]
+      and "unrun_rules" not in results[0], results)
+found = eslint_output([msg("react/jsx-key", 1)], path=os.path.join(top_e, "web", "a.tsx"))
+results = runner(1, found, "rule not found or not enabled: react/no-danger\n", ["react/jsx-key", "react/no-danger"])
+check("unrun_rules beside findings: the added tool_missing result names the rule, the failed one counts its own",
+      [x.get("outcome") for x in results] == ["failed", "tool_missing"] and results[1].get("unrun_rules") == ["react/no-danger"]
+      and "unrun_rules" not in results[0] and results[0].get("rule_counts") == {"react/jsx-key": 1}, results)
+
+# -- claude-plugins#267: past the server's 200 results a push sends several reports, every result once ----------------
+many = [dict(CHECK_WIRE, check_id="c%03d" % i) for i in range(201)]
+passing = {"FAKE_RC": "0", "FAKE_OUT": out_file(eslint_output([]))}
+
+
+def batch_answers(answer):
+    return {"before_edit": json.dumps({"pack_checks": many}), "report_pack_checks": answer}
+
+
+def has(arguments, check_id):
+    return any(x.get("check_id") == check_id for x in arguments["results"])
+
+
+REFUSE = json.dumps({"decision": "refuse", "message": LINE, "additionalContext": "- c200"})
+p = push(top5, batch_answers(json.dumps({"decision": "allow"})), env=passing)
+reports = sorted(srv.named("report_pack_checks"), key=lambda c: len(c["arguments"]["results"]), reverse=True)
+sent = [x["check_id"] for c in reports for x in c["arguments"]["results"]]
+check("201 results: two reports of 200 and 1, every result sent once, the push allowed",
+      [len(c["arguments"]["results"]) for c in reports] == [200, 1] and sorted(sent) == sorted(c["check_id"] for c in many)
+      and p.returncode == 0 and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr, [len(c["arguments"]["results"]) for c in reports]))
+check("one duration per push: only the first report carries duration_ms, every report the repo",
+      [("duration_ms" in c["arguments"]) for c in reports] == [True, False]
+      and all(c["arguments"].get("repo") for c in reports), [c["arguments"].keys() for c in reports])
+p = push(top5, batch_answers(lambda a: REFUSE if has(a, "c200") else json.dumps({"decision": "allow"})), env=passing)
+h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput", {})
+check("a refusal in the second report refuses the push", p.returncode == 0 and h.get("permissionDecision") == "deny"
+      and h.get("permissionDecisionReason") == LINE and h.get("additionalContext") == "- c200", (p.stdout, p.stderr))
+p = push(top5, batch_answers(lambda a: REFUSE if has(a, "c200") else "HTTP500"), env=passing)
+h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput", {})
+check("a report that fails to send never undoes another report's refusal: the push is refused",
+      p.returncode == 0 and h.get("permissionDecision") == "deny" and h.get("permissionDecisionReason") == LINE,
+      (p.returncode, p.stdout, p.stderr))
+
+
+def refuse_then_hang(a):
+    if has(a, "c200"):
+        time.sleep(30)  # past the part's own timeout: this part never answers
+    return REFUSE
+
+
+p = push(top5, batch_answers(refuse_then_hang), env=passing)
+h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput", {})
+check("a refusal in the first report stands when the second times out: the push is refused",
+      p.returncode == 0 and h.get("permissionDecision") == "deny" and h.get("permissionDecisionReason") == LINE,
+      (p.returncode, p.stdout, p.stderr))
+p = push(top5, batch_answers(lambda a: "HTTP500" if has(a, "c000") else json.dumps({"decision": "allow"})), env=passing)
+check("no refusal and one report failing: the could-not-reach line, exit 1 (the push goes through)",
+      p.returncode == 1 and p.stderr.strip().startswith("Ergana ›") and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr))
+p = push(top5, batch_answers(json.dumps({"decision": "allow", "message": ADVISED, "additionalContext": "- x"})), env=passing)
+out = json.loads(p.stdout) if p.stdout.strip() else {}
+check("the same advisory line from two reports is shown once, both contexts reach the agent",
+      out.get("systemMessage", "").count(ADVISED) == 1
+      and out.get("hookSpecificOutput", {}).get("additionalContext") == "- x\n\n- x", p.stdout)
 
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
 import hashlib  # noqa: E402
