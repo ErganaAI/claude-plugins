@@ -67,8 +67,11 @@ parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is
 check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
 `unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
 on a statement of a table the same .sql file created before it (IF NOT EXISTS too; sql-engine.mjs's new_tables) are
-dropped: that table is empty and nobody else writes to it yet. Limit: a table CREATE TABLE IF NOT EXISTS met already
-there, live and full, loses its real finding.
+dropped: that table is empty and nobody else writes to it yet. So are those on a table the file proves empty with ALTER
+TABLE ... ADD COLUMN ... NOT NULL that gives no value, which PostgreSQL refuses on a table with rows; a file whose
+comments show a part run apart (a way back, a Liquibase changeset) proves nothing. Limits: a real finding is lost on a
+table CREATE TABLE IF NOT EXISTS met already there, live and full, on a parent (INHERITS) whose full child table already
+had the column, and on a table that a function run by an ALTER TABLE or CREATE INDEX fills or empties.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
@@ -1510,7 +1513,7 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
     count are those on changed lines, older and older_count the others; older is None when the lines are not known.
     Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
     judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
-    a table the same file created before it are dropped (new_table_spans, before `deadline`)."""
+    a table the same file created before it, or proves empty, are dropped (new_table_spans, before `deadline`)."""
     def failed(found):
         found = found[:MAX_COUNT]
         if lines is None:
@@ -1553,23 +1556,25 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
 #: else yet): the PostgreSQL pack's idx-create-concurrently-production and alter-add-constraint-not-valid rule on a
-#: large live table. A table made by CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1
-#: true), so one that already existed, live and full, loses its real finding. Squawk's own --assume-in-transaction is
-#: not used: it silences prefer-robust-stmts in every file.
+#: large live table. The same holds for a table the file proves empty (sql-engine.mjs's provesEmpty). A table made by
+#: CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1 true), so one that already existed, live
+#: and full, loses its real finding. Squawk's own --assume-in-transaction is not used: it silences prefer-robust-stmts in
+#: every file.
 NEW_TABLE_RULES = ("require-concurrent-index-creation", "constraint-missing-not-valid")
-CREATES_TABLE = re.compile(r"\bcreate\b[^;]*?\btable\b", re.I)
+MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 
 
 def new_table_spans(found, top, deadline):
     """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
-    (sql-engine.mjs's new_tables), asked only for the files of NEW_TABLE_RULES findings that hold a CREATE ... TABLE.
+    or proves empty (sql-engine.mjs's new_tables), asked only for the files of NEW_TABLE_RULES findings that hold a
+    CREATE ... TABLE or a NOT NULL.
     Empty when the engine fails or runs out of time: every finding then stays."""
     files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
     wanted = []
     for f in files:
         try:
             with open(os.path.join(top, f), "rb") as handle:
-                if CREATES_TABLE.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
+                if MAY_BE_EMPTY.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
                     wanted.append(f)
         except OSError:
             pass

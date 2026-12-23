@@ -858,44 +858,106 @@ function check(input, files) {
   return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err, checked };
 }
 
+// PostgreSQL's own types a column is commonly given: unqualified, a name of pg_catalog wins over a schema's (unless
+// search_path names pg_catalog after that schema). Any other type (serial, an enum, a domain) may bring a value of its
+// own. INTEGER, TIMESTAMP... parse as pg_catalog.<name>.
+const PLAIN_TYPES = new Set(("text uuid json jsonb bytea date time timetz timestamp timestamptz interval bool int2 int4 "
+  + "int8 float4 float8 numeric money varchar bpchar name oid xml inet cidr macaddr macaddr8 tsvector tsquery point line "
+  + "lseg box path polygon circle int4range int8range numrange tsrange tstzrange daterange").split(" "));
+const GIVES_VALUE = ["CONSTR_DEFAULT", "CONSTR_GENERATED", "CONSTR_IDENTITY"];
+// The statements that by themselves neither add nor remove a row of a table that is still there; an ALTER TABLE of
+// MOVES_ROWS does.
+const SCHEMA_ONLY = new Set(["CreateStmt", "IndexStmt", "AlterTableStmt", "DropStmt", "RenameStmt", "CreateEnumStmt",
+  "AlterEnumStmt", "CommentStmt"]);
+// A comment that may open a part of the file run apart from the rest: a migration's way back (goose, dbmate, tern,
+// MyBatis, Play, Liquibase...) or a Liquibase changeset. A word matched by mistake only keeps an alert.
+const COMMENT = /--.*|\/\*[^]*?(?:\*\/|$)/g;
+const RUN_APART = /\b(?:downs?|downgrade|drop below|undo|roll[ -]?back|revert|backwards?|changeset)\b/i;
+const MOVES_ROWS = ["AT_AttachPartition", "AT_DetachPartition", "AT_AddInherit", "AT_DropInherit"];
+
+// Whether an ALTER TABLE only passes on an empty table: ADD COLUMN ... NOT NULL that gives existing rows no value.
+function provesEmpty(s) {
+  return s.objtype === "OBJECT_TABLE" && (s.cmds || []).some(({ AlterTableCmd: c }) => {
+    const column = c && c.subtype === "AT_AddColumn" && !c.missing_ok && c.def && c.def.ColumnDef;
+    if (!column) return false;
+    const type = ((column.typeName && column.typeName.names) || []).map((n) => n.String && n.String.sval);
+    if (!(type.length === 1 ? PLAIN_TYPES.has(type[0]) : type[0] === "pg_catalog")) return false;
+    const rules = (column.constraints || []).map((r) => r.Constraint || {});
+    return rules.some((r) => r.contype === "CONSTR_NOTNULL" && !r.is_no_inherit)
+      && !rules.some((r) => GIVES_VALUE.includes(r.contype));
+  });
+}
+
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
-// written by anyone but this file: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops Squawk's
-// require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after CREATE TABLE
-// (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH PARTITION of
-// another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL folds them:
-// schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that shares a line
-// with an index or ALTER TABLE on another table is left out: that statement's finding stays.
+// written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
+// Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after
+// CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH
+// PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
+// folds them: schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that
+// shares a line with an index or ALTER TABLE on another table is left out: that statement's finding stays.
+// A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a
+// created one it stays so only while the statements are SCHEMA_ONLY; the proof also holds back over the CREATE INDEX
+// and ALTER TABLE that directly precede it, since none of them removes a row. It ends when the name may have become
+// another table's: a schema or anything but a table or a column renamed, a schema dropped, a table of that name dropped
+// or renamed under another spelling (t, app.t). A file with a RUN_APART comment gets no proof.
+// ponytail: a full child table (INHERITS) that already had the column lets the ALTER pass; the file cannot show it.
+// ponytail: a function an ALTER TABLE or CREATE INDEX runs (DEFAULT, USING, CHECK) may fill the table after the proof,
+// or empty it before; nothing here reads what a function does.
 // ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
 // existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
 function newTableSpans(f) {
-  const made = new Set();
+  const made = new Map(); // table: "created" or "proven" empty
   const key = (schema, name) => JSON.stringify([schema || "", name]);
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
-  const spans = [];
-  const others = [];
+  const seen = []; // the CREATE INDEX and ALTER TABLE: {table, span, empty}
+  const endProofs = (name) => { // of the tables of that name, whatever the schema, or of all
+    for (const [k, how] of [...made]) {
+      if (how === "proven" && (name === undefined || JSON.parse(k)[1] === name)) made.delete(k);
+    }
+  };
+  const runsWhole = !(f.text.match(COMMENT) || []).some((c) => RUN_APART.test(c));
+  let since = 0; // the first of `seen` a proof still reaches back to
   for (const raw of f.roots) {
     const [type, s] = Object.entries(raw.stmt || {})[0] || [];
-    if (type === "CreateStmt") made.add(of(s.relation));
-    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.add(of(s.into && s.into.rel));
+    const moves = type === "AlterTableStmt"
+      && (s.cmds || []).some((c) => c.AlterTableCmd && MOVES_ROWS.includes(c.AlterTableCmd.subtype));
+    if (moves) since = seen.length + 1; // this statement too met the rows it moves
+    else if (type !== "IndexStmt" && type !== "AlterTableStmt") since = seen.length;
+    if (moves || !SCHEMA_ONLY.has(type) || s.removeType === "OBJECT_SCHEMA"
+      || (type === "RenameStmt" && s.renameType !== "OBJECT_TABLE" && s.renameType !== "OBJECT_COLUMN")) endProofs();
+    if (type === "CreateStmt") made.set(of(s.relation), "created");
+    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.set(of(s.into && s.into.rel), "created");
     else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
       for (const o of s.objects || []) {
         const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);
         made.delete(key(parts.length > 1 ? parts[parts.length - 2] : "", parts[parts.length - 1]));
+        endProofs(parts[parts.length - 1]);
       }
     } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
       const was = of(s.relation);
       const now = key(s.relation && s.relation.schemaname, s.newname);
-      if (made.delete(was)) made.add(now);
+      const how = made.get(was);
+      made.delete(was);
+      endProofs(s.relation && s.relation.relname);
+      endProofs(s.newname);
+      if (how) made.set(now, how);
       else made.delete(now);
     } else if (type === "VariableSetStmt" && s.name === "search_path") {
-      for (const k of [...made]) if (JSON.parse(k)[0] === "") made.delete(k);
-    } else if ((type === "IndexStmt" || type === "AlterTableStmt") && made.has(of(s.relation))) {
+      for (const k of [...made.keys()]) if (JSON.parse(k)[0] === "") made.delete(k);
+    } else if (type === "IndexStmt" || type === "AlterTableStmt") {
+      const table = of(s.relation);
       const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
         && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
-      if (attach) made.delete(of(s.relation));
-      (attach ? others : spans).push([f.lines.get(raw), f.ends.get(raw)]);
-    } else if (type === "IndexStmt" || type === "AlterTableStmt") others.push([f.lines.get(raw), f.ends.get(raw)]);
+      if (attach) made.delete(table);
+      else if (type === "AlterTableStmt" && runsWhole && !made.has(table) && provesEmpty(s)) {
+        made.set(table, "proven");
+        for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
+      }
+      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table) });
+    }
   }
+  const spans = seen.filter((x) => x.empty).map((x) => x.span);
+  const others = seen.filter((x) => !x.empty).map((x) => x.span);
   return spans.filter(([a, b]) => !others.some(([c, d]) => c <= b && a <= d));
 }
 
@@ -907,7 +969,7 @@ try {
 }
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
   // stdin {"new_tables": [file...], "folder": <absolute>}: stdout {file: [[first line, last line]...]} for each .sql
-  // file of the folder that parses and has statements on its own new tables (newTableSpans). Exit 0.
+  // file of the folder that parses and has statements on its own new or proven empty tables (newTableSpans). Exit 0.
   let spans = {};
   try {
     enter(input.folder);

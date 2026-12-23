@@ -1208,6 +1208,14 @@ if TOOLS_OK:
                    rule_filter=BOTH)
     check("real Squawk: a table CREATE TABLE IF NOT EXISTS made earlier in the file counts as new: passed",
           r.get("outcome") == "passed", r)
+    r = squawk_run(squawk_repo({"m.sql": 'ALTER TABLE "t" ADD "c" text NOT NULL;\nCREATE INDEX i ON t (c);\n'
+                                         "ALTER TABLE t ADD CONSTRAINT k CHECK (b > 0);\nCREATE INDEX j ON old (b);\n",
+                                "n.sql": "ALTER TABLE t ADD COLUMN c text NOT NULL DEFAULT '';\nCREATE INDEX i ON t (c);\n"}),
+                   rule_filter=BOTH)
+    check("real Squawk: a table proven empty by a NOT NULL column with no default has no finding, in a file that creates "
+          "no table; an old table's, or one whose column has a default, stay",
+          r.get("outcome") == "failed" and sorted((f["file"], f["line"], f["rule_id"]) for f in r["findings"])
+          == [("web/m.sql", 4, "require-concurrent-index-creation"), ("web/n.sql", 2, "require-concurrent-index-creation")], r)
     r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}), rule_filter=None)
     check("real Squawk: Squawk's other rules on a new table are untouched (prefer-robust-stmts stays)",
           "prefer-robust-stmts" in [f["rule_id"] for f in r.get("findings", [])]
