@@ -717,6 +717,11 @@ store(srv.origin)
 p, c, n = shell("FOO=1 git commit -m x")
 check("shell-commit-only-checks", p.returncode == 0 and n == 0 and p.stderr == "" and p.stdout == "",
       (p.stdout, p.stderr, n))
+# `<<` in quotes or arithmetic is no heredoc: the push after it is still sent
+for command in ('echo "a << b"\ngit push origin HEAD', "echo $((1 << n))\ngit push origin HEAD"):
+    p, c, n = shell(command)
+    a = c["body"]["params"]["arguments"] if c else {}
+    check("shell-no-heredoc-" + command, a.get("shell") == "push", (p.stdout, p.stderr, n))
 nogit = tempfile.mkdtemp(dir=TMP)
 p, c, n = shell("git commit -m x", cwd=nogit)
 check("shell-not-a-checkout", p.returncode == 0 and n == 0 and p.stdout == "", (p.stdout, n))

@@ -17,7 +17,7 @@ be sent, no setup offered. There is no fallback to another branch.
 
 Other lines are not this script's. Callers load it by its path (with `__file__`) and use `read`, `plan` (one check's command for a
 list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
-commits of a command line) and `gate` (runs the checks of those commits and says whether they are refused,
+commits of a command line), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
 question dialog: `asked` and `answered` read their answer (DR-0492.D1).
 
@@ -333,31 +333,136 @@ def changed_line(result, data):
 
 # --- the commits of a command line -----------------------------------------------------------------------------
 
-HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*\\?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 #: Words that may stand before the command of a segment.
-LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "time", "env", "command", "nohup", "exec"}
+LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+#: Programs that run the command after their options, in the same folder: (options alone, options whose value is
+#: attached or the next word, whether a duration comes before the command). Any other form is not read through.
+WRAPPERS = {"time": ({"-p"}, {"-f", "-o", "--format", "--output"}, False),
+            "env": ({"-", "-i", "--ignore-environment"}, {"-u", "--unset"}, False),
+            "command": ({"-p"}, set(), False), "nohup": (set(), set(), False), "exec": ({"-c", "-l"}, {"-a"}, False),
+            "nice": (set("-%d" % n for n in range(1, 20)), {"-n", "--adjustment"}, False),
+            "stdbuf": (set(), {"-i", "-o", "-e", "--input", "--output", "--error"}, False),
+            "timeout": ({"--foreground", "--preserve-status", "-v", "--verbose"},
+                        {"-k", "--kill-after", "-s", "--signal"}, True)}
+WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
+DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
+#: Programs that run a command in a way the text does not tell (another person, folder or moment): a `git commit`
+#: behind them is seen, never placed. The value: how many words stand before the command, options left out.
+UNREAD = {"sudo": 0, "doas": 0, "xargs": 0, "parallel": 0, "setsid": 0, "ionice": 0, "caffeinate": 0, "flock": 1,
+          "timeout": 1, "gtimeout": 1}
+#: Programs that only print or search the words they are given.
+PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "man", "which"}
+SHELLS = ("sh", "bash", "zsh")
 #: git's global options whose value is the next word.
 GLOBAL_VALUES = {"-C", "-c"}
-GLOBAL_FLAGS = {"--no-pager", "--paginate", "-p", "-P"}
+GLOBAL_FLAGS = {"--no-pager", "--paginate", "-p", "-P", "--no-optional-locks", "--no-advice"}
+#: Those that print something instead of running a command, and those that point git elsewhere with the next word.
+GLOBAL_PRINTS = {"--help", "-h", "--version", "-v", "--exec-path", "--html-path", "--man-path", "--info-path"}
+GLOBAL_ELSEWHERE = {"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"}
+#: What names the current folder or its checkout's root, and a plain path after it.
+CURRENT = re.compile(r"(?:(\$\(\s*git\s+rev-parse\s+--show-toplevel(?:\s+2>\s*/dev/null)?\s*\))"
+                     r"|\$\(\s*pwd(?:\s+-[LP])?\s*\)|\$PWD|\$\{PWD\})(/[^$`*?\[{]*)?")
+SEQUENCE = re.compile(r"(-?[0-9]{1,9})\.\.(-?[0-9]{1,9})(?:\.\.(-?[0-9]{1,9}))?|([A-Za-z])\.\.([A-Za-z])")
+#: More words than this from one word's braces, or braces nested deeper or twice as many: the word is not read.
+MAX_WORDS = 1000
+MAX_DEPTH = 40
 #: `git commit`'s options whose value is the next word when it is not attached.
 COMMIT_VALUES = {"--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--author",
                  "--date", "--template", "--cleanup", "--trailer"}
 SHORT_VALUES = "mFCct"
 
 
+def heredoc_word(text, i):
+    """(the closing word, the index after it) of the heredoc whose word starts at or after `i`, quotes taken off."""
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    word, quote = "", ""
+    while i < len(text) and (quote or text[i] not in " \t\n;&|<>()"):
+        c = text[i]
+        if c == quote:
+            quote = ""
+        elif quote:
+            word += c
+        elif c in "'\"":
+            quote = c
+        elif c != "\\":
+            word += c
+        i += 1
+    return word, i
+
+
 def without_heredocs(command):
-    kept, end = [], None
-    for line in command.split("\n"):
-        if end is not None:
-            if line.strip() == end:
-                end = None
+    """The command with every heredoc's body and closing line dropped. `<<` counts only where a shell reads it as
+    one: not in quotes, a comment or arithmetic. A heredoc whose closing line is missing drops nothing. ergana-hook.py
+    reads its commands through this too."""
+    out, start, i = [], 0, 0
+    # what is open, innermost last: ["(", heredocs whose body comes], ['"'] or ["((", its open parentheses]
+    opened = [["(", []]]
+    while i < len(command):
+        c, now = command[i], opened[-1]
+        if c == "\\":
+            i += 2
             continue
-        kept.append(line)
-        found = HEREDOC.search(line)
-        if found:
-            end = found.group(1)
-    return "\n".join(kept)
+        if now[0] != "((" and command.startswith("$((", i):
+            opened.append(["((", 2])
+            i += 3
+            continue
+        if now[0] != "((" and command.startswith("$(", i):
+            opened.append(["(", []])
+            i += 2
+            continue
+        if now[0] == '"':
+            if c == '"':
+                opened.pop()
+        elif now[0] == "((":
+            now[1] += (c == "(") - (c == ")")
+            if not now[1]:
+                opened.pop()
+        elif c == "'":
+            end = command.find("'", i + 1)
+            i = len(command) if end == -1 else end
+        elif c == '"':
+            opened.append(['"'])
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            end = command.find("\n", i)
+            i = len(command) if end == -1 else end
+            continue
+        elif command.startswith("((", i):
+            opened.append(["((", 2])
+            i += 1
+        elif c == "(":
+            opened.append(["(", []])
+        elif c == ")":
+            if len(opened) > 1:
+                opened.pop()
+        elif command.startswith("<<<", i):
+            i += 2
+        elif command.startswith("<<", i):
+            dash = command.startswith("-", i + 2)
+            word, i = heredoc_word(command, i + 2 + dash)
+            now[1].append((word, dash))
+            continue
+        elif c == "\n" and now[1]:
+            body, after = i + 1, i + 1
+            for word, dash in now[1]:
+                line = after
+                while line < len(command):
+                    end = command.find("\n", line)
+                    end = len(command) if end == -1 else end
+                    text = command[line:end]
+                    line = end + 1
+                    if (text.lstrip("\t") if dash else text) == word:
+                        after = line
+                        break
+                else:
+                    break
+            now[1] = []
+            out.append(command[start:body])
+            start = i = after
+            continue
+        i += 1
+    return "".join(out) + command[start:]
 
 
 def closing(text, start):
@@ -382,18 +487,75 @@ def closing(text, start):
     return len(text)
 
 
+class TooMany(Exception):
+    """A word's braces make more words than are read."""
+
+
+def braces(word, live, depth=0):
+    """The words a shell makes of one word's braces. `live`: for each character, whether it stands outside quotes."""
+    if depth > MAX_DEPTH or word.count("{") > 2 * MAX_DEPTH:
+        raise TooMany()
+    for start in (i for i, c in enumerate(word) if c == "{" and live[i]):
+        level, commas, end = 0, [], None
+        for i in range(start, len(word)):
+            if not live[i]:
+                continue
+            level += (word[i] == "{") - (word[i] == "}")
+            if word[i] == "," and level == 1:
+                commas.append(i)
+            if not level:
+                end = i
+                break
+        if end is None:
+            continue
+        middle, series = [], SEQUENCE.fullmatch(word[start + 1:end])
+        if commas:
+            for a, b in zip([start] + commas, commas + [end]):
+                middle += braces(word[a + 1:b], live[a + 1:b], depth + 1)
+        elif series:
+            first, last, step, low, high = series.groups()
+            a, b = (ord(low), ord(high)) if low else (int(first), int(last))
+            by = abs(int(step or 1)) or 1
+            if abs(b - a) // by >= MAX_WORDS:
+                raise TooMany()
+            wide = 0 if low or not re.search(r"(?:^|-|\.)0[0-9]", word[start + 1:end]) else max(len(first), len(last))
+            middle = [chr(n) if low else str(n).zfill(wide)
+                      for n in (range(a, b + 1, by) if a <= b else range(a, b - 1, -by))]
+        else:
+            continue
+        after = braces(word[end + 1:], live[end + 1:], depth + 1)
+        if len(middle) * len(after) > MAX_WORDS:
+            raise TooMany()
+        return [word[:start] + m + a for m in middle for a in after]
+    return [word]
+
+
 def tokens(text, inner):
-    """The command's words and operators: ("word", value, literal) and ("op", one of ; & | ( )). Redirections and
-    comments are left out. A word is not literal when a shell would change it (a variable, a substitution, a glob);
-    what a `$(...)` holds is added to `inner`."""
-    out, word, literal, redirect, quote, i = [], None, True, False, "", 0
+    """The command's words and operators: ("word", value, literal, words) and ("op", one of ; & | ( )). Redirections
+    and comments are left out. A word is not literal when a shell would change it (a variable, a substitution, a glob);
+    `words` is what the shell makes of it, globs left to git, or None when the text does not tell (a variable, a
+    substitution, too many braces). What a `$(...)` holds is added to `inner`."""
+    out, word, live, literal, known, redirect, quote, i = [], None, [], True, True, False, "", 0
+
+    def add(more, unquoted=False):
+        nonlocal word
+        word = word or []
+        word.extend(more)
+        live.extend([unquoted] * len(more))
 
     def end():
-        nonlocal word, literal, redirect
+        nonlocal word, literal, known, redirect
         if word is not None:
             if not redirect:
-                out.append(("word", word, literal))
-            word, literal, redirect = None, True, False
+                word, words = "".join(word), None
+                if known:
+                    try:
+                        words = [os.path.expanduser(w) if w[:1] == "~" and live[0] else w for w in braces(word, live)]
+                    except TooMany:
+                        pass
+                out.append(("word", word, literal, words))
+            word, literal, known, redirect = None, True, True, False
+            del live[:]
 
     while i < len(text):
         c = text[i]
@@ -401,31 +563,33 @@ def tokens(text, inner):
             if c == "'":
                 quote = ""
             else:
-                word += c
+                add(c)
         elif c == "\\":
             if i + 1 < len(text) and text[i + 1] != "\n":
-                word = (word or "") + (text[i + 1] if not quote or text[i + 1] in '"\\$`' else c + text[i + 1])
+                add(text[i + 1] if not quote or text[i + 1] in '"\\$`' else c + text[i + 1])
             i += 1
         elif text.startswith("$(", i):
             stop = closing(text, i + 2)
             inner.append(text[i + 2:stop])
-            word, literal, i = (word or ""), False, stop
+            add(text[i:stop + 1])
+            literal, known, i = False, False, stop
         elif quote:
             if c == '"':
                 quote = ""
             else:
-                literal = literal and c not in "$`"
-                word += c
+                literal, known = literal and c not in "$`", known and c not in "$`"
+                add(c)
         elif c in "'\"":
-            quote, word = c, word or ""
+            quote, word = c, word or []
         elif c in " \t":
             end()
         elif c == "#" and word is None:
             while i + 1 < len(text) and text[i + 1] != "\n":
                 i += 1
         elif c in "<>" or (c == "&" and text.startswith("&>", i)):
-            if word is not None and word.isdigit():
+            if word is not None and "".join(word).isdigit():
                 word = None  # the descriptor of `2>&1`
+                del live[:]
             end()
             while i + 1 < len(text) and text[i + 1] in "<>&|":
                 i += 1
@@ -435,32 +599,62 @@ def tokens(text, inner):
             redirect = False
             out.append(("op", ";" if c == "\n" else c))
         else:
-            literal = literal and c not in "$`*?[{"
-            word = (word or "") + c
+            literal, known = literal and c not in "$`*?[{", known and c not in "$`"
+            add(c, True)
         i += 1
     end()
     return out
 
 
-def folder_after(here, word, literal):
-    """The folder a `cd` or `-C` with this word leads to from `here`, or None when the text does not tell."""
+def root_of(folder):
+    """The top level of the checkout that holds this folder, read from the folders alone, or None."""
+    folder = os.path.realpath(folder)
+    while not os.path.exists(os.path.join(folder, ".git")):
+        if folder == os.path.dirname(folder):
+            return None
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def folder_after(where, token, here):
+    """The folder a `cd` or `-C` with this word leads to from `where`, in a shell standing in `here`; None when the
+    text does not tell."""
+    word, literal = token[0], token[1]
     if word == "~" or word.startswith("~/"):
         word = os.path.expanduser(word)
-    if not literal or word == "-" or word.startswith("~"):
+    if not literal:
+        current = CURRENT.fullmatch(word)
+        if not current or here is None:
+            return None
+        top = root_of(here) if current.group(1) else here
+        return top and os.path.normpath(os.path.join(top, (current.group(2) or "").lstrip("/")))
+    if word == "-" or word.startswith("~"):
         return None
     if os.path.isabs(word):
         return os.path.normpath(word)
-    return None if here is None else os.path.normpath(os.path.join(here, word))
+    return None if where is None else os.path.normpath(os.path.join(where, word))
+
+
+def expanded(values):
+    """[(word, whether the text tells it)] of these words, as the shell passes them."""
+    return [one for v in values for one in ([(v[0], False)] if v[2] is None else [(w, True) for w in v[2]])]
 
 
 def commit_options(words):
-    """{"all", "include", "paths"} of the words after `git commit`."""
-    taken = {"all": False, "include": False, "paths": []}
+    """{"all", "include", "paths", "unknown"} of the words after `git commit`, as `expanded` gives them; `unknown`
+    when one that chooses the files is not told by the text."""
+    taken = {"all": False, "include": False, "paths": [], "unknown": False}
+
+    def path(word, told):
+        taken["paths"].append(word)
+        taken["unknown"] = taken["unknown"] or not told
+
     i = 0
     while i < len(words):
-        word = words[i]
+        word, told = words[i]
         if word == "--":
-            taken["paths"] += words[i + 1:]
+            for one in words[i + 1:]:
+                path(*one)
             break
         if word.startswith("--"):
             taken["all"] = taken["all"] or word == "--all"
@@ -476,60 +670,132 @@ def commit_options(words):
                 taken["all"] = taken["all"] or letter == "a"
                 taken["include"] = taken["include"] or letter == "i"
         else:
-            taken["paths"].append(word)
+            path(word, told)
         i += 1
     return taken
 
 
-def commits(command, base, depth=0):
-    """The `git commit`s of a command line, in order: {"folder", "all", "include", "paths", "adds"}, `adds` being
-    the `git add`s before it, each (folder, words after `add`). A commit whose folder the text does not tell is
-    left out."""
-    if not isinstance(command, str) or depth > 3:
+def add_words(words):
+    """The words after `git add`, or None when one that chooses the files is not told by the text."""
+    paths_only = False
+    for word, told in words:
+        if not told and (paths_only or not word.startswith("-")):
+            return None
+        paths_only = paths_only or word == "--"
+    return [word for word, _ in words]
+
+
+def unwrapped(values):
+    """(the words of the command itself, whether it is read): what stands before it (assignments, `then`, `timeout
+    60`) taken off. A command that is not read is one behind a program or an option this does not follow."""
+    while values:
+        name = os.path.basename(values[0][0])
+        if values[0][0] in LEADING or ASSIGNMENT.match(values[0][0]):
+            values = values[1:]
+            continue
+        if name not in WRAPPERS:
+            return (behind(values, UNREAD[name]), False) if name in UNREAD else (values, True)
+        flags, valued, duration = WRAPPERS[name]
+        i = 1
+        while i < len(values) and values[i][0].startswith("-"):
+            word = values[i][0]
+            if word in valued:
+                i += 2
+            elif word in flags or word.partition("=")[0] in valued or (word[1] != "-" and word[:2] in valued):
+                i += 1
+            elif word == "--":
+                i += 1
+                break
+            elif name == "command":  # `command -v git`: it only says where the program is
+                return [], True
+            else:
+                return behind(values, UNREAD.get(name, 0)), False
+        if duration:
+            if i < len(values) and not DURATION.fullmatch(values[i][0]):
+                return behind(values, 1), False
+            i += 1
+        values = values[i:]
+    return [], True
+
+
+def behind(values, before):
+    """The words from the `git` or the shell that this program runs, or none: only options, their values,
+    assignments, other such programs and `before` words may stand between."""
+    value = False
+    for i, (word, *_) in enumerate(values[1:], 1):
+        name = os.path.basename(word)
+        if name == "git" or name in SHELLS:
+            return values[i:]
+        if name in PRINTS:
+            return []
+        if word.startswith("-"):
+            value = True
+            continue
+        if name in WRAPPERS or name in UNREAD:
+            before += UNREAD.get(name, 0)
+        elif not value and not ASSIGNMENT.match(word):
+            if not before:
+                return []
+            before -= 1
+        value = False
+    return []
+
+
+def commits(command, base):
+    """The `git commit`s of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
+    `adds` being the `git add`s before it, each (folder, words after `add`, None when the text does not tell them).
+    `folder` is None for a commit the text shows without telling its folder."""
+    return [dict(one, base=base) for one in commits_in(command, base)] if isinstance(command, str) else []
+
+
+def commits_in(command, base, depth=0, read=True):
+    """`commits`, without `base`. `read` is False behind a program that is not read through: none is placed."""
+    if depth > 3:
         return []
     found, adds, here, outer, words, inner = [], [], base, [], [], []
 
     def segment():
         nonlocal here
-        values = list(words)
+        values, followed = unwrapped(list(words))
         del words[:]
-        while values and (values[0][0] in LEADING or ASSIGNMENT.match(values[0][0])):
-            values.pop(0)
         if not values:
             return
+        followed = followed and read
         name = os.path.basename(values[0][0])
         if name == "cd":
             args = [v for v in values[1:] if v[0] == "-" or not v[0].startswith("-")]
-            here = folder_after(here, *args[0]) if args else os.path.expanduser("~")
+            here = folder_after(here, args[0], here) if args else os.path.expanduser("~")
         elif name in ("pushd", "popd"):
             here = None
-        elif name in ("sh", "bash", "zsh"):
-            for i, (value, _) in enumerate(values[1:-1], 1):
+        elif name in SHELLS:
+            for i, (value, *_) in enumerate(values[1:-1], 1):
                 if value.startswith("-") and not value.startswith("--") and "c" in value:
-                    found.extend(commits(values[i + 1][0], here, depth + 1))
+                    found.extend(commits_in(values[i + 1][0], here, depth + 1, followed))
                     break
         elif name == "git":
-            where, i = here, 1
-            while i < len(values) and values[i][0].startswith("-"):
-                if values[i][0] in GLOBAL_VALUES and i + 1 < len(values):
-                    if values[i][0] == "-C":
-                        where = folder_after(where, *values[i + 1])
-                    i += 2
-                elif values[i][0] in GLOBAL_FLAGS:
-                    i += 1
-                else:
-                    return
-            if i >= len(values):
+            git_words(values, followed)
+
+    def git_words(values, followed):
+        where, i = here, 1
+        while i < len(values) and (values[i][0].startswith("-") or values[i][2] is None):
+            option = values[i][0]
+            if option in GLOBAL_PRINTS:
                 return
-            verb, rest = values[i][0], [v[0] for v in values[i + 1:]]
-            if verb not in ("add", "commit"):
-                return
-            if where is None:  # as the hook's own reading of the command: a folder held in a variable is not read
-                return
-            if verb == "add":
-                adds.append((where, rest))
-            else:
-                found.append(dict(commit_options(rest), folder=where, adds=list(adds)))
+            if option in GLOBAL_VALUES and i + 1 < len(values):
+                if option == "-C":
+                    where = folder_after(where, values[i + 1], here)
+                i += 2
+            elif option in GLOBAL_FLAGS:
+                i += 1
+            else:  # another repository, or options held in a variable
+                followed = False
+                i += 2 if option in GLOBAL_ELSEWHERE else 1
+        verb = values[i][0] if i < len(values) else None
+        where = where if followed else None
+        if verb == "add" and where is not None:
+            adds.append((where, add_words(expanded(values[i + 1:]))))
+        elif verb == "commit":
+            found.append(dict(commit_options(expanded(values[i + 1:])), folder=where, adds=list(adds)))
 
     for token in tokens(without_heredocs(command), inner):
         if token[0] == "word":
@@ -542,8 +808,47 @@ def commits(command, base, depth=0):
             here = outer.pop()
     segment()
     for text in inner:
-        found.extend(commits(text, base, depth + 1))
+        found.extend(commits_in(text, base, depth + 1, read))
     return found
+
+
+def may_have_list(folder):
+    """Whether this folder's checkout may have a merged list, read from git's files with no process started."""
+    top = root_of(folder)
+    if not top:
+        return False
+    common = os.path.join(top, ".git")
+    try:
+        if os.path.isfile(common):  # a linked worktree
+            with open(common, encoding="utf-8") as f:
+                common = os.path.join(top, f.read().partition("gitdir:")[2].strip())
+            if os.path.isfile(os.path.join(common, "commondir")):
+                with open(os.path.join(common, "commondir"), encoding="utf-8") as f:
+                    common = os.path.join(common, f.read().strip())
+    except (OSError, ValueError) as error:
+        print("repo-checks: %s" % error, file=sys.stderr)
+        return False
+    return os.path.lexists(os.path.join(common, ORIGIN + "HEAD")) or os.path.isdir(os.path.join(common, "reftable"))
+
+
+def own_checkouts(session_folder, base):
+    """What `read` gives for the session's own checkouts that have a list: the one it was opened in and the one its
+    shell stands in."""
+    out = {}
+    for folder in dict.fromkeys((session_folder, base)):
+        if may_have_list(folder):
+            result = read(session_folder, folder)
+            if result["checks"]:
+                out[result["top"]] = result
+    return list(out.values())
+
+
+def worth_checking(found_commits, session_folder, base):
+    """The commits without those that cannot be placed, when the session's own checkout has no list: nothing is run
+    or said for them there."""
+    if all(one["folder"] for one in found_commits) or own_checkouts(session_folder, base):
+        return found_commits
+    return [one for one in found_commits if one["folder"]]
 
 
 # --- the files, the state and the memory -----------------------------------------------------------------------
@@ -606,9 +911,13 @@ def taken(top, commit, ends):
     for folder, words in commit["adds"]:
         if checkout(folder) is None or checkout(folder)[0] != top:
             continue
+        if words is None:
+            raise Failed("git add: a word the text does not tell")
         more, new = added(folder, words, ends)
         tracked.update(more)
         untracked.update(new)
+    if commit["unknown"]:
+        raise Failed("git commit: a word the text does not tell")
     paths, folder = commit["paths"], commit["folder"]
     if paths and not commit["include"]:  # only those, as git does
         matched = set(names(folder, ends, "ls-files", "-z", "--others", "--full-name", "--", *paths))
@@ -874,24 +1183,26 @@ def asked_questions(value):
     return [q for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
 
 
-def concerns(questions, question):
-    """Whether this call is about that question, altered or not."""
-    code, labels = question["code"], {o["label"] for o in question["served"]["options"]}
-    for one in questions:
-        options = one.get("options") if isinstance(one.get("options"), list) else []
-        if code in json.dumps(one) or labels & {str(o.get("label")) for o in options if isinstance(o, dict)}:
-            return True
-    return False
+def concerned(waiting, questions):
+    """Those of the `pending` checkouts these questions are about: the ones whose code they carry; with no code of
+    ours left, the ones whose options they show, which is an altered question."""
+    text = json.dumps(questions)
+    named = [one for one in waiting if one[1]["question"]["code"] in text]
+    if named:
+        return named
+    shown = {str(o.get("label")) for q in questions if isinstance(q.get("options"), list)
+             for o in q["options"] if isinstance(o, dict)}
+    return [one for one in waiting if shown & {o["label"] for o in one[1]["question"]["served"]["options"]}]
 
 
 def asked(hook):
     """PreToolUse on AskUserQuestion: keep whether this call already held an answer."""
     given, call = hook.get("tool_input"), hook.get("tool_use_id")
-    for path, memory in pending(hook.get("session_id")):
-        question = memory["question"]
-        if isinstance(call, str) and concerns(asked_questions(given), question):
-            question.setdefault("asked", {})[call] = bool(given.get("answers") or given.get("response"))
-            keep(path, memory)
+    if not isinstance(call, str):
+        return
+    for path, memory in concerned(pending(hook.get("session_id")), asked_questions(given)):
+        memory["question"].setdefault("asked", {})[call] = bool(given.get("answers") or given.get("response"))
+        keep(path, memory)
 
 
 def differences(questions, served):
@@ -920,34 +1231,34 @@ def answered(hook):
     """PostToolUse on AskUserQuestion: what to tell the agent, or None when the call is none of ours. The yes is
     taken from the tool's response only."""
     given, response = hook.get("tool_input"), hook.get("tool_response")
-    for path, memory in pending(hook.get("session_id")):
-        question = memory["question"]
-        questions = asked_questions(given)
-        if not concerns(questions + asked_questions(response), question):
-            continue
-        served = question["served"]
-        problems = differences(questions, served)
-        if not problems:
-            problems = differences(asked_questions(response), served)
-        filled = question.get("asked", {}).get(hook.get("tool_use_id"))
-        if filled is None:
-            problems.append("the question was not seen before it was asked")
-        elif filled:
-            problems.append("an answer was already filled in")
-        response = response if isinstance(response, dict) else {}
-        marks = sorted(set(response) - {"questions", "answers", "annotations"})
-        if marks:
-            problems.append("it is not marked as the person's own answer (%s)" % ", ".join(marks))
-        if not problems and response.get("answers") != {served["question"]: served["options"][1]["label"]}:
-            problems.append("the person did not choose the allowing option")
-        if problems:
-            return say("checks.answer_refused") % "; ".join(problems)
-        memory["yes"] = {"session": question["session"], "state": question["state"], "head": None,
-                         "checks": question["checks"]}
-        del memory["question"]
-        keep(path, memory)
-        return say("checks.answer_allows")
-    return None
+    questions = asked_questions(given)
+    about = concerned(pending(hook.get("session_id")), questions + asked_questions(response))
+    if not about:
+        return None
+    path, memory = about[0]
+    question = memory["question"]
+    served = question["served"]
+    problems = differences(questions, served)
+    if not problems:
+        problems = differences(asked_questions(response), served)
+    filled = question.get("asked", {}).get(hook.get("tool_use_id"))
+    if filled is None:
+        problems.append("the question was not seen before it was asked")
+    elif filled:
+        problems.append("an answer was already filled in")
+    response = response if isinstance(response, dict) else {}
+    marks = sorted(set(response) - {"questions", "answers", "annotations"})
+    if marks:
+        problems.append("it is not marked as the person's own answer (%s)" % ", ".join(marks))
+    if not problems and response.get("answers") != {served["question"]: served["options"][1]["label"]}:
+        problems.append("the person did not choose the allowing option")
+    if problems:
+        return say("checks.answer_refused") % "; ".join(problems)
+    memory["yes"] = {"session": question["session"], "state": question["state"], "head": None,
+                     "checks": question["checks"]}
+    del memory["question"]
+    keep(path, memory)
+    return say("checks.answer_allows")
 
 
 # --- what Ergana is told ---------------------------------------------------------------------------------------
@@ -1136,8 +1447,12 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
             unrun.append((name, "files"))
             out["lines"].append(planned["line"])
     if not plans and not unrun:
+        if memory.pop("question", None):  # it was about other files
+            keep(path, memory)
         return
     state = None if files is None else state_of(top, files, repository_checks, ends)
+    if state is not None and memory.get("question", {}).get("state") != state:
+        memory.pop("question", None)  # what it asked about is gone
 
     yes = memory.get("yes")
     if yes and yes["head"] is not None and yes["head"] != marker(top, ends):
@@ -1155,6 +1470,7 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
     if state is not None and state in memory["passed"]:
         for name in plans:
             standing.pop(name, None)
+        memory.pop("question", None)
         keep(path, memory)
         return
 
@@ -1181,8 +1497,10 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
         out["lines"].append(say("checks.not_run") % ", ".join(warned))
     send_report(folder, session, top, "refused" if failing else "let_through" if unrun else "passed", ran)
     if not failing:
-        if not unrun and state is not None:
-            memory["passed"] = (memory["passed"] + [state])[-REMEMBERED:]
+        if not unrun:
+            memory.pop("question", None)
+            if state is not None:
+                memory["passed"] = (memory["passed"] + [state])[-REMEMBERED:]
         keep(path, memory)
         return
 
@@ -1211,7 +1529,7 @@ def gate(session_folder, session, found_commits, ends, parent):
     out = {"failed": [], "context": [], "lines": []}
     groups = {}
     for one in found_commits:
-        if not os.path.isdir(one["folder"]):
+        if not one["folder"] or not os.path.isdir(one["folder"]):
             continue
         result = read(session_folder, one["folder"])
         for line in result["lines"]:
@@ -1225,6 +1543,15 @@ def gate(session_folder, session, found_commits, ends, parent):
     for top, (repository_checks, group) in groups.items():
         gate_checkout(session_folder, top, repository_checks, group, session, len(found_commits), ends, parent, out)
     deny = say("checks.refused") % ", ".join(out["failed"]) if out["failed"] else None
+    unplaced = [one for one in found_commits if not one["folder"]]
+    if unplaced and not deny:
+        own = own_checkouts(session_folder, unplaced[0]["base"])
+        held = {c["name"]: None for result in own for c in result["checks"]
+                if c["name"] in recall(state_path(result["top"]))["standing"]}
+        if held:
+            deny = say("checks.refused_folder") % ", ".join(held)
+        elif own:
+            out["lines"].append(say("checks.folder_unread"))
     return {"deny": deny, "context": "\n\n".join(out["context"]), "lines": out["lines"]}
 
 

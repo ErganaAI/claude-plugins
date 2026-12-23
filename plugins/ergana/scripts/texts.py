@@ -261,6 +261,10 @@ MESSAGES = {
         "en": 'A check of this repository fails on this commit: %s. Let this commit through anyway? (%s)',
         "fr": 'Une vérification de ce dépôt échoue sur ce commit : %s. Laisser passer ce commit malgré tout ? (%s)',
     },
+    'checks.folder_unread': {
+        "en": 'Ergana › commit not held, checks not run: its folder could not be read from the command',
+        "fr": "Ergana › commit non retenu, vérifications non exécutées : son dossier n'a pas pu être lu dans la commande",
+    },
     'checks.invalid': {
         "en": 'Ergana › check %s in .ergana does not run: %s',
         "fr": "Ergana › la vérification %s du fichier .ergana ne s'exécute pas : %s",
@@ -284,6 +288,10 @@ MESSAGES = {
     'checks.refused': {
         "en": 'Ergana › commit refused, failing checks: %s',
         "fr": 'Ergana › commit refusé, vérifications en échec : %s',
+    },
+    'checks.refused_folder': {
+        "en": 'Ergana › commit refused: its folder could not be read from the command, and a check still fails here: %s. Write the folder out: git -C /path/to/checkout commit',
+        "fr": "Ergana › commit refusé : son dossier n'a pas pu être lu dans la commande, et une vérification échoue encore ici : %s. Écrire le dossier en toutes lettres : git -C /chemin/du/dossier commit",
     },
     'checks.run_files': {
         "en": 'more than 2,000 files',

@@ -233,7 +233,6 @@ GIT_SHELL = re.compile(
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
-HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
 
@@ -241,17 +240,9 @@ def unquoted(command):
     """The command with every heredoc's body dropped and every quoted string replaced by a bare Q: data the
     command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a
     command, never splits a segment, and never reaches a request."""
-    lines, kept, end = command.split("\n"), [], None
-    for line in lines:
-        if end is not None:
-            if line.strip() == end:
-                end = None
-            continue
-        kept.append(line)
-        m = HEREDOC.search(line)
-        if m:
-            end = m.group(1)
-    return QUOTED.sub("Q", "\n".join(kept))
+    if "<<" in command:
+        command = load("repo-checks.py")["without_heredocs"](command)
+    return QUOTED.sub("Q", command)
 
 
 def classify_shell(command, base):
@@ -738,6 +729,7 @@ def main():
         if isinstance(command, str) and "commit" in command:
             checks = load("repo-checks.py")
             found = checks["commits"](command, base)
+            found = checks["worth_checking"](found, os.environ.get("CLAUDE_PROJECT_DIR") or base, base)
         if shell is None and not found:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":

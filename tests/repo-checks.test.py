@@ -926,6 +926,226 @@ class Commit(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual([r["name"] for r in self.stub.received if r["name"] != "before_edit"], [])
 
+    def worktrees(self):
+        """Two checkouts of the session's repository, the one whose memory is read first coming first."""
+        top = self.repo()
+        side = os.path.join(self.root, "side")
+        git(top, "worktree", "add", "-q", "-b", "side", side)
+        state_path = load()["state_path"]
+        before = os.environ.get("CLAUDE_PLUGIN_DATA")
+        os.environ["CLAUDE_PLUGIN_DATA"] = self.data
+        try:
+            first, last = sorted((top, side), key=state_path)
+        finally:
+            if before is None:
+                del os.environ["CLAUDE_PLUGIN_DATA"]
+            else:
+                os.environ["CLAUDE_PLUGIN_DATA"] = before
+        return top, first, last
+
+    def forget(self):
+        shutil.rmtree(os.path.join(self.data, "checks", "state"), ignore_errors=True)
+
+    def test_23_the_question_asked_is_the_one_answered(self):
+        top, first, last = self.worktrees()
+        asked = {}
+        for one in (first, last):
+            self.stage(one)
+            asked[one] = self.question(self.commit(top, "git -C %s commit -m x" % one))
+        for one in (last, first):
+            self.assertTrue(self.commit(top, "git -C %s commit -m x" % one)["denied"])
+            self.assertIn("allowed", self.answer(top, [asked[one]]))
+            self.assert_passes(self.commit(top, "git -C %s commit -m x" % one))
+
+    def test_23_an_altered_question_stays_refused_among_several(self):
+        top, first, last = self.worktrees()
+        asked = {}
+        for one in (first, last):
+            self.stage(one)
+            asked[one] = self.question(self.commit(top, "git -C %s commit -m x" % one))
+        # an altered question is refused with its line, whichever checkout it is about
+        for one in (first, last):
+            told = self.answer(top, [dict(asked[one], header="Other")])
+            self.assertIn("header differs", told)
+            self.assertNotIn("question differs", told)
+        plain = dict(asked[last], question="Allow it?")  # no code left: the options still tell it is about a commit
+        self.assertIn("question differs", self.answer(top, [plain]))
+        both = self.answer(top, [asked[last], asked[first]])
+        self.assertIn("only question", both)
+        for one in (first, last):
+            self.assertTrue(self.commit(top, "git -C %s commit -m x" % one)["denied"])
+
+    def stored(self):
+        folder, out = os.path.join(self.data, "checks", "state"), []
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as f:
+                out.append(json.load(f).get("question"))
+        return [q for q in out if q]
+
+    def test_24_a_question_goes_with_its_state(self):
+        top = self.repo()
+        for name, text in (("a.py", "fixed\n"), ("notes.txt", "x\n"), ("a.py", "SLOW\n")):
+            with self.subTest(text):
+                self.forget()
+                self.stage(top)
+                question = self.question(self.commit(top))
+                self.assertEqual(len(self.stored()), 1)
+                if text == "SLOW\n":  # still refused, but not that state's question
+                    self.stage(top, name, text)
+                    self.assertTrue(self.commit(top, timeout=12)["denied"])
+                    self.assertNotIn(question["question"], [q["served"]["question"] for q in self.stored()])
+                    continue
+                git(top, "reset", "-q", "--hard")
+                self.stage(top, name, text)
+                self.assert_passes(self.commit(top))
+                self.assertEqual(self.stored(), [])
+
+    def test_25_a_commit_behind_a_wrapper_is_read(self):
+        top = self.repo()
+        self.stage(top)
+        for command in ("timeout 60 git commit -m x", "timeout -k 5 --signal=TERM 1.5m git commit -m x",
+                        "timeout --preserve-status -s KILL 60s git commit -m x", "env -u A -i B=1 git commit -m x",
+                        "env --unset=A git commit -m x", "nice -n 5 git commit -m x", "nice -5 git commit -m x",
+                        "nice git commit -m x", "nohup git commit -m x", "time -p git commit -m x",
+                        "stdbuf -oL -e 0 git commit -m x", "nohup nice timeout 9 env A=1 git commit -m x",
+                        "timeout 60 bash -c 'git commit -m x'"):
+            with self.subTest(command):
+                self.forget()
+                result = self.commit(top, command)
+                self.assertTrue(result["denied"], command)
+                self.assertIn("LINT-BROKEN", result["context"])
+
+    def test_26_the_current_checkout_s_folder_is_read(self):
+        top = self.repo()
+        sub = os.path.join(top, "sub")
+        write(top, "sub/c.py", "FAIL\n")
+        for command in ('cd "$(git rev-parse --show-toplevel)" && git add sub/c.py && git commit -m x',
+                        "cd $(git rev-parse --show-toplevel 2>/dev/null) && git add sub/c.py && git commit -m x",
+                        'git -C "$(git rev-parse --show-toplevel)" commit -m x sub/c.py',
+                        'cd "$(git rev-parse --show-toplevel)/sub" && git add c.py && git commit -m x',
+                        'cd "$PWD" && git add c.py && git commit -m x', "git -C ${PWD} commit -m x c.py",
+                        "cd $(pwd) && git commit -m x c.py", "cd .. && git -C $PWD commit -m x sub/c.py",
+                        "cd . && git add c.py && git -C . commit -m x",
+                        "bash -c 'cd $(git rev-parse --show-toplevel) && git add sub/c.py && git commit -m x'",
+                        'bash -c "cd $(git rev-parse --show-toplevel) && git add sub/c.py && git commit -m x"'):
+            with self.subTest(command):
+                git(top, "reset", "-q")
+                if "add" not in command:
+                    git(top, "add", "-N", "sub/c.py")
+                self.forget()
+                ran = subprocess.run(self.argv(90), input=self.payload(sub, command), capture_output=True, text=True,
+                                     env=self.env(top), cwd=sub, timeout=90)
+                self.assertIn("LINT-BROKEN in ./sub/c.py", ran.stdout)
+
+    #: Commits seen, in a folder the text does not tell.
+    UNPLACED = ('cd "$X" && git commit -m x', "git -C $X commit -m x", "pushd sub && git commit -m x",
+                "cd - && git commit -m x", "sudo git commit -m x", "sudo -u bob git -C /tmp commit -m x",
+                "echo a | xargs -I {} git commit -m {}", 'timeout "$T" git commit -m x', "env -C sub git commit -m x",
+                "git --git-dir=.git commit -m x", "git --work-tree . commit -m x", "git $OPTIONS commit -m x",
+                "sudo bash -c 'git commit -m x'", "bash -c 'cd $X && git commit -m x'")
+    #: Texts that only mention one.
+    MENTIONS = ("echo git commit", "echo sudo git commit", "echo 'cd $X && git commit'", "sudo echo git commit",
+                "grep -r git commit .", "xargs grep git commit", "cat > run.sh <<'EOF'\ncd $X && git commit -m x\nEOF",
+                "gh pr create --body \"$(cat <<'EOF'\nit's: cd $X && git commit\nEOF\n)\"", "command -v git commit",
+                "git log --grep 'git -C $X commit'", "git $X log commit", "git --help commit")
+
+    def test_27_a_commit_whose_folder_is_not_read(self):
+        top = self.repo()
+        self.stage(top)
+        for command in self.UNPLACED:
+            with self.subTest(command):
+                result = self.commit(top, command)
+                self.assert_passes(result)
+                self.assertIn("folder could not be read", result["message"])
+                self.assertEqual((result["message"].count("\n"), result["context"]), (0, ""))
+        self.assertEqual(self.runs(), [])
+        self.assertTrue(self.commit(top)["denied"])
+        for command in self.UNPLACED:
+            with self.subTest("standing: " + command):
+                result = self.commit(top, command)
+                self.assertTrue(result["denied"], result)
+                self.assertIn("git -C", result["line"])
+                self.assertIn("lint", result["line"])
+                self.assertNotIn("\n", result["line"])
+        self.assertEqual(len(self.runs()), 1)
+        for command in self.MENTIONS:
+            with self.subTest("mention: " + command):
+                self.assertEqual(self.commit(top, command)["stdout"], "")
+
+    def test_27_nothing_is_said_without_a_list(self):
+        top = self.repo("")
+        self.stage(top)
+        for command in self.UNPLACED + self.MENTIONS:
+            with self.subTest(command):
+                result = self.commit(top, command)
+                self.assertEqual((result["code"], result["stdout"], result["stderr"]), (0, "", ""))
+
+    def test_27_the_worktree_the_session_stands_in(self):
+        top, first, last = self.worktrees()
+        side = last if first == top else first
+        self.stage(side)
+        self.assertTrue(self.commit(top, "git -C %s commit -m x" % side)["denied"])
+        ran = subprocess.run(self.argv(90), input=self.payload(side, 'cd "$X" && git commit -m x'), text=True,
+                             capture_output=True, env=self.env(top), cwd=side, timeout=90)
+        self.assertIn('"permissionDecision":"deny"', ran.stdout)
+
+    def test_28_words_the_shell_expands(self):
+        top = self.repo()
+        for name in ("c1.py", "c2.py", "{x,y}.py"):
+            write(top, name, "FAIL\n")
+
+        def ran(command):
+            self.forget()
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            result = self.commit(top, command)
+            return result, sorted(self.runs()[0].split()) if self.runs() else []
+
+        both = ["./c1.py", "./c2.py"]
+        for command, files in (("git add {c1,c2}.py && git commit -m x", both),
+                               ("git add c{1..2}.py && git commit -m x", both),
+                               ("git add c{1,{2,3}}.py; git commit -m x", both),
+                               ("git add '{x,y}.py' && git commit -m x", ["./{x,y}.py"]),
+                               ("git add c*.py && git commit -m x", both),
+                               ("git add c1.py && git commit -m \"$MESSAGE\"", ["./c1.py"]),
+                               ("git add c1.py && git commit --author=$ME -m\"$(date)\"", ["./c1.py"])):
+            with self.subTest(command):
+                result, seen = ran(command)
+                self.assertTrue(result["denied"], result)
+                self.assertEqual(seen, files)
+        git(top, "add", "-N", "c1.py", "c2.py")
+        self.assertEqual(ran("git commit -m x {c1,c2}.py")[1], both)
+        git(top, "reset", "-q")
+        unknown = ('git add "$F" && git commit -m x', "git add $(ls *.py) && git commit -m x", "git commit -m x $F",
+                   "git commit -m x -- ${F}.py", "git add `ls` && git commit -m x",
+                   "git add {1..999999999}.py && git commit -m x")
+        for command in unknown:
+            with self.subTest(command):
+                result, seen = ran(command)
+                self.assert_passes(result)
+                self.assertIn("lint (the files could not be listed)", result["message"])
+                self.assertEqual(seen, [])
+        self.assertTrue(ran("git add c1.py && git commit -m x")[0]["denied"])
+        for command in unknown:
+            with self.subTest("standing: " + command):
+                self.assertTrue(self.commit(top, command)["denied"])
+
+    def test_29_only_a_real_heredoc_drops_lines(self):
+        top = self.repo()
+        self.stage(top)
+        for command in ('echo "a << b"\ngit commit -m x', "echo 'a <<EOF'\ngit commit -m x",
+                        "echo $((1 << n))\ngit commit -m x", "((y = 1 << n))\ngit commit -m x",
+                        "cat <<EOF\nnever closed\ngit commit -m x", "echo a # don't << b\ngit commit -m x",
+                        "cat <<'END-OF'\ntext\nEND-OF\ngit commit -m x", "cat <<-EOF\n\ttext\n\tEOF\ngit commit -m x",
+                        "cat <<A <<B\n1\nA\n2\nB\ngit commit -m x", "cat <<<word\ngit commit -m x"):
+            with self.subTest(command):
+                self.assertTrue(self.commit(top, command)["denied"], command)
+        for command in ("cat <<A <<B\n1\nA\ngit commit -m x\nB", "cat <<'END-OF' # don't\ngit commit -m x\nEND-OF",
+                        "echo \"$(cat <<'EOF'\nit's (\ngit commit -m x\nEOF\n)\"",
+                        "cat <<-EOF\n\tgit commit -m x\n\tEOF"):
+            with self.subTest(command):
+                self.assertFalse(self.commit(top, command)["denied"], command)
+
     def test_18_the_check_agent_triggers_nothing(self):
         top = self.repo()
         self.stage(top)
