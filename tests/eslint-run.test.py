@@ -79,16 +79,21 @@ def change(top, rel, text):
     git(top, "commit", "-q", "-m", "change")
 
 
-def run_rules(top, rules, env=None):
+def run_answer(top, rules, env=None):
+    """pack-checks.py's whole answer for one ESLint check of `rules` on web/."""
     check_ = {"pack": "react", "check_id": "eslint-react", "kind": "tool", "tool": "eslint", "result": "eslint_json",
               "folders": ["web"], "rule_filter": rules}
     payload = {"top": top, "session_top": top, "checks": [check_], "budget": 120}
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=env or ENV, cwd=top, timeout=300)
     try:
-        return (json.loads(p.stdout).get("results") or [{}])[0]
+        return json.loads(p.stdout)
     except ValueError:
-        return {"error": p.stdout + p.stderr}
+        return {"results": [{"error": p.stdout + p.stderr}]}
+
+
+def run_rules(top, rules, env=None):
+    return (run_answer(top, rules, env).get("results") or [{}])[0]
 
 
 def found(r):
@@ -237,6 +242,34 @@ change(mixed, "web/a.js", "const o = {m() { return this; }};\nexport const f = o
 r = run_rules(mixed, [UNBOUND])
 check("unbound-method-outside-expect runs on the typed .ts files only: a .js file under typed parserOptions is no crash",
       r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
+
+# A typed config whose tsconfig leaves the tests out: the type checker cannot find the test file. Only that file is not
+# checked (an error result beside the others', never passed, its reason in `unchecked`); the other files get every rule.
+TESTS_OUT = TSCONFIG.replace('"include": ["**/*.ts", "**/*.tsx"]', '"include": ["**/*.ts", "**/*.tsx"], "exclude": ["test"]')
+outside = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": TYPED, "web/tsconfig.json": TESTS_OUT})
+change(outside, "web/test/b.test.ts", "class D {\n  m() { return this; }\n}\nexport const g = new D().m;\n")
+change(outside, "web/a.ts", "export const a = 1;\n")
+answer = run_answer(outside, [UNBOUND])
+outcomes = [r.get("outcome") for r in answer.get("results", [])]
+unchecked = answer.get("unchecked") or []
+check("a file the type checker cannot find is not checked (error, never passed), the other files pass",
+      outcomes == ["passed", "error"] and [u.get("file") for u in unchecked] == ["web/test/b.test.ts"]
+      and "not found by the project service" in unchecked[0].get("reason", "") and TMP not in json.dumps(unchecked), answer)
+change(outside, "web/a.ts", "class C {\n  m() { return this; }\n}\nexport const f = new C().m;\n")
+answer = run_answer(outside, [UNBOUND])
+results = answer.get("results", [])
+check("beside it, the other files' findings still fail the check, and the file is still not checked",
+      [r.get("outcome") for r in results] == ["failed", "error"] and found_in(results[0]) == [("web/a.ts", 4)]
+      and [u.get("file") for u in answer.get("unchecked") or []] == ["web/test/b.test.ts"], answer)
+
+# A typed rule skipped for want of type information is not run, beside another rule's findings as when the run passes
+any_rule = ts_repo(TS % ", rules: {'@typescript-eslint/no-explicit-any': 'error'}")
+change(any_rule, "web/z.ts", "export const z: any = 1;\n")
+results = run_answer(any_rule, [UNBOUND, "@typescript-eslint/no-explicit-any"]).get("results", [])
+check("unbound-method-outside-expect without a typed config is not run (tool_missing) beside another rule's findings",
+      [r.get("outcome") for r in results] == ["failed", "tool_missing"]
+      and ("web/z.ts", 1) in found_in(results[0]), results)
+
 
 def without(*left_out):
     def node_modules(nm):

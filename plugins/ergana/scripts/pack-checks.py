@@ -10,7 +10,8 @@
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
-         "changed_lines": bool, only when stdin has "lines": true}
+         "changed_lines": bool, only when stdin has "lines": true,
+         "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
         (unparsed: an SQL check skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
@@ -44,7 +45,12 @@ the config's when it is empty), and the React, TypeScript and RGAA packs' `ergan
 (one that reads types only on files with a typed config); with an ESLint it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
-config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
+config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; beside
+findings it adds a `tool_missing` result for the same check and folder. A file ESLint cannot lint (a parse error, a file
+a typed config's type checker cannot find) is not checked, alone: when another file was linted, the check's outcome is
+the other files' and an `error` result for the same check and folder stands for the file, which `unchecked` names with
+ESLint's message (its absolute path made repo-relative), never a pass. Those two added results are dropped first when a
+report would pass the server's 200 results (fit_results); Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
 with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
 the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
@@ -1276,11 +1282,72 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
     return found, fatal, not_linted
 
 
+NOT_ENABLED = re.compile(r"^rule not found or not enabled: (.+)$", re.M)
+#: The server's bound on one report's results (_RESULTS_MAX): a longer report is refused whole.
+MAX_RESULTS = 200
+
+
+def fit_results(results, notes):
+    """results within MAX_RESULTS, by dropping the extra ones (an error for a file not checked, a rule not run beside
+    findings), last first, never a judged one. An extra result carries "_of", the judged result it stands beside, and
+    for an error "_flipped", whether that result was an error before. Nothing dropped goes unseen: a result passed only
+    beside its dropped error is an error again, a dropped rule not run adds the not_run note. The marks are removed."""
+    for i in range(len(results) - 1, -1, -1):
+        if len(results) <= MAX_RESULTS:
+            break
+        extra = results[i]
+        if "_of" not in extra:
+            continue
+        del results[i]
+        if extra["outcome"] != "error":
+            notes.append("not_run")
+        elif extra["_flipped"]:
+            extra["_of"]["outcome"] = "error"
+    for result in results:
+        result.pop("_of", None)
+        result.pop("_flipped", None)
+    return results
+
+
+def eslint_unchecked(text, top, folder):
+    """(not checked, any checked) of ESLint's JSON: not checked lists {"file", "reason"} of each linted file with a fatal
+    message (a parse error, a file the type checker cannot find), the file repo-relative and its absolute path left out of
+    the reason; any checked is whether another linted file had none. ([], False) when the text is not that JSON."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [], False
+    unchecked, checked = [], False
+    for entry in data if isinstance(data, list) else []:
+        messages = entry.get("messages") if isinstance(entry, dict) else None
+        if not isinstance(messages, list):
+            continue
+        messages = [m for m in messages if isinstance(m, dict)]
+        if len(messages) == 1 and UNCONFIGURED in str(messages[0].get("message")):
+            continue  # not linted: eslint_entries leaves it out
+        fatal = next((m for m in messages if m.get("fatal") is True), None)
+        path = entry.get("filePath")
+        if fatal is None:
+            checked = True
+            continue
+        if not isinstance(path, str) or not path:
+            continue
+        real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
+        if not inside(real, top):
+            continue
+        rel = os.path.relpath(real, top).replace(os.sep, "/")
+        reason = str(fatal.get("message") or "").replace(path, rel).replace(real, rel)
+        unchecked.append({"file": rel, "reason": " ".join(reason.split())[:200]})
+    return unchecked, checked
+
+
 def run_eslint(check, folder, top, files, deadline):
     """(exit code, stdout, stderr, timed out, rules not run) of an ESLint check. With the project's ESLint installed
     (node_modules/.bin/eslint in the folder or a parent, or Yarn PnP's .pnp.cjs), pack-checks/eslint-run.mjs runs only
     the check's rules with it; it answers exit 3 when that ESLint has no flat config or ruleFilter, and the command line
-    runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run."""
+    runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run.
+    Rules eslint-run.mjs ran on no file are not run too when its run has problems (exit 1); without (exit 2) judge
+    reads its stderr."""
     manager = manager_of(folder, top)
     pnp = manager == "yarn" and find_tool(top, folder, ".pnp.cjs", executable=False)
     lead = ["yarn", "node"] if pnp else ["node"] if find_tool(top, folder, os.path.join("node_modules", ".bin", "eslint")) \
@@ -1289,7 +1356,8 @@ def run_eslint(check, folder, top, files, deadline):
         code, out, err, timed_out, _cut = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
                                         json.dumps({"rules": check["rules"]}).encode())
         if code != 3 or timed_out:
-            return code, out, err, timed_out, []
+            unrun = NOT_ENABLED.search(err) if code == 1 else None  # beside findings: exit 1, the rules on stderr
+            return code, out, err, timed_out, unrun.group(1).split() if unrun else []
     code, out, err, timed_out, _cut = run(command(check, manager, files), folder, deadline - time.monotonic())
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
@@ -1585,6 +1653,7 @@ def run_all(payload):
         return units
 
     sql_done = False
+    unchecked = []  # the files ESLint could not lint, across the checks
     # each check is planned as it comes, so a slow plan does not eat the first check's time; the sql checks all run in
     # one engine process, at the place of the first
     for check in valid_checks:
@@ -1617,7 +1686,7 @@ def run_all(payload):
                 continue
             pattern = check["kind"] == "pattern"
             given = json.dumps({"check_id": check["check_id"], "rule": check["rule"]}).encode() if pattern else None
-            unrun = []
+            unrun, more = [], []
             if check["tool"] == "eslint" and check["kind"] == "tool":
                 code, out, err, timed_out, unrun = run_eslint(check, folder, top, mine, deadline)
             else:
@@ -1638,16 +1707,32 @@ def run_all(payload):
                         result.pop("older", None)
                         result.pop("older_count", None)
                         exhausted = True
+                if check["result"] == "eslint_json" and code in (0, 1):
+                    # a file ESLint could not lint is not checked, alone: the other files' outcome stands, and the
+                    # file's own result is an error, never a pass
+                    bad, checked = eslint_unchecked(out, top, folder)
+                    if bad and checked:
+                        flipped = result["outcome"] == "error"
+                        if flipped:
+                            result["outcome"] = "passed"
+                        more.append(dict(unit_result(check, name), outcome="error", _of=result, _flipped=flipped))
+                    unchecked += [u for u in bad if u not in unchecked]
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
+                elif unrun and result["outcome"] == "failed":  # nor goes unseen beside findings
+                    more.insert(0, dict(unit_result(check, name), outcome="tool_missing", _of=result))
                 if code is not None:
                     result["exit_code"] = code
             results.append(result)
+            results += more
             if exhausted:
                 break
         if exhausted:
             break
+    results = fit_results(results, notes)
     answer = {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
+    if unchecked:
+        answer["unchecked"] = unchecked
     if payload.get("lines") is True:
         answer["changed_lines"] = lines is not None
     return answer
