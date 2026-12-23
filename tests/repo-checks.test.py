@@ -1174,6 +1174,7 @@ class Commit(unittest.TestCase):
         self.assertTrue(result["denied"], result)
         self.assertEqual(result["context"].count("check lint, command"), 1)
         self.assertNotIn('{"questions"', result["context"])
+        self.assertIn("git add <files> && git commit", result["context"])  # how to write it, since no yes can cover it
         self.stage(top, text="fine again\n")
         for command in commands:
             with self.subTest("standing: " + command):
@@ -1241,7 +1242,11 @@ class Commit(unittest.TestCase):
         ("git add -p && git commit -m x", [(".", "?")]),
         ("git commit -m x --pathspec-from-file=list", [(".", "?")]),
         ("git commit --pathspec-from-file list -m x", [(".", "?")]),
+        ("find . -exec grep -q foo {} \\; -exec git add {} \\; ; git commit -m x", [(".", "?")]),
         # seen, not placed
+        ("eval \"cd W\" && git commit -m x", [None]),
+        ("eval \"cd $W\"; git commit -m x", [None]),
+        ("find . -exec grep -q foo {} \\; -exec git commit -m x \\;", [None]),
         ("cd \"$W\" && git commit -m x", [None]),
         ("cd \"$W\" && OUT=$(git commit -m x)", [None]),
         ("uv run git commit -m x", [None]),
@@ -1281,6 +1286,8 @@ class Commit(unittest.TestCase):
                     folder = folder and os.path.normpath(os.path.join("/r", folder))
                     wanted.append((folder, words) if isinstance(want, tuple) else folder)
                 self.assertEqual(got, wanted)
+        found = read("echo \"done: `git commit -m \\\"fix bug\\\"`\"", "/r")
+        self.assertEqual([(one["folder"], one["paths"]) for one in found], [("/r", [])])
 
     def test_18_the_check_agent_triggers_nothing(self):
         top = self.repo()

@@ -406,12 +406,13 @@ def ansi(text, i):
     return bytes(out).split(b"\0")[0].decode("utf-8", "surrogateescape"), i  # a shell stops at a NUL
 
 
-def backquoted(text, i):
-    """(the command, the index of its closing backquote or the text's end) of the backquotes opened before `i`."""
+def backquoted(text, i, quoted=False):
+    """(the command, the index of its closing backquote or the text's end) of the backquotes opened before `i`.
+    `quoted`: they stand inside double quotes, where a shell also takes the backslash off a double quote."""
     start = i
     while i < len(text) and text[i] != "`":
         i += 2 if text[i] == "\\" else 1
-    return re.sub(r"\\([\\`$])", r"\1", text[start:i]), min(i, len(text))
+    return re.sub(r"\\([\\`$\"])" if quoted else r"\\([\\`$])", r"\1", text[start:i]), min(i, len(text))
 
 
 #: Options of `git commit` and `git add` that take the files from a list or a prompt.
@@ -630,7 +631,7 @@ def tokens(text):
             add(text[i:stop + 1])
             literal, known, i = False, False, stop
         elif c == "`":
-            held, stop = backquoted(text, i + 1)
+            held, stop = backquoted(text, i + 1, quote == '"')
             out.append(("inner", held))
             add(text[i:stop + 1])
             literal, known, i = False, False, stop
@@ -802,13 +803,22 @@ def verb_at(values):
     return i
 
 
+#: `find`'s actions that start a command.
+EXECS = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
 def behind(values):
     """The words from the `git commit`, the `git add` or the shell's text that a program this does not know is given
-    as words of their own, or none. Such a program is taken to run them, unless one that only prints comes before."""
+    as words of their own, or none. Such a program is taken to run them, unless one that only prints comes before;
+    what `find` runs next (another `-exec`) is a command of its own."""
+    printed = False
     for i, (word, *_) in enumerate(values[1:], 1):
         name = os.path.basename(word)
-        if name in PRINTS:
-            return []
+        if word in EXECS:
+            printed = False
+        printed = printed or name in PRINTS
+        if printed:
+            continue
         if name == "git":
             verb = verb_at(values[i:]) + i
             if verb < len(values) and values[verb][0] in ("commit",) + ADDS:
@@ -864,6 +874,8 @@ def commits_in(command, base, depth=0, read=True, adds=None):
             told = followed and all(v[2] is not None for v in values)
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
             found.extend(commits_in(text, here, depth + 1, told, adds))
+            if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
+                here = None
         elif name == "git":
             git_words(values, followed)
 
@@ -1505,8 +1517,9 @@ def probe(raw):
 
 # --- the gate --------------------------------------------------------------------------------------------------
 
-def refusal(failing, standing, question):
-    """The agent's text for a refused commit: each failing check, its command and the end of its output."""
+def refusal(failing, standing, question, whole):
+    """The agent's text for a refused commit: each failing check, its command and the end of its output. `whole`: the
+    command told all its files; else the text says how to write it, since no answer can cover files nobody listed."""
     mark = secrets.token_hex(4)
     parts = [say("checks.agent_output") % mark]
     for name, late in failing:
@@ -1516,6 +1529,8 @@ def refusal(failing, standing, question):
                      % (name, failure["command"], note, mark, failure["output"], mark))
     if question:
         parts.append(say("checks.agent_ask") + "\n" + json.dumps({"questions": [question]}, ensure_ascii=False))
+    elif not whole:
+        parts.append(say("checks.agent_write_out"))
     return "\n\n".join(parts)
 
 
@@ -1624,7 +1639,7 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
         memory["question"] = question
     keep(path, memory)
     out["failed"] += failed
-    out["context"].append(refusal(failing, standing, question["served"] if question else None))
+    out["context"].append(refusal(failing, standing, question["served"] if question else None, whole))
 
 
 def gate(session_folder, session, found_commits, ends, parent):
