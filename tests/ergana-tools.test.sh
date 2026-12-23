@@ -179,6 +179,14 @@ done_=$(call check_done "")
 has check-done-branch "$done_" '"branch":"feat/login"'
 has check-done-repo "$done_" '"repo":"https://github.com/acme/server.git"'
 hasnt check-done-no-credentials "$done_" ghp_secret
+hasnt check-done-no-checkouts-unknown-server "$done_" '"checkouts"'
+# An Ergana whose tool list takes `checkouts` (own-work.py): the session's checkouts go in, as plain values.
+printf '{"at":%s,"ok":true,"fields":{"check_done":["checkouts"]}}' "$(date +%s)" >"$tmp/data/server-fields.json"
+mkdir -p "$tmp/data/own" && printf 'complete\n' >"$tmp/data/own/s1"
+has check-done-checkouts "$(call check_done "")" \
+  '"checkouts":[{"branch":"feat/login","repo":"https://github.com/acme/server.git","fingerprint":"'"$("$fp" "$repo")"'","empty":false,"changed":false}],'
+hasnt check-done-checkouts-no-credentials "$(call check_done "")" ghp_secret
+rm -f "$tmp/data/server-fields.json"
 call begin_check >/dev/null
 has record-check-branch "$(call record_check)" '"branch":"feat/login"'
 git -C "$repo" checkout -q --detach

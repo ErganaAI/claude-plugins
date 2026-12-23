@@ -470,7 +470,25 @@ def edited_checkout(arguments, sid, until):
         remember(where, top)
 
 
-def finished_checkouts(arguments, sid, here, until):
+def fingerprints(top, until, given=None):
+    """(fingerprint, empty) of the checkout at `top`, as fingerprint.sh says them (`given`, when the caller has the
+    fingerprint already); ("unknown", False) on an error or once `until` is past: never nothing to check."""
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fingerprint.sh")
+    try:
+        if until - time.monotonic() < 0.2:
+            return given or "unknown", False
+        empty = subprocess.run(["/bin/sh", script, "--empty", top], capture_output=True,
+                               timeout=max(until - time.monotonic(), 0.2)).returncode == 0
+        if given:
+            return given, empty
+        r = subprocess.run(["/bin/sh", script, top], capture_output=True, text=True,
+                           timeout=max(until - time.monotonic(), 0.2))
+        return (r.stdout.strip() if re.fullmatch(r"[0-9a-f]{64}", r.stdout.strip()) else "unknown"), empty
+    except (OSError, subprocess.SubprocessError):
+        return given or "unknown", False
+
+
+def finished_checkouts(arguments, sid, until):
     """subagent_stop: each checkout the subagent edited, with its branch, origin and fingerprint (fingerprint.sh,
     as the Stop hook takes it) and whether it has nothing to check. None when it edited nothing: no call."""
     where = agents_file(sid, arguments.get("agent_id"))
@@ -485,16 +503,7 @@ def finished_checkouts(arguments, sid, here, until):
         if found is None:
             continue
         _, branch, origin, _ = found
-        script = os.path.join(here, "fingerprint.sh")
-        left = max(until - time.monotonic(), 0.2)
-        try:
-            empty = subprocess.run(["/bin/sh", script, "--empty", top], capture_output=True,
-                                   timeout=left).returncode == 0
-            r = subprocess.run(["/bin/sh", script, top], capture_output=True, text=True,
-                               timeout=max(until - time.monotonic(), 0.2))
-            fingerprint = r.stdout.strip() if re.fullmatch(r"[0-9a-f]{64}", r.stdout.strip()) else "unknown"
-        except (OSError, subprocess.SubprocessError):
-            empty, fingerprint = False, "unknown"
+        fingerprint, empty = fingerprints(top, until)
         checkout = {"fingerprint": fingerprint, "empty": empty}
         if branch:
             checkout["branch"] = branch
@@ -536,12 +545,13 @@ def origin():
 
 
 #: The fields the plugin adds to the check's tools only for a server that lists them (server-fields.py).
-NEW_FIELDS = {"begin_check": ("existing_code",), "record_check": ("tokens",)}
+NEW_FIELDS = {"begin_check": ("existing_code", "checkouts"), "record_check": ("tokens", "checkouts"),
+              "check_done": ("checkouts",)}
 
 
 def stop_facts(arguments, hook, until):
     """check_done's at_stop question: the hook's checkout's origin (whether it has one), branch and origin URL,
-    credentials dropped. Never a local path."""
+    credentials dropped, and the checkouts this session changed (own-work.py). Never a local path."""
     arguments["at_stop"] = True
     for key in [k for k in ("fingerprint", "start_fingerprint") if k in arguments]:
         if not re.fullmatch(r"[0-9a-f]{64}" if key == "start_fingerprint" else r"[0-9a-f]{64}|unknown", str(arguments[key])):
@@ -554,6 +564,17 @@ def stop_facts(arguments, hook, until):
         arguments["branch"] = found[1]
     if found and found[2] and len(found[2]) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", found[2]):
         arguments["repo"] = found[2]
+    # the checkouts this session's own calls changed (own-work.py), to an Ergana that takes them
+    try:
+        work = load("own-work.py")
+        if found and work["takes"]("check_done", hook.get("session_id"), cwd):
+            given = arguments.get("fingerprint")
+            given = given if re.fullmatch(r"[0-9a-f]{64}", str(given)) else None
+            listed = work["checkouts"](hook.get("session_id"), cwd, until, checkout_of, fingerprints, given)
+            if listed:
+                arguments["checkouts"] = listed
+    except Exception:  # noqa: BLE001  no list: Ergana judges the session's checkout by its start, as before
+        pass
 
 
 def dig(obj, path):
@@ -758,9 +779,9 @@ def main():
     elif tool == "before_edit" and not found:
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif stop_ask:
-        stop_facts(arguments, hook, min(deadline, start + 3))
+        stop_facts(arguments, hook, min(deadline - 2, start + 6))
     elif tool == "subagent_stop":
-        checkouts = finished_checkouts(arguments, sid, here, min(deadline, start + 15))
+        checkouts = finished_checkouts(arguments, sid, min(deadline, start + 15))
         if checkouts is None:
             return 0  # it edited nothing of its own: nothing to gate
         arguments["checkouts"] = checkouts
