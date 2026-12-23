@@ -151,7 +151,8 @@ import json, re, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]
 tools = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent", "subagent_stop",
          "report_step", "next_step", "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages",
-         "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks"]
+         "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks",
+         "session_process"]
 entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
 bad = []
 for tool in tools:
@@ -168,7 +169,7 @@ for tool in tools:
 copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__report_step")]
 prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
-            "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages"]
+            "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
 else:
@@ -262,6 +263,31 @@ found = [h for g in json.load(open(sys.argv[1]))["hooks"]["Stop"] for h in g["ho
 if len(found) != 1 or not found[0].get("asyncRewake") or not 7 * 86400 <= found[0].get("timeout", 0) < 2**31 / 1000:
     sys.exit("FAIL the listener's Stop hook needs asyncRewake and a timeout of a week to 24 days")
 print("ok   the listener's hook lasts more than a week")
+PY
+[ $? -eq 0 ] || failed=1
+# The proof that a session ended (session-proof.py): its start is async (it may wait 130 s for a recent answer) and
+# never runs on compact (the same Claude), the end deletes the session's record, the listener re-sends it.
+python3 - "$here/plugins/ergana/hooks/hooks.json" "$here/plugins/ergana/scripts/inbox.sh" <<'PY'
+import json, re, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+start = [(g, h) for g in hooks["SessionStart"] for h in g["hooks"] if h["command"].endswith("/session-proof.sh")]
+bad = []
+if len(start) != 1:
+    bad.append(f"{len(start)} session-proof.sh hooks")
+else:
+    g, h = start[0]
+    m = g.get("matcher", "")
+    if not h.get("async") or h.get("timeout") != 200 or [s for s in ("startup", "resume", "clear", "compact")
+                                                          if re.fullmatch(m, s)] != ["startup", "resume", "clear"]:
+        bad.append(f"session-proof.sh: async, 200 s, startup|resume|clear only: {g}")
+end = [h for g in hooks["SessionEnd"] for h in g["hooks"] if "session-proof.py" in h["command"]]
+if len(end) != 1 or not end[0]["command"].endswith("/session-proof.py end"):
+    bad.append(f"SessionEnd: session-proof.py end: {end}")
+if not re.search(r'session-proof\.py" resend >/dev/null 2>&1 &', open(sys.argv[2]).read()):
+    bad.append("inbox.sh does not re-send the session's process in the background")
+if bad:
+    sys.exit("FAIL " + "; ".join(bad))
+print("ok   the proof's hooks: async start, end, re-send at the end of a turn")
 PY
 [ $? -eq 0 ] || failed=1
 [ $failed -eq 0 ]

@@ -125,6 +125,13 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   (VS Code, Cursor, JetBrains, iTerm, Terminal…) and the kind of machine (your own, a dev container, a codespace, SSH,
   WSL), as fixed words, never an environment value; on your own machine or over SSH, also the machine's name (its first
   label, `studio-mac` of `studio-mac.local`).
+- Ergana learns that a session ended even when Claude Code was killed or the machine rebooted
+  (`scripts/session-proof.py`): at session start the plugin keeps a record of its Claude process in
+  `~/.local/state/ergana/sessions` (0600) and sends Ergana one hash of it (`session_process`, called by the hooks
+  only), made of the machine, boot, process id and start time, never those values. The next session in the same
+  workspace on that machine sends, with its own, the records whose process is gone (at most 20), and only when the
+  machine's own facts are sure; when they are not, it sends nothing. It never writes a line in the session; a failure
+  lands in `~/.local/state/ergana/session-proof.log`.
 - From 0.19.17, Ergana's Sessions page shows each session's subagents: when one starts and ends (`SubagentStart`,
   `SubagentStop`), the `Agent` tool's description, type and whether it runs in the background (after the tool call),
   and that it still works, at most once a minute per subagent (`scripts/agent-seen.sh`, a stamp per subagent in the
