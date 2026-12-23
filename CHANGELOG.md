@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.40.1 (2026-12-24)
+
+- A rule pack alert can now be shown as fixed: a check names the changed files it read in full, by a hash of their path, and leaves out any file in doubt.
+- Fewer false alarms from the SQL checks: no lock alert on a table the migration itself proves empty.
+- The rules check reads the right checkout when your agent worked in several, with no folder to change first.
+
 ## 0.40.0 (2026-12-23)
 
 - A repository can list its quick checks in `.ergana` on its default branch: they run when your agent commits, and a failing one refuses the commit until it passes or you allow that one commit.
