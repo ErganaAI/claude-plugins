@@ -11,7 +11,6 @@ refused, 3 made silent although a voice was asked, 4 the voice's link is refused
 import collections
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -28,7 +27,6 @@ PHRASE_GAP, SCENE_GAP, FIRST_LEAD = 0.12, 0.25, 0.2
 CLEARLY = 1.1
 TAIL = 15
 MAX_BYTES = 4000000
-WORK = re.compile(r"work-(\d+)-")
 #: The film's stage: what a screen may take of it (film/film.js).
 STAGE_W, STAGE_H, DRIFT = 604, 262, 1.035
 #: How much of the stage a zoom gives its target.
@@ -55,19 +53,6 @@ def fail(message, code):
 
 
 # ---- the work folder, and nothing left behind ----
-
-def remove_left(home):
-    """The folders of runs whose process is gone (a forced kill, a crash)."""
-    for name in os.listdir(home):
-        found = WORK.match(name)
-        if found:
-            try:
-                os.kill(int(found[1]), 0)
-            except ProcessLookupError:
-                shutil.rmtree(os.path.join(home, name), ignore_errors=True)
-            except OSError:
-                pass
-
 
 def kill_started(work):
     """Every process this run started, with the browsers: stopped first so that none starts another."""
@@ -96,7 +81,7 @@ def kill_started(work):
             pass
 
 
-def guard(work):
+def guard(work, launch):
     numbers = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
     def stopped(number, frame):
@@ -104,6 +89,7 @@ def guard(work):
             signal.signal(other, signal.SIG_IGN)
         kill_started(work)
         shutil.rmtree(work, ignore_errors=True)
+        launch["remove_own"]()
         say("demo-video: stopped before the end; nothing is left", 2)
         os._exit(1)
 
@@ -367,18 +353,18 @@ def make(data, out, given, work):
 def main(argv):
     path, out = argv[0], os.path.abspath(argv[1])
     given = json.loads(sys.stdin.read())
-    programs, board = load("programs.py"), load("board.py")
+    programs, board, launch = load("programs.py"), load("board.py"), load("launch.py")
     loaded = board["load"](path, os.getcwd())
     if isinstance(loaded, board["Refused"]):
         return fail(loaded.message, 2)
     home = programs["tool_folder"]()
-    remove_left(home)
+    launch["remove_left"](home, "work-")
     work = tempfile.mkdtemp(prefix="work-%d-" % os.getpid(), dir=home)  # mode 700
-    # The browsers' own folders (profiles, artefacts) go there too, and leave with it.
+    # The browsers' profiles and artefacts go there too, and leave with it; their TMPDIR is launch.py's.
     tmp = os.environ.get("TMPDIR")
     os.environ["TMPDIR"] = work
     tempfile.tempdir = work
-    guard(work)
+    guard(work, launch)
     try:
         return make(loaded.data, out, given, work)
     finally:

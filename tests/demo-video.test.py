@@ -261,7 +261,8 @@ def test_1_no_yes():
     r = w.run("install")
     check("1 without --yes: exit 5", r.returncode == 5, (r.returncode, r.all))
     check("1 nothing that downloads is called", not downloads(w), w.calls())
-    check("1 nothing is written", os.listdir(w.home) == [], os.listdir(w.home))
+    written = [n for n in os.listdir(w.home) if (sys.platform, n) != ("darwin", "Library")]  # macOS makes that one itself
+    check("1 nothing is written", written == [], written)
     for what in ("uv 0.13", "playwright 1.65.3", "imageio-ffmpeg 0.8.2", "browser"):
         check("1 says what: " + what, what in r.stdout, r.all)
     for where in ("https://pypi.org", "https://cdn.playwright.dev"):
@@ -420,7 +421,7 @@ def test_6_libraries():
         w = World(apt=apt, browsers={"own": "libraries"})
         r = w.run("install", "--yes")
         check("6 exit 5 (apt=%s)" % apt, r.returncode == 5 and "Traceback" not in r.all, (r.returncode, r.all))
-        command = "sudo %s/bin/python -m playwright install-deps chromium" % w.env
+        command = "sudo %s/bin/python -I -m playwright install-deps chromium" % w.env
         if apt:
             check("6 with apt: the command is printed", command in r.stdout, r.stdout)
         else:
@@ -497,7 +498,7 @@ def test_8_real_install():
 
 # Run by the environment's python: opens films and says what it saw, as JSON.
 DRIVER = r"""
-import hashlib, json, os, sys
+import hashlib, json, os, subprocess, sys
 
 tool, work, films = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3], encoding="utf-8"))
 
@@ -524,6 +525,17 @@ Film.serve = recorded
 def digest(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+# Whether two pictures are the same to the eye. A Mac's browser draws text and edges a hair apart from one drawing to
+# the next: at most one point in 2,000 may differ by more than 24 of 255.
+def alike(one, other):
+    one, other = os.path.join(work, one), os.path.join(work, other)
+    if digest(one) == digest(other):
+        return True
+    r = subprocess.run([programs["ffmpeg"](programs["environment"]()), "-v", "error", "-i", one, "-i", other,
+                        "-filter_complex", "[0]format=gray[a];[1]format=gray[b];[a][b]blend=all_mode=difference",
+                        "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, timeout=60)
+    return len(r.stdout) == 1280 * 720 and sum(v > 24 for v in r.stdout) <= len(r.stdout) // 2000
 
 def opened(name):
     film = render["open_film"](films[name], browser)
@@ -553,6 +565,8 @@ for name in ("en", "fr"):
     out["first"], out["still"] = draw(film, 0, name + "0"), draw(film, 26, name + "26")
     out["title"] = page(film, TITLE)
     out["after"] = draw(film, 30, name + "30")
+    out["first_is_still"] = alike(name + "0.png", name + "26.png")
+    out["after_is_first"] = alike(name + "30.png", name + "0.png")
     frames = [0, film.total - 1]
     for scene in films[name]["scenes"]:
         frames += [scene["start"] - 3, scene["start"] + 21, scene["start"] + scene["len"] // 2]
@@ -560,6 +574,7 @@ for name in ("en", "fr"):
     out["frames"] = frames
     out["forwards"] = [draw(film, f, "a%d" % f) for f in sorted(frames)]
     out["backwards"] = [draw(film, f, "b%d" % f) for f in sorted(frames, reverse=True)][::-1]
+    out["differ"] = [f for f in sorted(set(frames)) if not alike("a%d.png" % f, "b%d.png" % f)]
     if name == "en":
         folder = os.path.join(work, "range")
         os.mkdir(folder)
@@ -567,8 +582,9 @@ for name in ("en", "fr"):
         result = film.draw_range(some, folder)
         out["range"] = result.message if result else sorted(os.listdir(folder))
         out["pages"] = len(film.pages)
-        out["range_same"] = [digest(os.path.join(folder, "%06d.jpg" % (f + 1))) == draw(film, f, "one%d" % f, "jpg")
-                             for f in (111, 5, 100)]
+        for f in (111, 5, 100):
+            draw(film, f, "one%d" % f, "jpg")
+        out["range_same"] = [alike("range/%06d.jpg" % (f + 1), "one%d.jpg" % f) for f in (111, 5, 100)]
     film.close()
 
 del asked[:]
@@ -703,12 +719,11 @@ def test_9_film():
         if "failure" in out:
             continue
         check("9 %s: the first frame is the title's still picture" % language,
-              out["first"] == out["still"] and len(out["first"]) == 64 and out["after"] != out["first"],
+              out["first_is_still"] and len(out["first"]) == 64 and not out["after_is_first"],
               (out["first"], out["still"], out["after"]))
         check("9 %s: the title is on the page, fully drawn" % language,
               out["title"] == {"text": films[language]["title"], "visible": "visible", "opacity": "1"}, out["title"])
-        differ = [f for f, a, b in zip(sorted(out["frames"]), out["forwards"], out["backwards"])
-                  if a != b or len(a) != 64]
+        differ = out["differ"] + [f for f, a in zip(sorted(out["frames"]), out["forwards"]) if len(a) != 64]
         check("9 %s: the same moment twice, in any order, is the same picture" % language, not differ, differ)
         check("9 %s: the moments differ from one another" % language,
               len(set(out["forwards"])) == len(set(out["frames"])), len(set(out["forwards"])))
@@ -741,6 +756,139 @@ def test_9_film():
     check("9 the picture's address is never asked for", not out.get("refused"), out)
     check("9 a browser that does not start is a returned failure", "cannot be opened" in seen["nowhere"],
           seen["nowhere"])
+
+
+# Run by the environment's python: the film's texts on their grounds, the steps' ticks, the flow's dot, the sizes.
+DESIGN = r"""
+import json, os, re, shutil, sys
+
+tool, work, films = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3], encoding="utf-8"))
+
+def load(name):
+    path = os.path.join(tool, name)
+    scope = {"__name__": name, "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+programs, render = load("programs.py"), load("render.py")
+browser = programs["find_browser"](programs["environment"]())
+
+def opened(name):
+    film = render["open_film"](films[name], browser)
+    if isinstance(film, render["Failure"]):
+        sys.exit(film.message)
+    return film
+
+def page(film, frame, script):
+    film.loop.run_until_complete(film.pages[0].evaluate("ms => window.film.seek(ms)", frame * 1000 / 30))
+    return film.loop.run_until_complete(film.pages[0].evaluate(script))
+
+# Every visible text with the contrast it is really drawn at: its colour and its ground, through each parent's
+# background (each colour of a gradient) and opacity. A subtitle's ground is its outline.
+CONTRAST = r'''() => {
+  const parse = (c) => { const v = c.match(/[\d.]+/g).map(Number); return v.length > 3 ? v : [...v, 1]; };
+  const over = (c, under, a) => [0, 1, 2].map((i) => c[i] * a + under[i] * (1 - a));
+  const light = (c) => { const [r, g, b] = c.map((x) => (x /= 255) <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = ([a, b]) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const paint = (chain, under) => {
+    const s = getComputedStyle(chain[0]), flat = parse(s.backgroundColor);
+    const drawn = s.backgroundImage.startsWith("linear-gradient") ? s.backgroundImage.match(/rgba?\([^)]*\)/g).map(parse) : [flat];
+    return drawn.flatMap((colour) => {
+      const ground = over(colour, under, colour[3]), ink = parse(s.color);
+      const outline = parseFloat(s.webkitTextStrokeWidth) > 0 ? parse(s.webkitTextStrokeColor) : ground;
+      const pairs = chain.length > 1 ? paint(chain.slice(1), ground) : [[over(ink, outline, ink[3]), outline]];
+      return pairs.map((pair) => pair.map((c) => over(c, under, Number(s.opacity))));
+    });
+  };
+  return Array.from(document.querySelectorAll("#stage *")).filter((n) => getComputedStyle(n).visibility === "visible"
+    && Array.from(n.childNodes).some((c) => c.nodeType === 3 && c.data.trim())).map((n) => {
+    const chain = [];
+    for (let p = n; p && p !== document.documentElement; p = p.parentElement) chain.unshift(p);
+    return [(n.parentElement.className + " > " + n.className).trim(), n.textContent, Math.min(...paint(chain, [255, 255, 255]).map(ratio))];
+  });
+}'''
+
+TICKS = "() => Array.from(document.querySelectorAll('.step-done'), (n) => new DOMMatrix(getComputedStyle(n).transform).a)"
+FLOW = r'''() => ({dot: new DOMMatrix(getComputedStyle(document.querySelector(".dot")).transform).e,
+  boxes: Array.from(document.querySelectorAll(".box"), (n) => n.offsetLeft + n.offsetWidth / 2),
+  lit: Array.from(document.querySelectorAll(".box-lit"), (n) => getComputedStyle(n).visibility === "visible" ? Number(getComputedStyle(n).opacity) : 0)})'''
+SIZES = r'''() => ({figure: getComputedStyle(document.querySelector(".value")).fontSize,
+  terminal: getComputedStyle(document.querySelector(".term-body")).fontSize,
+  line: getComputedStyle(document.querySelector(".tline")).height})'''
+
+seen = {}
+film = opened("en")
+seen["contrast"] = [["title"] + found for found in page(film, 0, CONTRAST)]
+for scene in films["en"]["scenes"]:
+    # The last frame before the scene leaves: everything has arrived.
+    end = scene["start"] + scene["len"] - 7
+    seen["contrast"] += [[scene["kind"]] + found for found in page(film, end, CONTRAST)]
+    if scene["kind"] == "steps":
+        seen["ticks"] = page(film, end, TICKS)
+    if scene["kind"] == "flow":
+        arrived = scene["start"] + 2 + round(scene["len"] * 0.62 * 4 / 5) + 14
+        seen["flow"] = [page(film, f, FLOW) for f in range(arrived, end + 1, 3)]
+film.close()
+
+# The same film with other tokens: the sizes follow them.
+render["FILM"] = os.path.join(work, "film")
+shutil.copytree(os.path.join(tool, "film"), render["FILM"])
+path = os.path.join(render["FILM"], "film.css")
+with open(path, encoding="utf-8") as f:
+    css = f.read()
+css = re.sub(r"(--text-(?:figure|code)[\w-]*): [\d.]+px", r"\1: 31px", css)
+css = re.sub(r"(--term-line[\w-]*): [\d.]+px", r"\1: 23px", css)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(css)
+film = opened("en")
+seen["sizes"] = page(film, 0, SIZES)
+film.close()
+print(json.dumps(seen))
+"""
+
+
+@group
+def test_9_film_design():
+    """What is written can be read, a drawing ends where its words end, and every value is in film.css's token block."""
+    with open(os.path.join(TOOL, "film", "film.css"), encoding="utf-8") as f:
+        css = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
+    with open(os.path.join(TOOL, "film", "film.js"), encoding="utf-8") as f:
+        js = f.read()
+    tokens, rules = re.search(r":root \{(.*?)\}(.*)", css, re.S).groups()
+    names = set(re.findall(r"(--[\w-]+):", tokens))
+    used = set(re.findall(r"var\((--[\w-]+)\)", css)) | set(re.findall(r'"(--[\w-]+)"', js))
+    check("9 no token is unused", not names - used, sorted(names - used))
+    check("9 no value is a colour of its own", not re.findall(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(", rules + js),
+          re.findall(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(", rules + js))
+    own = [name + ": " + value for name, value in re.findall(
+               r"(?<![\w-])(font-size|border(?:-(?:top|right|bottom|left))?(?:-(?:radius|width))?|box-shadow|stroke-width)"
+               r": ([^;}]+)", rules)
+           if re.search(r"\d", re.sub(r"var\([^)]*\)", "", value))]
+    check("9 no text size, radius, line or shadow of its own", not own, own)
+
+    with open(BOARD, encoding="utf-8") as f:
+        board = json.load(f)
+    for scene in board["en"]["scenes"]:
+        if scene["kind"] == "chat":  # three people besides "me": every tone of the initials
+            scene["messages"][1] = {"from": "Alex", "text": "Yes, approved this morning."}
+    folder, env = real_environment()
+    work = tempfile.mkdtemp(dir=TMP)
+    write(work + "/driver.py", DESIGN)
+    write(work + "/films.json", json.dumps({"en": film_of(board, "en")}))
+    r = subprocess.run([folder + "/bin/python", "-I", work + "/driver.py", TOOL, work, work + "/films.json"], env=env,
+                       capture_output=True, text=True, timeout=600)
+    check("9 the film is looked at", r.returncode == 0, (r.stdout, r.stderr))
+    if r.returncode:
+        return
+    seen = json.loads(r.stdout.strip().splitlines()[-1])
+    faint = sorted({"%s: %s %.2f" % (kind, where, ratio) for kind, where, _, ratio in seen["contrast"] if ratio < 4.5})
+    check("9 every text has a contrast of 4.5 or more", len(seen["contrast"]) > 60 and not faint, faint)
+    check("9 every step has its tick before the scene leaves", seen["ticks"] == [1] * 5, seen["ticks"])
+    strays = [at for at in seen["flow"] if abs(at["dot"] - at["boxes"][-1]) > 1 or at["lit"] != [0, 0, 0, 0, 1]]
+    check("9 the flow's dot and light stay on the last box", len(seen["flow"]) > 5 and not strays, strays)
+    check("9 the figures' and the terminal's sizes are the tokens'",
+          seen["sizes"] == {"figure": "31px", "terminal": "31px", "line": "23px"}, seen["sizes"])
 
 
 # ---- `make`: the video from a script (the sample app, a real browser, a local fake voice) ----
@@ -802,16 +950,20 @@ class Make:
         for name in list(self.env):
             if name.lower().endswith("_proxy"):
                 del self.env[name]
-        self.log = self.top + "/voice.log"
+        self.log, self.voice = self.top + "/voice.log", None
         if voice:
             write(self.top + "/voice.py", VOICE)
-            self.env["ERGANA_NARRATION_COMMAND"] = "LINK=%s\n%s %s %s %s" % (
+            self.voice = "LINK=%s\n%s %s %s %s" % (
                 SECRET, sys.executable, self.top + "/voice.py", self.log, voice)
         self.out = self.top + "/out.mp4"
 
     def command(self, board):
         write(self.top + "/board.json", json.dumps(board))
-        return [sys.executable, "-I", ENTRY, "make", self.top + "/board.json", self.out]
+        more = []
+        if self.voice:  # written again for each run: the tool deletes it
+            write(self.top + "/voice", self.voice)
+            more = ["--voice", self.top + "/voice"]
+        return [sys.executable, "-I", ENTRY, "make", self.top + "/board.json", self.out] + more
 
     def run(self, board, cwd=ROOT):
         r = subprocess.run(self.command(board), env=self.env, cwd=cwd, capture_output=True, text=True, timeout=600)
@@ -1217,8 +1369,8 @@ def test_14_refusals():
     for name, board, where, accepted in bad:
         w = World(browsers={})
         write(w.top + "/board.json", json.dumps(board))
-        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4",
-                  ERGANA_NARRATION_COMMAND="touch %s/spoke" % w.top)
+        write(w.top + "/voice", "touch %s/spoke" % w.top)
+        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4", "--voice", w.top + "/voice")
         check("14 %s: exit 2, one line that says where and what is accepted" % name,
               r.returncode == 2 and one_line(r) and where in r.stderr.lower() and accepted in r.stderr
               and not os.path.exists(w.top + "/spoke") and not downloads(w), (r.returncode, r.all))
@@ -1313,6 +1465,7 @@ def test_15_videos():
     check("15 the link is in no process's arguments or variables", not any(s["leaks"] for s in spoken),
           [s["leaks"] for s in spoken])
     check("15 nor in what is printed", SECRET not in r.all)
+    check("15 the voice's file is gone", not os.path.exists(m.top + "/voice"))
     kept = []
     for top in (m.top, m.env["HOME"]):
         for folder, _, names in os.walk(top):
@@ -1366,11 +1519,13 @@ def test_16_nothing_left():
         while time.time() < deadline and processes_of(tool + "/"):
             time.sleep(0.2)
         check("16 %s: no process left" % name, not processes_of(tool + "/"), processes_of(tool + "/"))
+        short = glob.glob("/tmp/ergana-demo-%d-*" % p.pid)
         if number != signal.SIGKILL:
-            check("16 %s: no work folder left" % name, not works(), works())
-    check("16 a forced stop leaves its folder", works(), works())
+            check("16 %s: no work folder left" % name, not works() and not short, (works(), short))
+    check("16 a forced stop leaves its folders", works() and short, (works(), short))
     r = m.run(a_board(a_screen(url="http://localhost:1/")))
-    check("16 the next run removes it", r.returncode == 2 and not works(), (r.returncode, r.all, works()))
+    check("16 the next run removes them", r.returncode == 2 and not works() and not any(map(os.path.exists, short)),
+          (r.returncode, r.all, works(), short))
     check("16 no video was left", not os.path.exists(m.out))
 
 
@@ -1386,8 +1541,8 @@ def test_17_missing_program():
             shutil.rmtree(world.env + "/browsers", ignore_errors=True)
         world.forget()
         write(world.top + "/board.json", json.dumps(drawn))
-        r = world.run("make", world.top + "/board.json", world.top + "/out.mp4",
-                      ERGANA_NARRATION_COMMAND="touch %s/spoke" % world.top)
+        write(world.top + "/voice", "touch %s/spoke" % world.top)
+        r = world.run("make", world.top + "/board.json", world.top + "/out.mp4", "--voice", world.top + "/voice")
         check("17 missing %s: exit 5, named" % name, r.returncode == 5 and one_line(r) and word in r.stderr,
               (r.returncode, r.all))
         check("17 missing %s: nothing downloaded, nothing spoken" % name,
@@ -1418,6 +1573,298 @@ def test_18_skill():
     check("18 every move is named", not moves, moves)
     screen = [name for name in board["SCREEN"] if "`%s`" % name not in text]
     check("18 every field of a screen is named", not screen, screen)
+
+
+SETTINGS = r'''# DATABASE_URL=postgres://commented.example.com/app
+A_URL=postgres://u:pw@db.prod.example.com/app # local: postgres://localhost/app
+C_URL=postgres://u:pw@localhost:5432,db.prod.example.com:5432/app
+DATABASE_URL=sqlserver://db.example.com;user=sa;password=Secret
+F_URL=postgres://db.prod.example.com/app?redirect=http://localhost:3000
+export EXPORTED="redis://:Secret@cache.example.com:6379/0"
+SIX=postgres://u:Secret@[::1]:5432/app
+SIX_FAR=postgres://u:Secret@[2001:db8::1]:5432/app
+ADO="Server=tcp:sql.example.com,1433;Database=app;User Id=sa;Password=Secret"
+ODBC="Data Source=localhost\SQLEXPRESS;Password='Secret host=Secret'"
+LIBPQ="host=pg.example.com port=5432 password='Secret host=Secret' dbname=app"
+DB_HOST=db
+SMTP_HOST=mail.example.com:25
+AT=postgres://u:p@Secret@db1.example.com/app
+COLON=postgres://u:p:Secret@db2.example.com/app
+SLASH=postgres://u:12/Secret@db3.example.com/app
+SLASH_AT=postgres://u:p@Secret/x@db3.example.com/app
+HASH=postgres://u:12#Secret@db4.example.com/app
+SEMI=postgres://u:12;Secret@db5.example.com/app
+SEMI_AT="sqlserver://db6.example.com;password=x@Secret"
+SPACE="postgres://u:12 Secret@db7.example.com/app"
+QUOTE="postgres://u:12"Secret@db8.example.com/app"
+APOSTROPHE='postgres://u:12'Secret@db9.example.com/app'
+CUT=postgres://u:p@Secret #x@db10.example.com/app
+REFERENCE=postgres://u:Secret@${WHERE}:5432/app
+GO_DATABASE=root:Secret@tcp(go.example.com:3306)/app
+DB_PASSWORD=Secret
+API_TOKEN=x://Secret
+DATABASE_PATH=pantry.db
+SQLITE_URL=sqlite:///./Secret.db
+DATABASE_NAME=Secret
+NOTHING=Secret
+PRIVATE="-----BEGIN KEY-----
+SECRETDATABASE=Secret
+postgres://inside.example.com/app
+-----END KEY-----"
+AFTER=http://after.example.com/
+OPEN="http://open.example.com/
+LAST=http://127.0.0.1:9000/
+'''
+
+
+@group
+def test_19_hosts():
+    """What decides whether the app's data is local: every host of every setting, and nothing else of its value."""
+    w = World(browsers={})
+    repo = w.top + "/repo"
+    os.makedirs(repo + "/.git")
+    write(repo + "/.env", SETTINGS)
+    write(repo + "/api/.env.local", SETTINGS.replace("\n", "\r\n"))
+    write(repo + "/utf16/.env", "")
+    with open(repo + "/utf16/.env", "wb") as f:
+        f.write("DATABASE_URL=postgres://wide.example.com/Secret".encode("utf-16"))
+    for skipped in ("node_modules/x", ".git", "venv"):
+        write(repo + "/" + skipped + "/.env", "SKIPPED_URL=http://skipped.example.com/")
+    write(repo + "/venv/pyvenv.cfg", "")
+    write(w.top + "/.env", "OUTSIDE_URL=http://outside.example.com/")
+    os.makedirs(repo + "/linked")
+    os.symlink(w.top + "/.env", repo + "/linked/.env")
+    os.mkfifo(repo + "/linked/.env.pipe")
+
+    def hosts(cwd, **env):
+        r = subprocess.run([sys.executable, "-I", ENTRY, "hosts"], cwd=cwd, capture_output=True, text=True, timeout=30,
+                           env=dict({"PATH": w.bin, "HOME": w.home}, **env))
+        r.all = r.stdout + r.stderr
+        return r
+
+    r = hosts(repo + "/api", SHELL_URL="http://u:Secret@shell.example.com/", PGHOST="localhost", SOME="Secret",
+              ERGANA_NARRATION_COMMAND="curl https://voice.example.com/Secret")
+    check("19 exit 0, nothing installed", r.returncode == 0 and not r.stderr and not w.calls(), (r.returncode, r.all))
+    said = {}
+    for line in r.stdout.splitlines():
+        where, _, rest = line.partition(": ")
+        name, _, what = rest.partition(": ")
+        said.setdefault(where, {})[name] = what
+    expected = {
+        "A_URL": "db.prod.example.com (not local)",
+        "C_URL": "localhost (local), db.prod.example.com (not local)",
+        "DATABASE_URL": "db.example.com (not local)",
+        "F_URL": "db.prod.example.com (not local), localhost (local)",
+        "EXPORTED": "cache.example.com (not local)", "SIX": "::1 (local)", "SIX_FAR": "2001:db8::1 (not local)",
+        "ADO": "sql.example.com (not local)", "ODBC": "localhost (local)", "LIBPQ": "pg.example.com (not local)",
+        "DB_HOST": "db (not local, unless it is a container of this project)",
+        "SMTP_HOST": "mail.example.com (not local)", "AT": "db1.example.com (not local)",
+        "COLON": "db2.example.com (not local)", "SLASH": "cannot tell", "SLASH_AT": "cannot tell",
+        "HASH": "cannot tell", "SEMI": "cannot tell", "SEMI_AT": "cannot tell", "SPACE": "cannot tell",
+        "QUOTE": "cannot tell", "APOSTROPHE": "cannot tell", "REFERENCE": "cannot tell", "CUT": "cannot tell",
+        "GO_DATABASE": "cannot tell", "API_TOKEN": "cannot tell", "DATABASE_PATH": "a file", "SQLITE_URL": "a file",
+        "DATABASE_NAME": "no host found", "PRIVATE": "inside.example.com (not local)",
+        "AFTER": "after.example.com (not local)", "OPEN": "open.example.com (not local), cannot tell the rest",
+        "LAST": "127.0.0.1 (local)"}
+    for where in (".env", "api/.env.local"):
+        got = said.get(where, {})
+        check("19 %s: every setting, its hosts" % where, got == expected,
+              sorted(set(got.items()) ^ set(expected.items())))
+    check("19 the shell's own", said.get("the shell") == {"SHELL_URL": "shell.example.com (not local)",
+                                                          "PGHOST": "localhost (local)"}, said.get("the shell"))
+    check("19 never another part of a value", "secret" not in r.all.lower() and "pantry" not in r.all, r.all)
+    check("19 neither an installed package's nor outside the repository", "skipped" not in r.all.lower()
+          and "outside.example" not in r.all, r.all)
+    check("19 a file not read is said", all(re.search(r"^%s: not read" % re.escape(name), r.stdout, re.M) for name in
+                                            ("linked/.env", "linked/.env.pipe", "utf16/.env")), r.stdout)
+    last = r.stdout.splitlines()[-1]
+    check("19 the last line says what is still to read", all(word in last for word in (
+        "compose files", "config files", "defaults")), last)
+    r = hosts(w.home)
+    check("19 outside a repository: exit 2", r.returncode == 2 and one_line(r) and "repository" in r.stderr, r.all)
+
+
+def picture(width, height):
+    """A PNG's header: all that the script's check reads."""
+    return b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x02\0\0\0"
+
+
+@group
+def test_20_checked_first():
+    """Addresses no program can read, and pictures of different sizes: exit 2 before anything is opened."""
+    w = World(browsers={})
+    broken_url = "http://[::1:3000/"
+    for name, screen, where in (
+            ("a screen's address", {"url": broken_url}, "Scene 1:"),
+            ("a goto's", {"url": "http://localhost:1/", "moves": [on("goto", url=broken_url)]}, "Scene 1, move 1:")):
+        write(w.top + "/board.json", json.dumps(a_board(a_screen(**screen))))
+        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4")
+        check("20 %s that cannot be read: exit 2" % name, r.returncode == 2 and one_line(r) and where in r.stderr,
+              (r.returncode, r.all))
+    screens = load_module("screens.py")
+    outside = screens["Outside"]()
+    answer = type("Response", (), {"headers": {"location": "http://[::1/"}, "status": 302, "url": "http://localhost/"})
+    for name, act in (("a redirect", lambda: outside.answered(answer)), ("a request", lambda: outside.note("ws://[x/"))):
+        try:
+            act()
+            raised = ""
+        except ValueError as error:
+            raised = error
+        check("20 %s to such an address raises nothing" % name, raised == "", raised)
+    server = screens["serve_folder"](w.top)
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=10) as s:
+        s.sendall(b"GET //[x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        line = s.makefile("rb").readline()
+    check("20 the folder's server answers 404 to it", b" 404 " in line, line)
+    server.shutdown()
+    server.server_close()
+
+    for name, size in (("a.png", (800, 600)), ("same.png", (800, 600)), ("tall.png", (600, 800)),
+                       ("twice.png", (1600, 1200))):
+        with open(w.top + "/" + name, "wb") as f:
+            f.write(picture(*size))
+    for name, size in (("tall.png", "600 x 800"), ("twice.png", "1600 x 1200")):
+        write(w.top + "/board.json", json.dumps(a_board(a_screen(pictures=["a.png", "same.png", name]))))
+        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4")
+        check("20 %s has another size than the first picture: exit 2" % name, r.returncode == 2 and one_line(r)
+              and all(word in r.stderr for word in ("Scene 1:", name, size, "800 x 600")), (r.returncode, r.all))
+    write(w.top + "/board.json", json.dumps(a_board(a_screen(pictures=["a.png", "same.png"]))))
+    r = w.run("make", w.top + "/board.json", w.top + "/out.mp4")
+    check("20 pictures of one size pass the script's check", r.returncode == 5, (r.returncode, r.all))
+
+
+@group
+def test_21_answers_and_dialogs():
+    """A page's error answer before a play, and the page's own dialogs."""
+    page = """<!doctype html><script>const add = (id) => document.body.insertAdjacentHTML("beforeend", `<p id=${id}>${id}</p>`);
+</script><button id="sure" onclick="if (confirm('Delete the\\nsample task?')) add('deleted')">sure</button>
+<button id="told" onclick="alert('Saved'); add('saved')">told</button>
+<button id="ask" onclick="add('asked' + prompt('Its name?'))">ask</button>
+<button id="hold" onclick="addEventListener('beforeunload', (e) => e.preventDefault()); add('held')">hold</button>"""
+    html = {"content-type": "text/html"}
+    local = serve_on("127.0.0.1", {"/": (200, html, page), "/lost": (404, html, "<p>Lost</p>"),
+                                   "/next": (200, html, "<p id=next>next</p>"),
+                                   "/greets": (200, html, "<body><script>prompt('Who?')</script>")}, [])
+    here = "http://localhost:%d" % local.server_port
+    m = Make()
+    r = m.run(a_board(a_screen(url=here, moves=[on("goto", url="/lost"), on("play"), END])))
+    check("21 a goto then play on a 404: exit 2, the move and the status", r.returncode == 2 and one_line(r)
+          and "Scene 1, move 1:" in r.stderr and "404" in r.stderr, (r.returncode, r.all))
+    r = m.run(a_board(a_screen(url=here, moves=[
+        on("click", target="#sure"), on("highlight", target="#deleted"), on("click", target="#told"),
+        on("highlight", target="#saved"), on("click", target="#hold"), on("goto", url="/next"),
+        on("highlight", target="#next"), END])))
+    check("21 a confirm, an alert and a beforeunload are accepted", r.returncode == 2 and "move 8" in r.stderr, r.all)
+    for kind, text in (("confirm", "Delete the sample task?"), ("alert", "Saved")):
+        lines = [line for line in r.stdout.splitlines() if kind in line]
+        check("21 the %s is said on one line" % kind, len(lines) == 1 and "Scene 1" in lines[0] and text in lines[0]
+              and "not in the picture" in lines[0], r.stdout)
+    r = m.run(a_board(a_screen(url=here, moves=[on("click", target="#told"), on("click", target="#ask"), END])))
+    check("21 a prompt: exit 2, its move", r.returncode == 2 and one_line(r) and "Scene 1, move 2" in r.stderr
+          and "prompt" in r.stderr and "Its name?" in r.stderr, (r.returncode, r.all))
+    r = m.run(a_board(a_screen(url=here + "/greets")))
+    check("21 a prompt as the page opens: exit 2, its scene", r.returncode == 2 and one_line(r)
+          and "Scene 1" in r.stderr and "prompt" in r.stderr, (r.returncode, r.all))
+    local.shutdown()
+
+
+@group
+def test_22_voice_file():
+    """The voice's command comes by a file only, read once and deleted before anything else."""
+    w = World(browsers={})
+    board, out, voice = w.top + "/board.json", w.top + "/out.mp4", w.top + "/voice"
+    write(board, json.dumps(a_board({"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}})))
+    command = "touch %s/spoke # %s" % (w.top, SECRET)
+
+    def run(path, script=board, **env):
+        r = w.run("make", script, out, "--voice", path, **env)
+        check("22 nothing of the command is printed", SECRET not in r.all, r.all)
+        return r
+
+    write(voice, command)
+    r = run(voice)
+    check("22 the file is accepted, and gone though a program is missing", r.returncode == 5
+          and not os.path.exists(voice), (r.returncode, r.all))
+    write(voice, command)
+    write(w.top + "/bad.json", "{}")
+    r = run(voice, w.top + "/bad.json")
+    check("22 gone after a refused script", r.returncode == 2 and "title" in r.stderr and not os.path.exists(voice),
+          (r.returncode, r.all))
+    write(voice, command, 0o644)
+    r = run(voice)
+    check("22 readable by all in a private folder: accepted", r.returncode == 5 and not os.path.exists(voice), r.all)
+
+    os.mkdir(w.top + "/open")
+    os.chmod(w.top + "/open", 0o755)
+    write(w.top + "/open/voice", command, 0o644)
+    write(w.top + "/empty", " \n")
+    write(w.top + "/long", "x" * 8193)
+    os.mkfifo(w.top + "/pipe")
+    write(w.top + "/target", command)
+    os.symlink(w.top + "/target", w.top + "/link")
+    write(w.top + "/repo/voice", command)
+    os.mkdir(w.top + "/repo/.git")
+    for name, word in (("missing", "missing"), ("empty", "empty"), ("long", "8 KB"), ("pipe", "regular file"),
+                       ("link", "regular file"), ("open/voice", "mktemp -d")):
+        r = run(w.top + "/" + name)
+        check("22 %s: exit 2, one line" % name, r.returncode == 2 and one_line(r) and word in r.stderr,
+              (r.returncode, r.all))
+    r = subprocess.run([sys.executable, "-I", ENTRY, "make", board, out, "--voice", "voice"], cwd=w.top + "/repo",
+                       env={"PATH": w.bin, "HOME": w.home}, capture_output=True, text=True, timeout=60)
+    check("22 inside the repository: exit 2, and the file is left alone", r.returncode == 2
+          and "repository" in r.stderr and os.path.exists(w.top + "/repo/voice"), (r.returncode, r.stderr))
+    m = Make()
+    m.env["ERGANA_NARRATION_COMMAND"] = "touch %s/spoke" % m.top
+    r = m.run(a_board({"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}}))
+    check("22 the variable is no way in", r.returncode == 0 and not os.path.exists(m.top + "/spoke"), r.all)
+
+
+def browser_path(folder):
+    """A browser of this machine to start by its path: a full Chrome or Chromium when there is one."""
+    found = [path for paths in load_module("programs.py")["MACHINE_BROWSERS"].values() for _, path in paths]
+    for cache in ("~/.cache/ms-playwright", "~/Library/Caches/ms-playwright"):
+        for name in ("chrome", "*.app/Contents/MacOS/*"):
+            found += sorted(glob.glob(os.path.expanduser(cache + "/chromium-*/chrome-*/" + name)), reverse=True)
+    found.append(os.environ.get("ERGANA_DEMO_BROWSER", ""))
+    found += glob.glob(folder + "/browsers/chromium_headless_shell-*/*/*headless*shell")
+    return next(path for path in found if os.path.isfile(path))
+
+
+@group
+def test_23_long_home():
+    """A long home folder: a full Chrome keeps a socket under TMPDIR, whose path a system limits to 104 characters."""
+    m = Make()
+    real = browser_path(m.folder)
+    print("     (the browser: %s)" % real)
+    home = m.top + "/" + "a-long-home-folder/" * 5
+    tool = home + ".local/share/ergana/demo-video"
+    os.makedirs(tool)
+    os.symlink(m.folder, tool + "/" + os.path.basename(m.folder))
+    browser = m.top + "/browser"
+    write(browser, '#!/bin/sh\necho "$(ls -ld "${TMPDIR:-/}" | cut -c1-10) ${TMPDIR:-none}" >> "%s/seen"\nexec "%s" "$@"\n' % (
+        m.top, real), 0o700)
+    m.env.update(HOME=home, ERGANA_DEMO_BROWSER=browser)
+    local = serve_on("127.0.0.1", {"/": (200, {"content-type": "text/html"}, "<p id=p>Hello</p>")}, [])
+    r = m.run(a_board(a_screen(url="http://localhost:%d/" % local.server_port,
+                               moves=[on("highlight", target="#p")])))
+    local.shutdown()
+    check("23 a home of %d characters: the video is made" % len(home), len(home) > 80 and r.returncode == 0,
+          (r.returncode, r.all))
+    with open(m.top + "/seen") as f:
+        seen = [line.split(None, 1) for line in f.read().splitlines()]
+    check("23 the check, the screens, the trial and the film each start a browser", len(seen) >= 4, seen)
+    check("23 each with a private and short folder of its own", len({path for _, path in seen}) == len(seen) and
+          all(mode == "drwx------" and len(path) <= 40 for mode, path in seen), seen)
+    check("23 none is left", not [path for _, path in seen if os.path.exists(path)], seen)
+    fatal = "[7:7:1223/1.2:FATAL:process_singleton_posix.cc(313)] Socket path too long: /x/SingletonSocket"
+    write(browser, '#!/bin/sh\ncase "$*" in *font-render-hinting=none*|*host-resolver-rules*) '
+          'echo "[7:7:1223/1.1:ERROR:bus.cc(407)] noise" >&2; echo "%s" >&2; exit 1;; esac\nexec "%s" "$@"\n' % (
+              fatal, real), 0o700)
+    for name, scene in (("a drawing", {"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}}),
+                        ("a screen", a_screen(url="http://localhost:1/"))):
+        r = m.run(a_board(scene))
+        check("23 %s: a browser that stops says its own fatal line" % name, r.returncode in (1, 2) and one_line(r)
+              and "Socket path too long" in r.stderr, (r.returncode, r.all))
 
 
 def main():

@@ -21,6 +21,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import threading
 import urllib.parse
 import urllib.request
@@ -64,15 +65,15 @@ SCROLL_TO = """(node, y) => {
 Failure = collections.namedtuple("Failure", "message")
 
 
-def load_board():
-    path = os.path.join(HERE, "board.py")
-    scope = {"__name__": "ergana_demo_board", "__file__": path}
+def load(name):
+    path = os.path.join(HERE, name)
+    scope = {"__name__": "ergana_demo_" + name[:-3], "__file__": path}
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), scope)
     return scope
 
 
-BOARD = load_board()
+BOARD, LAUNCH = load("board.py"), load("launch.py")
 
 
 def one_line(error):
@@ -108,9 +109,10 @@ class Folder(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        parts = BOARD["split_url"](self.path)
+        path = parts.path if parts else ""
         found = None
-        if BOARD["LOCAL"].fullmatch(self.headers.get("host", "")):  # not another name that leads here
+        if parts and BOARD["LOCAL"].fullmatch(self.headers.get("host", "")):  # not another name that leads here
             found = served_file(self.server.root, path)
         body = b""
         if found and os.path.isdir(os.path.join(self.server.root, urllib.parse.unquote(path).lstrip("/"))) \
@@ -169,18 +171,19 @@ class Outside:
 
     def __init__(self):
         self.fetched, self.refused, self.failed, self.new_window = set(), set(), set(), False
+        self.dialogs = []
 
     def note(self, url):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme in ("http", "https", "ws", "wss") and parts.netloc \
+        parts = BOARD["split_url"](url)
+        if parts and parts.scheme in ("http", "https", "ws", "wss") and parts.netloc \
                 and not BOARD["LOCAL"].fullmatch(parts.netloc):
             self.refused.add(parts.netloc.rpartition("@")[2])
 
     async def route(self, route):
         request = route.request
         url = request.url
-        parts = urllib.parse.urlsplit(url)
         try:
+            parts = urllib.parse.urlsplit(url)
             if parts.scheme not in ("http", "https") or BOARD["LOCAL"].fullmatch(parts.netloc):
                 await route.continue_()
                 return
@@ -205,7 +208,10 @@ class Outside:
         """A redirect's hops are not routed: the address it points to is said here (the browser cannot reach it)."""
         location = response.headers.get("location")
         if 300 <= response.status < 400 and location:
-            self.note(urllib.parse.urljoin(response.url, location))
+            try:
+                self.note(urllib.parse.urljoin(response.url, location))
+            except ValueError:  # malformed: the browser goes nowhere either, and the page's failure is said
+                pass
 
     def lines(self):
         made = []
@@ -217,7 +223,7 @@ class Outside:
             made.append("could not be fetched, so the pages went without: " + ", ".join(sorted(self.failed)))
         if self.new_window:
             made.append(NEW_WINDOW)
-        return made
+        return made + self.dialogs
 
 
 # ---- the screens ----
@@ -229,6 +235,23 @@ class Scene:
         self.context, self.page, self.screen, self.size, self.at = context, page, screen, size, at
         self.actions = []
         self.cast = None
+        self.where, self.unanswered = at, None
+
+    async def answer(self, dialog, outside):
+        """The page's own dialogs, answered as a person pressing OK; nobody can fill a prompt."""
+        said = "a %s dialog (%s)" % (dialog.type, json.dumps(" ".join(dialog.message.split())[:200],
+                                                             ensure_ascii=False))
+        if dialog.type == "prompt":
+            self.unanswered = self.unanswered or Failure(
+                "%s: %s asks for a text, which cannot be filled in" % (self.where, said))
+        else:
+            line = "%s: %s was answered OK; the dialog itself is not in the picture" % (self.where, said)
+            if line not in outside.dialogs:
+                outside.dialogs.append(line)
+        try:
+            await (dialog.dismiss() if dialog.type == "prompt" else dialog.accept())
+        except Exception:  # its page is gone, and the dialog with it
+            pass
 
     async def shot(self, **options):
         options = dict({"type": "png", "animations": "disabled"}, **options)
@@ -388,12 +411,13 @@ class Scene:
             url = urllib.parse.urljoin(self.page.url, move["url"])
             if following == "play":
                 await self.start_cast()
-                await self.page.goto(url, wait_until="commit", timeout=20000)
+                answer = await self.page.goto(url, wait_until="commit", timeout=20000)
                 action["length"] = 1
             else:
                 answer = await self.page.goto(url, wait_until="load", timeout=20000)
-                if answer and answer.status >= 400:
-                    return Failure("the page answered %d" % answer.status)
+            if answer and answer.status >= 400:
+                return Failure("the page answered %d" % answer.status)
+            if following != "play":
                 before = await self.still()
                 action["pictures"].append((0, before, False))
                 action["length"] = 14
@@ -411,7 +435,16 @@ class Scene:
         return before
 
     async def film(self):
-        """The scene's first picture, or a Failure."""
+        """The scene's first picture, or a Failure. A prompt nobody could fill explains whatever failed after it."""
+        try:
+            first = await self.film_moves()
+        except Exception:
+            if self.unanswered:
+                return self.unanswered
+            raise
+        return self.unanswered or first
+
+    async def film_moves(self):
         moves = self.screen.get("moves", [])
         early = bool(moves) and moves[0]["do"] == "play"
         answer = await self.page.goto(self.screen["address"], wait_until="commit" if early else "load",
@@ -426,7 +459,7 @@ class Scene:
             first = before = await self.still()
         for n, move in enumerate(moves):
             following = moves[n + 1]["do"] if n + 1 < len(moves) else None
-            where = "%s, move %d" % (self.at, n + 1)
+            where = self.where = "%s, move %d" % (self.at, n + 1)
             try:
                 if move["do"] == "scroll":  # where the glide starts, before find() jumps to the target
                     found = self.page.locator(move["target"]).filter(visible=True).first
@@ -436,6 +469,8 @@ class Scene:
                 return Failure("%s (%s): %s" % (where, move["do"], one_line(error)))
             if isinstance(before, Failure):
                 return Failure("%s: %s" % (where, before.message))
+            if self.unanswered:
+                return self.unanswered
         return first
 
 
@@ -471,16 +506,13 @@ def pictures_scene(screen):
     return {"size": {"w": sizes[0][0], "h": sizes[0][1]}, "native": 0.5, "first": pictures[0], "actions": actions}
 
 
-async def film_web(scenes, browser, outside, shots, servers):
+async def film_web(scenes, browser, outside, shots, servers, folder):
     """Fills `shots` for the scenes {index: screen} a browser opens: None, or a Failure."""
     from playwright.async_api import async_playwright
     async with async_playwright() as playwright:
-        options = {"chromium_sandbox": browser.sandbox, "args": ARGS}
-        if browser.kind == "path":
-            options["executable_path"] = browser.value
-        elif browser.kind == "channel":
-            options["channel"] = browser.value
-        running = await playwright.chromium.launch(**options)
+        running = await LAUNCH["start"](playwright, browser, folder, ARGS)
+        if isinstance(running, str):
+            return Failure("the screens cannot be filmed: " + running)
         try:
             # New and empty: never the person's profile.
             context = await running.new_context(device_scale_factor=2, service_workers="block",
@@ -514,6 +546,7 @@ async def film_web(scenes, browser, outside, shots, servers):
                 else:
                     screen = dict(screen, address=screen["url"])
                 scene = Scene(context, page, screen, size, "Scene %d" % (index + 1))
+                page.on("dialog", lambda dialog, scene=scene: asyncio.ensure_future(scene.answer(dialog, outside)))
                 try:
                     first = await scene.film()
                 except Exception as error:  # Playwright's: the address does not answer, the page crashed
@@ -529,7 +562,7 @@ async def film_web(scenes, browser, outside, shots, servers):
 
 
 def film_screens(data, browser, work):
-    shots, web, outside, servers = {}, {}, Outside(), []
+    shots, web, outside, servers, folder = {}, {}, Outside(), [], None
     for index, scene in enumerate(data["scenes"]):
         screen = scene.get("screen")
         if screen and "pictures" in screen:
@@ -539,10 +572,13 @@ def film_screens(data, browser, work):
     failure = None
     try:
         if web:
-            failure = asyncio.run(film_web(web, browser, outside, shots, servers))
+            folder = LAUNCH["short_folder"]()
+            failure = asyncio.run(film_web(web, browser, outside, shots, servers, folder))
     except Exception as error:  # the browser itself
         failure = Failure("the screens cannot be filmed: %s" % one_line(error))
     finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
         for server in servers:
             server.shutdown()
             server.server_close()

@@ -18,9 +18,11 @@ import asyncio
 import collections
 import json
 import os
+import shutil
 import sys
 
-FILM = os.path.join(os.path.dirname(os.path.realpath(__file__)), "film")
+HERE = os.path.dirname(os.path.realpath(__file__))
+FILM = os.path.join(HERE, "film")
 ADDRESS = "http://film.invalid/"
 FILES = {"film.html": "text/html; charset=utf-8", "film.css": "text/css; charset=utf-8",
          "film.js": "text/javascript; charset=utf-8", "Inter.woff2": "font/woff2", "JetBrainsMono.woff2": "font/woff2"}
@@ -29,7 +31,20 @@ PAGES = 4
 SIZE = {"width": 640, "height": 360}
 READY_MS = 90000
 
+ARGS = ["--force-color-profile=srgb", "--font-render-hinting=none"]
+
 Failure = collections.namedtuple("Failure", "message")
+
+
+def load_launch():
+    path = os.path.join(HERE, "launch.py")
+    scope = {"__name__": "ergana_demo_launch", "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+
+LAUNCH = load_launch()
 
 
 def one_line(error):
@@ -42,7 +57,7 @@ class Film:
         self.script = "window.FILM = %s;" % json.dumps(data)
         self.chosen = browser
         self.loop = asyncio.new_event_loop()
-        self.playwright = self.browser = None
+        self.playwright = self.browser = self.folder = None
         self.pages, self.errors, self.refused = [], [], []
         self.total, self.problems, self.warnings = 0, [], []
 
@@ -60,13 +75,12 @@ class Film:
     async def start(self):
         from playwright.async_api import async_playwright
         self.playwright = await async_playwright().start()
-        options = {"chromium_sandbox": self.chosen.sandbox,
-                   "args": ["--force-color-profile=srgb", "--font-render-hinting=none"]}
-        if self.chosen.kind == "path":
-            options["executable_path"] = self.chosen.value
-        elif self.chosen.kind == "channel":
-            options["channel"] = self.chosen.value
-        self.browser = await self.playwright.chromium.launch(**options)
+        self.folder = LAUNCH["short_folder"]()
+        started = await LAUNCH["start"](self.playwright, self.chosen, self.folder, ARGS)
+        if isinstance(started, str):
+            return Failure("the film cannot be opened: " + started)
+        self.browser = started
+        return None
 
     async def open_page(self):
         context = await self.browser.new_context(viewport=SIZE, device_scale_factor=2, service_workers="block")
@@ -98,11 +112,14 @@ class Film:
         return result
 
     async def first(self):
-        await self.start()
+        failure = await self.start()
+        if failure:
+            return failure
         self.pages.append(await self.open_page())
         found = await self.pages[0].evaluate(
             "({total: window.film.total, problems: window.film.problems, warnings: window.film.warnings})")
         self.total, self.problems, self.warnings = found["total"], found["problems"], found["warnings"]
+        return None
 
     def draw(self, frame, path):
         return self.run("frame %d cannot be drawn" % frame, self.shot(self.pages[0], frame, path))
@@ -129,10 +146,14 @@ class Film:
                         self.many(list(frames), folder, max(1, min(pages, PAGES))))
 
     async def stop(self):
-        if self.browser:
-            await self.browser.close()
-        if self.playwright:
-            await self.playwright.stop()
+        try:
+            if self.browser:
+                await self.browser.close()
+            if self.playwright:
+                await self.playwright.stop()
+        finally:
+            if self.folder:
+                shutil.rmtree(self.folder, ignore_errors=True)
 
     def close(self):
         if self.loop.is_closed():

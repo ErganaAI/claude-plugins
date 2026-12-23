@@ -5,13 +5,14 @@ argument-hint: "[what the video shows]"
 allowed-tools:
   - Bash(python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py" check)
   - Bash(python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py" install)
+  - Bash(python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py" hosts)
 ---
 
 Make one subtitled video from a JSON script you write: 30 to 45 s for a release (60 at most), 2 minutes at most for a big feature's tour. Straight to the point, at a sustained pace, with no pause, real motion in every scene, and the app's screens first.
 
 What it shows: $ARGUMENTS
 
-Keep all files you make outside the repository. With the person, use plain words in their language ("animated drawings", "made-up sample data"), not the field names below.
+Keep all files you make outside the repository, in one folder made with `mktemp -d` (private to the person): `<folder>` below. With the person, use plain words in their language ("animated drawings", "made-up sample data"), not the field names below.
 
 ## 1. The words
 
@@ -31,13 +32,13 @@ In this order of preference:
 
 ### Before the first real screen: where does the data come from?
 
-Clicks and typing really happen. First read the settings the app runs with: environment files, shell variables, compose and config files, defaults. Print **names and hosts only, never a whole line**:
+Clicks and typing really happen, and a page's own confirm or alert is answered OK. List the hosts the app's settings name, from inside the repository (nothing to install; `demo` is written out in section 4):
 
 ```bash
-find . -name '.env*' -not -path '*/node_modules/*' -exec sed -nE "s/^[[:space:]]*(export )?([A-Za-z0-9_]+)[[:space:]]*=.*:\/\/([^\/[:space:]]*@)?([^\/:?#@\"'[:space:]]+).*/\2 \4/p; s/^[[:space:]]*(export )?(([A-Za-z0-9_]*_|PG)?HOST(NAME)?)=(.*)/\2 \5/p" {} +
+demo hosts
 ```
 
-(For the shell: `env |` the same `sed`; ignore a variable the app never reads.) A database that is a file prints nothing here: look for its setting's name, and check that it is a local path. Film only when **all** of this holds:
+It reads the `.env*` files and the shell's variables and prints names and hosts, never a value. Ignore a variable the app never reads. "a file" is a database file: check that its path is local. "cannot tell" is a doubt until the person says which host it is. Then read what it does not: compose files, config files, defaults in the code; print **names and hosts only, never a whole line**. Film only when **all** of this holds:
 
 - every database and service is local (`localhost`, `127.0.0.1`, a container of this project, a local file);
 - the data in it is sample or seeded (a seed script or fixtures, not a restored copy of real data);
@@ -101,9 +102,9 @@ A `screen` has exactly one of:
 
 - `url`: an address on this computer (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`);
 - `folder`: a built site inside the repository you run the tool from, with an optional `path` such as `/index.html`;
-- `pictures`: PNG or JPEG files, paths relative to the script (take them at twice the screen's size).
+- `pictures`: PNG or JPEG files, paths relative to the script (taken at twice the screen's size, and all of one scene the same size).
 
-Optional: `title` (the window bar), `moves`; for `url` and `folder` also `width` (1120), `height` (500), `dark`. The browser starts empty; other hosts' data does not load.
+Optional: `title` (the window bar), `moves`; for `url` and `folder` also `width` (1120), `height` (500), `dark`. The browser starts empty; other hosts' data does not load. A confirm or alert is not in the picture (the tool prints its text), and a page that asks for a text with `prompt()` is refused.
 
 A move has `do`, `phrase` (counted from 0: when it starts) and optionally `delay` (frames, 30 a second). List moves in the order they happen. `target` is a CSS selector, `text=...` or `[x, y, width, height]` in page pixels; on pictures, only a box in the picture's pixels.
 
@@ -169,7 +170,7 @@ Fix the script and make it again.
 | 0 | made | look at the sheet |
 | 2 | script refused, or a screen or text failed; one line says where | fix it, run again |
 | 3 | a voice was asked, the video is silent | use it, and say why in one line |
-| 4 | the voice's link is refused | get a new one once (step 6); a second time, stay silent |
+| 4 | the voice's link is refused | get a new command once and write it to the file again (section 6); a second time, stay silent |
 | 5 | a program is missing | step 4 |
 | 1 | anything else | read the line, try once more, else a picture or words with the reason |
 
@@ -180,16 +181,13 @@ Without Ergana's tools, or a change you hold to attach it to, the silent video i
 Otherwise:
 
 1. Call Ergana's `record_demo` with `narration: true`, following its description and any landing instructions for the headline, how to use it, the tags and `transcript` (the words). It answers a `narration_command`. No narration available: keep the silent video and go to 3.
-2. Run the same script again with that command, exactly as given:
+2. The command holds a secret link: write it, exactly as given, to `<folder>/voice` with your file-writing tool, never in a shell command. Then run the same script again:
 
    ```bash
-   ERGANA_NARRATION_COMMAND="$(cat <<'END'
-   <narration_command>
-   END
-   )" demo make <folder>/script.json <folder>/demo.mp4
+   demo make <folder>/script.json <folder>/demo.mp4 --voice <folder>/voice
    ```
 
-   Only the words are sent. Run again after a fix, it speaks only what changed. Exit 4: call `record_demo` with `narration: true` once more. Read the sheet again.
+   Only the words are sent. The file is read once and deleted: before each other run, write it again, with the same command while its link is valid. A run after a fix speaks only what changed. Exit 4: call `record_demo` with `narration: true` once more and write the new command. Read the sheet again.
 3. The person watches it and agrees before it is uploaded, unless the landing instructions say to post without asking. Then call `record_demo` with `gif: "new"` and run the upload command it answers on the MP4's full path.
 
 No video at all: a picture, else words, giving `record_demo` the reason if it asks for one.

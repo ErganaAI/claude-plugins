@@ -86,11 +86,11 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
 
 ## Demo videos
 
-Ask for a demo video, or a product news video: the agent writes the script and `scripts/demo-video/` makes the
-video on your computer, 30 to 45 seconds with subtitles. It shows the app's real screens when the app can run here on
-sample data, and animated drawings otherwise. What is missing to make it (Playwright, ffmpeg, a browser) is listed
-with its size and source, and downloaded only after your yes. When your workspace has a voice, only the script's
-words are sent to be spoken.
+Ask for a demo video, or a product news video: the agent writes the script and `scripts/demo-video/` makes the video
+on your computer, 30 to 45 seconds with subtitles. It shows the app's real screens when the app can run here on sample
+data (`demo-video.py hosts` lists the hosts its settings name, never a value), and animated drawings otherwise. What
+is missing to make it (Playwright, ffmpeg, a browser) is listed with its size and source, and downloaded only after
+your yes. When your workspace has a voice, only the script's words are sent to be spoken.
 
 ## While you work
 

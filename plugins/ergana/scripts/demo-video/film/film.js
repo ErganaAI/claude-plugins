@@ -104,6 +104,9 @@
     return root;
   }
 
+  /* A size of film.css's token block, in stage px. */
+  const token = (name) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+
   /* ---- the board's words ---- */
   const covered = {};
   for (const [name, ranges] of Object.entries(COVERAGE)) {
@@ -200,7 +203,8 @@
     return (t) => {
       rise(before.card, t, scene.start + 2, 0);
       hold(place, t, scene, at + 3);
-      if (t >= at) before.card.style.opacity = String(n3(1 - 0.22 * span(t, at, 14)));
+      /* The past: only its drawn shapes grow quiet, its words stay readable. */
+      before.art.style.opacity = String(n3(1 - 0.45 * span(t, at, 14)));
       mess.forEach((bar, i) => move(bar, wave(t, 52 + i * 7, i * 0.31) * 6, wave(t, 67 + i * 5, i * 0.57) * 3, 1, ` rotate(${n3(wave(t, 90 + i * 9, i * 0.4) * 4)}deg)`));
       const d = span(t, at - 4, 14);
       appear(disc, span(t, at - 4, 5));
@@ -236,7 +240,8 @@
     return (t) => cards.forEach(({ card, place, done, num }, i) => {
       rise(card, t, at[i], i);
       hold(place, t, scene, at[i]);
-      const next = i + 1 < at.length ? at[i + 1] : scene.start + scene.len - 4;
+      /* The last tick has no next step to follow: it is drawn, and seen, before the scene leaves. */
+      const next = i + 1 < at.length ? at[i + 1] : scene.start + scene.len - 30;
       move(done, 0, 0, back(span(t, Math.max(at[i] + 16, next), 14)));
       move(num, 0, 0, t >= at[i] ? back(span(t, at[i] + 4, 14)) : 0);
     });
@@ -279,20 +284,12 @@
     Object.assign(track.style, { left: left + "px", width: 640 - 2 * left + "px" });
     const fill = el(track, "", "i");
     const at = beats(scene, boxes.length);
-    const travel = at[at.length - 1] + 6;
     return (t) => {
       boxes.forEach((b, i) => { rise(b.card, t, at[i], i); hold(b.place, t, scene, at[i]); });
       arrows.forEach((a, i) => appear(a, span(t, at[i + 1] - 2, 8)));
-      /* The dot follows the boxes as they arrive, then goes round the whole line again and again. */
+      /* The dot follows the boxes as they arrive, then stays on the last one, where the words end. */
       let x = boxes.length ? boxes[0].centre : 320;
-      if (t < travel) {
-        for (let i = 1; i < boxes.length; i++) x = mix(x, boxes[i].centre, inOut(span(t, at[i] - 6, 18)));
-      } else {
-        const loop = 22 * (boxes.length - 1) + 14, u = (t - travel) % loop;
-        for (let i = 1; i < boxes.length; i++) x = mix(x, boxes[i].centre, inOut(span(u, 14 + (i - 1) * 22, 20)));
-        if (t - travel < loop) x = mix(boxes[boxes.length - 1].centre, x, t - travel >= 14 ? 1 : inOut(span(t, travel, 14)));
-        else if (u < 14) x = mix(boxes[boxes.length - 1].centre, boxes[0].centre, inOut(u / 14));
-      }
+      for (let i = 1; i < boxes.length; i++) x = mix(x, boxes[i].centre, inOut(span(t, at[i] - 6, 18)));
       dot.style.transform = `translate(${n3(x)}px, 52px) scale(${n3(1 + 0.12 * wave(t, 24))})`;
       appear(dot, span(t, at[0] + 8, 8));
       boxes.forEach((b) => {
@@ -455,9 +452,9 @@
       return { row, typed, caret, outputs, text: Array.from(text) };
     });
     const longest = Math.max(20, ...Array.from(body.querySelectorAll(".fit"), (node) => Array.from(node.textContent).length + 3));
-    const height = Math.min(30, Math.floor(226 / Math.max(1, lines)));
-    body.style.fontSize = n3(Math.max(12, Math.min(17, height * 0.62, 505 / (longest * 0.6)))) + "px";
-    body.style.setProperty("--tline", Math.max(20, height) + "px");
+    const height = Math.max(token("--term-line-min"), Math.min(token("--term-line-max"), Math.floor(226 / Math.max(1, lines))));
+    body.style.fontSize = n3(Math.max(token("--text-code-min"), Math.min(token("--text-code-max"), height * 0.62, 505 / (longest * 0.6)))) + "px";
+    body.style.setProperty("--tline", height + "px");
     if (lines > 11) problems.push(`${where}: the terminal holds ${lines} lines, at most 11`);
     const at = beats(scene, blocks.length);
     if (at.length) at[0] = scene.start + 8;
@@ -508,7 +505,7 @@
     });
     /* One size for all the figures: the largest at which the longest still fits its card. */
     const longest = Math.max(2, ...figures.map((f) => Array.from(f.show(f.number)).length));
-    const type = Math.max(30, Math.min(n === 1 ? 104 : n === 2 ? 88 : 76, Math.floor((width - 22) / (longest * 0.58))));
+    const type = Math.max(token("--text-figure-min"), Math.min(token(["--text-figure-max-1", "--text-figure-max-2", "--text-figure-max-3"][n - 1]), Math.floor((width - 22) / (longest * 0.58))));
     figures.forEach((f) => { f.big.style.fontSize = type + "px"; });
     const at = beats(scene, figures.length);
     return (t) => figures.forEach((f, i) => {

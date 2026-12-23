@@ -46,21 +46,20 @@ NO_LIBRARY = re.compile(r"missing dependencies to run browsers|error while loadi
                         r"Missing libraries", re.I)
 LIBRARY = re.compile(r"\blib[A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*?\.so(?:\.\d+)*")
 
-#: Run by the environment's python: kind ("path", "channel" or "own"), its value, "1" for the sandbox. A browser
+#: Run by the environment's python: launch.py's path, kind ("path", "channel" or "own"), its value, "1" for the sandbox. A browser
 #: passes when a line of text changes what it draws: a machine without any font draws nothing.
 PROBE = r"""
-import json, sys
-started = False
+import json, shutil, sys
+started, folder = False, None
 try:
     from playwright.sync_api import sync_playwright
-    kind, value, sandbox = sys.argv[1:4]
+    path, kind, value, sandbox = sys.argv[1:5]
+    launch = {"__name__": "launch", "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), launch)
+    folder = launch["short_folder"]()
     with sync_playwright() as p:
-        options = {"chromium_sandbox": sandbox == "1"}
-        if kind == "path":
-            options["executable_path"] = value
-        elif kind == "channel":
-            options["channel"] = value
-        browser = p.chromium.launch(**options)
+        browser = p.chromium.launch(**launch["options"](kind, value, sandbox == "1", folder))
         started = True
         page = browser.new_page(viewport={"width": 200, "height": 60})
         page.set_content("<body></body>")
@@ -73,6 +72,8 @@ except Exception as e:
     error = str(e) or type(e).__name__
     if started:
         error = "it starts but cannot draw a line of text (is a font installed?): " + error.splitlines()[0]
+if folder:
+    shutil.rmtree(folder, ignore_errors=True)
 print(json.dumps({"error": error}))
 """
 IMPORTS = "import imageio_ffmpeg, playwright.sync_api"
@@ -84,6 +85,17 @@ Result = collections.namedtuple("Result", "code out err")
 Browser = collections.namedtuple("Browser", "what kind value sandbox")
 #: No browser that starts: why, what the person can run, whether the tool's own one is already downloaded.
 NoBrowser = collections.namedtuple("NoBrowser", "why fix own_there")
+
+
+def load_launch():
+    path = os.path.join(HERE, "launch.py")
+    scope = {"__name__": "ergana_demo_launch", "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+
+LAUNCH = load_launch()
 
 
 def run(command, timeout=60, env=None, cwd=None):
@@ -168,38 +180,18 @@ def machine_browsers():
 
 def probe(folder, kind, value, sandbox):
     """"" when the browser starts and draws text, else what it said."""
-    result = in_environment(folder, ["-c", PROBE, kind, value, "1" if sandbox else "0"], timeout=90)
+    result = in_environment(folder, ["-c", PROBE, os.path.join(HERE, "launch.py"), kind, value, "1" if sandbox else "0"], timeout=90)
     try:
         return str(json.loads(result.out.strip().splitlines()[-1])["error"])
     except (ValueError, IndexError, KeyError, TypeError):
         return said(result)
 
 
-def reason(error):
-    """The telling line of a launch error: Playwright's first line, or the browser's own when it just closed."""
-    lines = [line.strip(" \u2551\u2554\u2557\u255a\u255d\u2550-") for line in error.splitlines()]
-    lines = [line for line in lines if line]
-    if not lines:
-        return "it does not start"
-    told = lines[0]
-    if not told.startswith("it ") and ("has been closed" in told or told.endswith("launch:")):
-        own = [line.split("[err]", 1)[1].strip() for line in lines if "[err]" in line]
-        ended = re.search(r"process did exit: exitCode=(\w+), signal=(\w+)", error)
-        if own:
-            told = own[0]
-        elif ended:
-            how = "exit code " + ended[1] if ended[1] != "null" else "signal " + ended[2]
-            told = "it closed as soon as it started (%s)" % how
-        else:
-            told = lines[1] if len(lines) > 1 else told
-    return " ".join(told.split())[:300]
-
-
 def missing_libraries(folder, error):
     """(why, the line that says what to do) for a browser that lacks system libraries."""
     names = sorted(set(LIBRARY.findall(error)))
     if shutil.which("apt-get"):
-        command = "sudo %s -m playwright install-deps chromium" % shlex.quote(python_of(folder))
+        command = "sudo %s -I -m playwright install-deps chromium" % shlex.quote(python_of(folder))
         return "it lacks system libraries", "to install them, run yourself: " + command
     if not names:
         for name in ("chrome-headless-shell", "headless_shell"):
@@ -248,7 +240,7 @@ def find_browser(folder):
     if NO_LIBRARY.search(error):
         why, fix = missing_libraries(folder, error)
     else:
-        why, fix = reason(error), None
+        why, fix = LAUNCH["reason"](error), None
         if chosen:
             fix = "correct %s or unset it" % OWN_VARIABLE
     return NoBrowser("%s does not start: %s" % (what, why), fix, own_there)

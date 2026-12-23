@@ -4,9 +4,12 @@
     python3 -I demo-video.py check            what is there and what is missing (exit 0 when all is there, 5 otherwise)
     python3 -I demo-video.py install          what would be downloaded, how big and from where; downloads nothing
     python3 -I demo-video.py install --yes    downloads it, with the person's yes
-    python3 -I demo-video.py make <script.json> <out.mp4>    the video of a script (board.py says its shape)
+    python3 -I demo-video.py hosts            the hosts the app's settings name, local or not (hosts.py)
+    python3 -I demo-video.py make <script.json> <out.mp4> [--voice <file>]    the video of a script (board.py says
+                                              its shape), spoken by the narration command in <file> (voice.py)
 
-`make` speaks with $ERGANA_NARRATION_COMMAND (voice.py); absent or "off", the video is silent. It writes <out.mp4>,
+The command holds a secret link: it comes by that file only, which is read once and deleted at once, never by an
+argument or a variable. Without it, or when it is "off", the video is silent. `make` writes <out.mp4>,
 <out.mp4>.txt (the transcript), <out.mp4>.png (its title frame) and <out.mp4>.sheet.png (one frame per phrase, to look
 at before it is sent). Exit 0: made; 2: usage, or the script is refused; 3: made silent although a voice was asked,
 with why; 4: the voice's link is refused; 5: a program is missing; 1: anything else. Each failure is one line on
@@ -15,11 +18,13 @@ stderr. programs.py beside it holds the install, make.py the making. Python 3.9,
 import json
 import os
 import signal
+import stat
 import sys
 
-USAGE = "usage: demo-video.py check | install [--yes] | make <script.json> <out.mp4>"
+USAGE = "usage: demo-video.py check | install [--yes] | hosts | make <script.json> <out.mp4> [--voice <file>]"
 HERE = os.path.dirname(os.path.realpath(__file__))
-VOICE = "ERGANA_NARRATION_COMMAND"
+OLD_VOICE = "ERGANA_NARRATION_COMMAND"  # no longer read; nothing inherits it
+MOST_VOICE = 8192
 
 
 def load(name):
@@ -40,8 +45,52 @@ def fail(message, code):
     return code
 
 
-def make(script, out, command):
-    """The script, then the programs, then make.py in the tool's environment, which takes over this process."""
+def take_voice(path):
+    """(the narration command, None) and its file deleted, or (None, why it is refused). A file that may not be the
+    command's (elsewhere, too long, not a file) is refused before it is deleted."""
+    again = "write the command to a new file in a folder made by mktemp -d"
+    root = load("board.py")["repository"](os.getcwd())
+    if root and (os.path.realpath(path) + os.sep).startswith(root.rstrip(os.sep) + os.sep):
+        return None, "the voice's file is inside the repository: delete it, and " + again
+    try:
+        # Neither a link nor a pipe that waits for a writer.
+        opened = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, "the voice's file is missing (it is deleted once read): " + again
+    except OSError as error:
+        if os.path.islink(path):
+            return None, "the voice's file is not a regular file: " + again
+        return None, "the voice's file cannot be read (%s): %s" % (error.strerror, again)
+    with os.fdopen(opened, "rb") as f:
+        about = os.fstat(f.fileno())
+        if not stat.S_ISREG(about.st_mode):
+            return None, "the voice's file is not a regular file: " + again
+        folder = os.stat(os.path.dirname(os.path.abspath(path)))
+        if about.st_mode & 0o044 and folder.st_mode & 0o011:
+            return None, "other users of this computer can read the voice's file: delete it, and " + again
+        if about.st_size > MOST_VOICE:
+            return None, "the voice's file is over 8 KB: it holds the narration command only"
+        try:
+            data = f.read(MOST_VOICE)
+        finally:
+            os.unlink(path)
+    try:
+        command = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None, "the voice's file is not UTF-8 text: " + again
+    return (command, None) if command else (None, "the voice's file is empty: " + again)
+
+
+def make(script, out, voice):
+    """The voice's command, then the programs, then make.py in the tool's environment, which takes over this process."""
+    command = None
+    if voice is not None:
+        try:
+            command, refused = take_voice(voice)
+        except (OSError, ValueError) as error:
+            refused = "the voice's file cannot be read or deleted: %s" % error
+        if refused:
+            return fail(refused, 2)
     board = load("board.py")
     loaded = board["load"](script, os.getcwd())
     if isinstance(loaded, board["Refused"]):
@@ -62,10 +111,8 @@ def make(script, out, command):
     # The voice's command goes through a pipe: in no argument and no variable of any program.
     given = json.dumps({"command": command, "cache": os.environ.get("XDG_CACHE_HOME"), "ffmpeg": ffmpeg,
                         "browser": list(browser)}).encode()
-    if len(given) > 60000:  # what a pipe takes before anyone reads it
-        return fail("the narration command is too long", 2)
     read, write = os.pipe()
-    os.write(write, given)
+    os.write(write, given)  # at most 8 KB of command: a pipe takes it before anyone reads
     os.close(write)
     os.dup2(read, 0)
     python = programs["python_of"](folder)
@@ -76,18 +123,20 @@ def make(script, out, command):
 
 
 def main(argv):
-    command = os.environ.pop(VOICE, None)  # before any other program starts
-    making = len(argv) == 3 and argv[0] == "make"
-    if not making and argv not in (["check"], ["install"], ["install", "--yes"]):
+    os.environ.pop(OLD_VOICE, None)  # before any other program starts
+    making = argv[:1] == ["make"] and (len(argv) == 3 or len(argv) == 5 and argv[3] == "--voice")
+    if not making and argv not in (["check"], ["hosts"], ["install"], ["install", "--yes"]):
         return fail(USAGE, 2)
     if os.name != "posix":
         return fail("this tool runs on macOS and Linux only", 5)
     signal.signal(signal.SIGTERM, stopped)
     try:
         if making:
-            return make(argv[1], argv[2], command)
+            return make(argv[1], argv[2], argv[4] if len(argv) == 5 else None)
         programs = load("programs.py")
-        if argv == ["check"]:
+        if argv == ["hosts"]:
+            code, lines = load("hosts.py")["hosts"](load("board.py")["repository"](os.getcwd()), dict(os.environ))
+        elif argv == ["check"]:
             code, lines = programs["check"]()
         elif argv == ["install"]:
             code, lines = programs["offer"]()

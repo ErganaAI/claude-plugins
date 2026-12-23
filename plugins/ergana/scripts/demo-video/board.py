@@ -50,11 +50,21 @@ def words(text):
     return " ".join(text.split())
 
 
+def split_url(address):
+    """An address in its parts, or None when it is malformed ("http://[::1:3000/")."""
+    try:
+        return urllib.parse.urlsplit(address)
+    except ValueError:
+        return None
+
+
 def local_url(address):
     """Whether an http(s) address is this computer's, read the way a browser reads it."""
     if not isinstance(address, str) or "\\" in address or any(c <= " " or c == "\x7f" for c in address):
         return False
-    parts = urllib.parse.urlsplit(address)
+    parts = split_url(address)
+    if not parts:
+        return False
     found = LOCAL.fullmatch(parts.netloc)
     return parts.scheme in ("http", "https") and bool(found) and int((found[3] or ":0")[1:]) < 65536
 
@@ -205,6 +215,7 @@ def check_pictures(pictures, at, base):
             or not all(isinstance(p, str) and "\0" not in p for p in pictures):
         yield '%s: "pictures" is a list of 1 to 40 PNG or JPEG files' % at
         return
+    first = None
     for name in pictures:
         path = os.path.join(base, name)
         try:
@@ -214,6 +225,11 @@ def check_pictures(pictures, at, base):
             size = None
         if not size or min(size) < 1:
             yield '%s: %s is not a PNG or JPEG file of at most 8 MB' % (at, json.dumps(name)[:80])
+            return
+        first = first or size
+        if size != first:  # the scene has one size: another would be stretched, its boxes in the wrong place
+            yield "%s: %s is %d x %d pixels and the first picture %d x %d: a scene's pictures have the same size" % (
+                (at, json.dumps(name)[:80]) + size + first)
 
 
 def problems(data, cwd, base):
