@@ -1,0 +1,607 @@
+{
+ "pictures": {
+  "en": {
+   "list": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Taskboard</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tasks</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Calendar</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">People</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Reports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Settings</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">This week</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">New task</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Open</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Done</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">12</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Late</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Draft the launch plan</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Book the venue</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Send the invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Order the badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/></svg>",
+   "done": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Taskboard</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tasks</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Calendar</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">People</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Reports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Settings</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">This week</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">New task</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Open</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Done</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Late</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Draft the launch plan</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Done</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Book the venue</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Send the invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Order the badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/></svg>",
+   "run1": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Taskboard</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tasks</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Calendar</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">People</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Reports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Settings</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">This week</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">New task</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Open</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Done</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Late</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Draft the launch plan</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Done</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Book the venue</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Send the invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Order the badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"1120\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"1152\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1152\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Owner: Sam Lee</text><rect x=\"1152\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Due: Friday</text><rect x=\"1152\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 comments</text></svg>",
+   "run2": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Taskboard</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tasks</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Calendar</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">People</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Reports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Settings</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">This week</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">New task</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Open</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Done</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Late</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Draft the launch plan</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Done</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Book the venue</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Send the invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Order the badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"920\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"952\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"952\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Owner: Sam Lee</text><rect x=\"952\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Due: Friday</text><rect x=\"952\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 comments</text></svg>",
+   "panel": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Taskboard</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tasks</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Calendar</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">People</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Reports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Settings</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">This week</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">New task</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Open</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Done</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Late</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Draft the launch plan</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Done</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Book the venue</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Send the invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Order the badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Open</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"800\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"832\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Review the budget</text><rect x=\"832\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Owner: Sam Lee</text><rect x=\"832\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Due: Friday</text><rect x=\"832\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 comments</text></svg>"
+  },
+  "fr": {
+   "list": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Tableau</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tâches</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Agenda</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Équipe</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Rapports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Réglages</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Cette semaine</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">Nouvelle tâche</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Ouvertes</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Terminées</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">12</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">En retard</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Rédiger le plan de lancement</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Réserver la salle</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Envoyer les invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Commander les badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/></svg>",
+   "done": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Tableau</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tâches</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Agenda</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Équipe</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Rapports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Réglages</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Cette semaine</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">Nouvelle tâche</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Ouvertes</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Terminées</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">En retard</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Rédiger le plan de lancement</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Fait</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Réserver la salle</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Envoyer les invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Commander les badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/></svg>",
+   "run1": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Tableau</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tâches</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Agenda</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Équipe</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Rapports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Réglages</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Cette semaine</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">Nouvelle tâche</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Ouvertes</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Terminées</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">En retard</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Rédiger le plan de lancement</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Fait</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Réserver la salle</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Envoyer les invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Commander les badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"1120\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"1152\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1152\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Responsable : Sam Lee</text><rect x=\"1152\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Échéance : vendredi</text><rect x=\"1152\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1174\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 commentaires</text></svg>",
+   "run2": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Tableau</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tâches</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Agenda</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Équipe</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Rapports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Réglages</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Cette semaine</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">Nouvelle tâche</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Ouvertes</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Terminées</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">En retard</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Rédiger le plan de lancement</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Fait</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Réserver la salle</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Envoyer les invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Commander les badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"920\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"952\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"952\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Responsable : Sam Lee</text><rect x=\"952\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Échéance : vendredi</text><rect x=\"952\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"974\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 commentaires</text></svg>",
+   "panel": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\"><rect x=\"0\" y=\"0\" width=\"1280\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"0\" y=\"0\" width=\"240\" height=\"800\" rx=\"0\" fill=\"#f4f5f7\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"28\" y=\"30\" width=\"34\" height=\"34\" rx=\"9\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"76\" y=\"55\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Tableau</text><rect x=\"16\" y=\"96\" width=\"208\" height=\"46\" rx=\"10\" fill=\"#e3ecff\" stroke=\"none\" stroke-width=\"2\"/><rect x=\"32\" y=\"111\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"126\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"600\" fill=\"#2563eb\" text-anchor=\"start\">Tâches</text><rect x=\"32\" y=\"169\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"184\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Agenda</text><rect x=\"32\" y=\"227\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"242\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Équipe</text><rect x=\"32\" y=\"285\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"300\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Rapports</text><rect x=\"32\" y=\"343\" width=\"16\" height=\"16\" rx=\"5\" fill=\"#98a2b3\" stroke=\"none\" stroke-width=\"2\"/><text x=\"62\" y=\"358\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Réglages</text><text x=\"280\" y=\"72\" font-family=\"sans-serif\" font-size=\"34\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Cette semaine</text><rect x=\"1070\" y=\"36\" width=\"170\" height=\"52\" rx=\"12\" fill=\"#2563eb\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1155\" y=\"70\" font-family=\"sans-serif\" font-size=\"21\" font-weight=\"600\" fill=\"#ffffff\" text-anchor=\"middle\">Nouvelle tâche</text><rect x=\"280\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"304\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Ouvertes</text><text x=\"304\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">24</text><rect x=\"604\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"628\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">Terminées</text><text x=\"628\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">13</text><rect x=\"928\" y=\"120\" width=\"304\" height=\"140\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><text x=\"952\" y=\"162\" font-family=\"sans-serif\" font-size=\"20\" font-weight=\"400\" fill=\"#667085\" text-anchor=\"start\">En retard</text><text x=\"952\" y=\"228\" font-family=\"sans-serif\" font-size=\"52\" font-weight=\"700\" fill=\"#141821\" text-anchor=\"start\">3</text><rect x=\"280\" y=\"292\" width=\"960\" height=\"470\" rx=\"16\" fill=\"#ffffff\" stroke=\"#e4e7ec\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"346\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"354\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Rédiger le plan de lancement</text><rect x=\"1062\" y=\"326\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"353\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 390H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"294\" y=\"398\" width=\"932\" height=\"72\" rx=\"12\" fill=\"#dcf4e6\" stroke=\"none\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"434\" r=\"13\" fill=\"#0f7a4a\" stroke=\"#0f7a4a\" stroke-width=\"3\"/><text x=\"366\" y=\"442\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"1062\" y=\"414\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#c6ecd5\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"441\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#0f7a4a\" text-anchor=\"middle\">Fait</text><path d=\"M300 478H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"522\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"530\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Réserver la salle</text><rect x=\"1062\" y=\"502\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"529\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 566H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"610\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"618\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Envoyer les invitations</text><rect x=\"1062\" y=\"590\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"617\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 654H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><circle cx=\"330\" cy=\"698\" r=\"13\" fill=\"none\" stroke=\"#98a2b3\" stroke-width=\"3\"/><text x=\"366\" y=\"706\" font-family=\"sans-serif\" font-size=\"24\" font-weight=\"400\" fill=\"#1f2430\" text-anchor=\"start\">Commander les badges</text><rect x=\"1062\" y=\"678\" width=\"144\" height=\"40\" rx=\"20\" fill=\"#f2f4f7\" stroke=\"none\" stroke-width=\"2\"/><text x=\"1134\" y=\"705\" font-family=\"sans-serif\" font-size=\"19\" font-weight=\"600\" fill=\"#667085\" text-anchor=\"middle\">Ouvert</text><path d=\"M300 742H1220\" stroke=\"#eef0f3\" stroke-width=\"2\"/><rect x=\"800\" y=\"0\" width=\"480\" height=\"800\" rx=\"0\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"2\"/><text x=\"832\" y=\"70\" font-family=\"sans-serif\" font-size=\"30\" font-weight=\"700\" fill=\"#1f2430\" text-anchor=\"start\">Relire le budget</text><rect x=\"832\" y=\"110\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"158\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Responsable : Sam Lee</text><rect x=\"832\" y=\"210\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"258\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">Échéance : vendredi</text><rect x=\"832\" y=\"310\" width=\"400\" height=\"80\" rx=\"14\" fill=\"#f6f7f9\" stroke=\"none\" stroke-width=\"2\"/><text x=\"854\" y=\"358\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"400\" fill=\"#424a5a\" text-anchor=\"start\">2 commentaires</text></svg>"
+  }
+ },
+ "en": {
+  "lang": "en",
+  "title": "Tasks now close themselves",
+  "subtitle": "What changed this week, in half a minute",
+  "scenes": [
+   {
+    "kind": "screen",
+    "lines": [
+     "Tick a task and it is done at once.",
+     "Open it to see who did what, and when."
+    ],
+    "title": "Taskboard — This week",
+    "size": {
+     "w": 1280,
+     "h": 800
+    },
+    "pictures": [
+     {
+      "src": "@list",
+      "at": 0
+     },
+     {
+      "src": "@done",
+      "at": 92
+     },
+     {
+      "src": "@run1",
+      "at": 150,
+      "cut": true
+     },
+     {
+      "src": "@run2",
+      "at": 153,
+      "cut": true
+     },
+     {
+      "src": "@panel",
+      "at": 156,
+      "cut": true
+     }
+    ],
+    "moves": [
+     {
+      "do": "zoom",
+      "at": 14,
+      "box": {
+       "x": 294,
+       "y": 398,
+       "w": 930,
+       "h": 74
+      },
+      "scale": 0.62
+     },
+     {
+      "do": "highlight",
+      "at": 32,
+      "box": {
+       "x": 294,
+       "y": 398,
+       "w": 930,
+       "h": 74
+      },
+      "until": 62
+     },
+     {
+      "do": "cursor",
+      "at": 66,
+      "box": {
+       "x": 316,
+       "y": 420,
+       "w": 28,
+       "h": 28
+      }
+     },
+     {
+      "do": "highlight",
+      "at": 100,
+      "box": {
+       "x": 1062,
+       "y": 414,
+       "w": 144,
+       "h": 40
+      },
+      "until": 126
+     },
+     {
+      "do": "wide",
+      "at": 126
+     },
+     {
+      "do": "cursor",
+      "at": 130,
+      "box": {
+       "x": 366,
+       "y": 420,
+       "w": 280,
+       "h": 30
+      }
+     }
+    ]
+   },
+   {
+    "kind": "before-after",
+    "lines": [
+     "Before, the status lived in three places.",
+     "Now one list says where everything stands."
+    ],
+    "beforeLabel": "Before",
+    "afterLabel": "Now",
+    "before": "Status kept by hand, in three different files",
+    "after": "One list, always up to date on its own"
+   },
+   {
+    "kind": "steps",
+    "lines": [
+     "Setting it up takes five short steps."
+    ],
+    "steps": [
+     {
+      "title": "Connect your calendar",
+      "note": "Events become tasks on their own"
+     },
+     {
+      "title": "Invite the team",
+      "note": "Everyone sees the same list"
+     },
+     {
+      "title": "Choose an owner",
+      "note": "One person for each task"
+     },
+     {
+      "title": "Set the dates",
+      "note": "Reminders go out the day before"
+     },
+     {
+      "title": "Tick and move on",
+      "note": "The report writes itself"
+     }
+    ]
+   },
+   {
+    "kind": "flow",
+    "lines": [
+     "A request now travels on its own,",
+     "from the first message to the report."
+    ],
+    "boxes": [
+     {
+      "title": "Message received",
+      "note": "By mail or chat"
+     },
+     {
+      "title": "Task created",
+      "note": "With an owner"
+     },
+     {
+      "title": "Work done",
+      "note": "Ticked in one click"
+     },
+     {
+      "title": "Team told",
+      "note": "In the channel"
+     },
+     {
+      "title": "Report updated",
+      "note": "Every Friday"
+     }
+    ]
+   },
+   {
+    "kind": "window",
+    "lines": [
+     "One button closes the review.",
+     "The row turns green for the whole team."
+    ],
+    "title": "Taskboard",
+    "side": [
+     "Tasks",
+     "Calendar",
+     "People",
+     "Reports"
+    ],
+    "heading": "Launch week",
+    "button": "Mark as done",
+    "rows": [
+     {
+      "text": "Draft the launch plan",
+      "tag": "Open"
+     },
+     {
+      "text": "Review the budget",
+      "tag": "Open"
+     },
+     {
+      "text": "Book the venue",
+      "tag": "Open"
+     },
+     {
+      "text": "Send the invitations",
+      "tag": "Open"
+     }
+    ],
+    "change": {
+     "row": 1,
+     "text": "Budget reviewed and approved",
+     "tag": "Done"
+    }
+   },
+   {
+    "kind": "chat",
+    "lines": [
+     "Questions get an answer in the same place.",
+     "No more searching through old threads."
+    ],
+    "title": "Launch week",
+    "messages": [
+     {
+      "from": "Camille",
+      "text": "Is the budget reviewed?"
+     },
+     {
+      "from": "Sam",
+      "text": "Yes, approved this morning. It is ticked on the list.",
+      "me": true
+     },
+     {
+      "from": "Noor",
+      "text": "Then I can book the venue today."
+     },
+     {
+      "from": "Sam",
+      "text": "Go ahead, the date is set.",
+      "me": true
+     }
+    ]
+   },
+   {
+    "kind": "terminal",
+    "lines": [
+     "Developers can do the same from a terminal.",
+     "One command shows what is left."
+    ],
+    "title": "terminal",
+    "commands": [
+     {
+      "command": "tasks done \"Review the budget\"",
+      "output": [
+       "✓ Marked as done",
+       "✓ Team notified"
+      ]
+     },
+     {
+      "command": "tasks list --open",
+      "output": [
+       "Draft the launch plan      Camille   Friday",
+       "Book the venue             Noor      Monday",
+       "Send the invitations       Sam       Monday"
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "numbers",
+    "lines": [
+     "The result: less chasing,",
+     "more done, every week."
+    ],
+    "figures": [
+     {
+      "value": 3,
+      "suffix": "×",
+      "label": "faster to see where things stand"
+     },
+     {
+      "value": 42,
+      "suffix": "%",
+      "label": "fewer reminders sent by hand"
+     },
+     {
+      "value": 1200,
+      "prefix": "",
+      "label": "tasks closed in the first month"
+     }
+    ]
+   },
+   {
+    "kind": "closing",
+    "lines": [
+     "Try it on your next task."
+    ],
+    "title": "Your list, always up to date",
+    "link": "example.com/tasks"
+   }
+  ]
+ },
+ "fr": {
+  "lang": "fr",
+  "title": "Les tâches se closent toutes seules",
+  "subtitle": "Les nouveautés de la semaine, en une demi-minute",
+  "scenes": [
+   {
+    "kind": "screen",
+    "lines": [
+     "Cochez une tâche : elle est aussitôt close.",
+     "Ouvrez-la pour voir qui a fait quoi, et quand."
+    ],
+    "title": "Tableau — Cette semaine",
+    "size": {
+     "w": 1280,
+     "h": 800
+    },
+    "pictures": [
+     {
+      "src": "@list",
+      "at": 0
+     },
+     {
+      "src": "@done",
+      "at": 92
+     },
+     {
+      "src": "@run1",
+      "at": 150,
+      "cut": true
+     },
+     {
+      "src": "@run2",
+      "at": 153,
+      "cut": true
+     },
+     {
+      "src": "@panel",
+      "at": 156,
+      "cut": true
+     }
+    ],
+    "moves": [
+     {
+      "do": "zoom",
+      "at": 14,
+      "box": {
+       "x": 294,
+       "y": 398,
+       "w": 930,
+       "h": 74
+      },
+      "scale": 0.62
+     },
+     {
+      "do": "highlight",
+      "at": 32,
+      "box": {
+       "x": 294,
+       "y": 398,
+       "w": 930,
+       "h": 74
+      },
+      "until": 62
+     },
+     {
+      "do": "cursor",
+      "at": 66,
+      "box": {
+       "x": 316,
+       "y": 420,
+       "w": 28,
+       "h": 28
+      }
+     },
+     {
+      "do": "highlight",
+      "at": 100,
+      "box": {
+       "x": 1062,
+       "y": 414,
+       "w": 144,
+       "h": 40
+      },
+      "until": 126
+     },
+     {
+      "do": "wide",
+      "at": 126
+     },
+     {
+      "do": "cursor",
+      "at": 130,
+      "box": {
+       "x": 366,
+       "y": 420,
+       "w": 280,
+       "h": 30
+      }
+     }
+    ]
+   },
+   {
+    "kind": "before-after",
+    "lines": [
+     "Avant, le statut vivait à trois endroits.",
+     "Désormais, une seule liste dit où tout en est."
+    ],
+    "beforeLabel": "Avant",
+    "afterLabel": "Désormais",
+    "before": "Un statut tenu à la main, dans trois fichiers différents",
+    "after": "Une seule liste, toujours à jour d’elle-même"
+   },
+   {
+    "kind": "steps",
+    "lines": [
+     "La mise en place tient en cinq étapes."
+    ],
+    "steps": [
+     {
+      "title": "Relier l’agenda",
+      "note": "Les événements deviennent des tâches"
+     },
+     {
+      "title": "Inviter l’équipe",
+      "note": "Tout le monde voit la même liste"
+     },
+     {
+      "title": "Choisir un responsable",
+      "note": "Une personne par tâche"
+     },
+     {
+      "title": "Fixer les échéances",
+      "note": "Un rappel part la veille"
+     },
+     {
+      "title": "Cocher et passer à la suite",
+      "note": "Le rapport s’écrit tout seul"
+     }
+    ]
+   },
+   {
+    "kind": "flow",
+    "lines": [
+     "Une demande avance désormais seule,",
+     "du premier message jusqu’au rapport."
+    ],
+    "boxes": [
+     {
+      "title": "Message reçu",
+      "note": "Par courriel ou messagerie"
+     },
+     {
+      "title": "Tâche créée",
+      "note": "Avec un responsable"
+     },
+     {
+      "title": "Travail terminé",
+      "note": "Coché en un clic"
+     },
+     {
+      "title": "Équipe prévenue",
+      "note": "Dans le canal"
+     },
+     {
+      "title": "Rapport à jour",
+      "note": "Chaque vendredi"
+     }
+    ]
+   },
+   {
+    "kind": "window",
+    "lines": [
+     "Un seul bouton clôt la relecture.",
+     "La ligne passe au vert pour toute l’équipe."
+    ],
+    "title": "Tableau",
+    "side": [
+     "Tâches",
+     "Agenda",
+     "Équipe",
+     "Rapports"
+    ],
+    "heading": "Semaine du lancement",
+    "button": "Marquer comme fait",
+    "rows": [
+     {
+      "text": "Rédiger le plan de lancement",
+      "tag": "Ouvert"
+     },
+     {
+      "text": "Relire le budget",
+      "tag": "Ouvert"
+     },
+     {
+      "text": "Réserver la salle",
+      "tag": "Ouvert"
+     },
+     {
+      "text": "Envoyer les invitations",
+      "tag": "Ouvert"
+     }
+    ],
+    "change": {
+     "row": 1,
+     "text": "Budget relu et approuvé",
+     "tag": "Fait"
+    }
+   },
+   {
+    "kind": "chat",
+    "lines": [
+     "Les questions trouvent réponse au même endroit.",
+     "Fini de fouiller les anciens fils."
+    ],
+    "title": "Semaine du lancement",
+    "messages": [
+     {
+      "from": "Camille",
+      "text": "Le budget est-il relu ?"
+     },
+     {
+      "from": "Sam",
+      "text": "Oui, approuvé ce matin. C’est coché dans la liste.",
+      "me": true
+     },
+     {
+      "from": "Noor",
+      "text": "Alors je réserve la salle aujourd’hui."
+     },
+     {
+      "from": "Sam",
+      "text": "Allez-y, la date est fixée.",
+      "me": true
+     }
+    ]
+   },
+   {
+    "kind": "terminal",
+    "lines": [
+     "Depuis un terminal, c’est pareil.",
+     "Une commande montre ce qui reste à faire."
+    ],
+    "title": "terminal",
+    "commands": [
+     {
+      "command": "taches fait \"Relire le budget\"",
+      "output": [
+       "✓ Marquée comme faite",
+       "✓ Équipe prévenue"
+      ]
+     },
+     {
+      "command": "taches liste --ouvertes",
+      "output": [
+       "Rédiger le plan de lancement   Camille   vendredi",
+       "Réserver la salle              Noor      lundi",
+       "Envoyer les invitations        Sam       lundi"
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "numbers",
+    "lines": [
+     "Résultat : moins de relances,",
+     "plus de travail terminé, chaque semaine."
+    ],
+    "figures": [
+     {
+      "value": 3,
+      "suffix": " ×",
+      "label": "plus vite pour savoir où l’on en est"
+     },
+     {
+      "value": 42,
+      "suffix": " %",
+      "label": "de relances à la main en moins"
+     },
+     {
+      "value": 1200,
+      "label": "tâches closes le premier mois"
+     }
+    ]
+   },
+   {
+    "kind": "closing",
+    "lines": [
+     "À essayer dès la prochaine tâche."
+    ],
+    "title": "Une liste toujours à jour, sans relance",
+    "link": "exemple.fr/taches"
+   }
+  ]
+ }
+}

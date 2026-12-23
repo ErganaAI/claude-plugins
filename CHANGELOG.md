@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.39.0 (2026-12-23)
+
+- Ask for a demo video, or use /ergana:demo-video: made on your computer from your app's real screens, or animated drawings. A missing program is downloaded only after your yes.
+
 ## 0.38.1 (2026-12-23)
 
 - Fewer false alarms from rule pack checks, on two TypeScript rules and on tables a SQL file just created. One file ESLint cannot read no longer stops the others.

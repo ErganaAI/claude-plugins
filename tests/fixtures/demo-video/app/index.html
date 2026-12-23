@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tasks</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #17202e; background: #f4f6fa; }
+  .layout { display: grid; grid-template-columns: 216px 1fr; min-height: 100vh; }
+  nav { background: #fff; border-right: 1px solid #e3e7ef; padding: 22px 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; padding: 0 10px 20px; }
+  .brand i { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, #3b6cf6, #7b4df0); }
+  nav a { display: block; padding: 9px 12px; border-radius: 8px; color: #5a6478; margin-bottom: 3px; text-decoration: none; }
+  nav a.on { background: #e8eeff; color: #2752d8; font-weight: 600; }
+  main { padding: 24px 32px; max-width: 900px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  h1 { font-size: 24px; letter-spacing: -0.01em; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 9px; padding: 10px 18px; cursor: pointer; }
+  .primary { background: #2f5fe8; color: #fff; }
+  .primary:hover { background: #244ec9; }
+  .quiet { background: #fff; color: #2752d8; border: 1px solid #cdd6ea; }
+  form { display: flex; gap: 10px; margin-bottom: 16px; }
+  input[type="text"] { flex: 1; font: inherit; padding: 10px 14px; border: 1px solid #cdd4e1; border-radius: 9px; background: #fff; }
+  input[type="text"]:focus { outline: 3px solid #b9c9fb; border-color: #2f5fe8; }
+  ul { list-style: none; }
+  li { display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #e3e7ef; border-radius: 11px; padding: 12px 16px; margin-bottom: 8px; box-shadow: 0 1px 3px rgba(20, 30, 60, .05); }
+  li i { width: 17px; height: 17px; border-radius: 50%; border: 2px solid #a9b2c3; }
+  li span { flex: 1; }
+  li em { font-style: normal; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 99px; background: #fdf0d5; color: #9a6200; }
+  li.fresh { border-color: #2f5fe8; background: #f3f6ff; animation: in .4s ease-out; }
+  li.fresh em { background: #e8eeff; color: #2752d8; }
+  @keyframes in { from { transform: translateY(-12px); opacity: 0; } }
+  #done { display: none; margin-bottom: 16px; padding: 16px 20px; border-radius: 11px; background: #00a86b; color: #fff; font-weight: 700; font-size: 17px; }
+  #done.on { display: block; }
+  .bar { height: 8px; border-radius: 99px; background: #e3e7ef; overflow: hidden; margin-top: 6px; }
+  .bar b { display: block; height: 100%; width: 100%; background: #7b4df0; transform-origin: left; transform: scaleX(0); }
+  .bar.run b { animation: fill 2.4s cubic-bezier(.3, .1, .2, 1) forwards; }
+  @keyframes fill { to { transform: scaleX(1); } }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav>
+    <div class="brand"><i></i>Tasks</div>
+    <a class="on" href="#today">Today</a>
+    <a href="#week">This week</a>
+    <a href="#later">Later</a>
+  </nav>
+  <main>
+    <header>
+      <h1>Today</h1>
+      <div><button type="button" class="quiet" id="sync">Sync</button> <button type="button" class="primary" id="finish">Finish the day</button></div>
+    </header>
+    <div id="done">Day finished. Well done!</div>
+    <form id="add">
+      <input type="text" id="new" placeholder="What needs doing?" autocomplete="off">
+      <button type="submit" class="primary">Add task</button>
+    </form>
+    <ul id="list">
+      <li><i></i><span>Water the plants on the balcony</span><em>Home</em></li>
+      <li><i></i><span>Send the workshop notes</span><em>Work</em></li>
+      <li><i></i><span>Book the train for Friday</span><em>Travel</em></li>
+    </ul>
+    <div class="bar" id="bar"><b></b></div>
+  </main>
+</div>
+<script>
+  const list = document.getElementById("list");
+  document.getElementById("add").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = document.getElementById("new");
+    if (!input.value.trim()) return;
+    const item = document.createElement("li");
+    item.className = "fresh";
+    const text = document.createElement("span");
+    text.textContent = input.value;
+    const tag = document.createElement("em");
+    tag.textContent = "New";
+    item.append(document.createElement("i"), text, tag);
+    list.prepend(item);
+    input.value = "";
+  });
+  document.getElementById("finish").addEventListener("click", () => document.getElementById("done").classList.add("on"));
+  document.getElementById("sync").addEventListener("click", () => {
+    const bar = document.getElementById("bar");
+    bar.classList.remove("run");
+    void bar.offsetWidth;
+    bar.classList.add("run");
+  });
+</script>
+</body>
+</html>
