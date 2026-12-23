@@ -449,7 +449,8 @@ class Commit(unittest.TestCase):
         given = dict({"questions": questions}, **(before or {}))
         self.assertEqual(self.dialog(top, "asked", dict(base, tool_input=given)), "")
         answers = {questions[0]["question"]: label or ALLOW[self.lang[:2]]}
-        response = dict({"questions": questions, "answers": answers}, **(after or {}))
+        # the real shape, read in a session of Claude Code 2.1.348 on 23 Dec 2026
+        response = dict({"questions": questions, "answers": answers, "annotations": {}}, **(after or {}))
         told = self.dialog(top, "answered", dict(base, tool_input=dict(given, answers=answers),
                                                  tool_response=response))
         return json.loads(told)["hookSpecificOutput"]["additionalContext"] if told else ""
