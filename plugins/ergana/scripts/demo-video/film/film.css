@@ -233,18 +233,24 @@ body {
 .chat-list { position: absolute; left: 16px; right: 16px; top: 33px; bottom: 9px; display: flex; flex-direction: column; justify-content: space-evenly; }
 .msg { position: relative; display: flex; align-items: flex-end; gap: 9px; }
 .msg.me { flex-direction: row-reverse; }
-.avatar { width: 30px; height: 30px; flex: none; border-radius: var(--radius-round); text-align: center; line-height: 30px; font-weight: 700; font-size: var(--text-s); background: var(--warm-soft); color: var(--warm-text); }
+.avatar { width: 34px; height: 34px; flex: none; border-radius: var(--radius-round); overflow: hidden; background: var(--warm-soft); color: var(--warm-text); }
+.avatar svg { display: block; width: 100%; height: 100%; }
+.face-ink { fill: currentColor; }
+.face-skin { fill: var(--paper); }
+.face-line { fill: var(--ink); }
+.face-smile { fill: none; stroke: var(--ink); stroke-width: var(--line-m); stroke-linecap: round; }
+.face-smile.light { stroke: var(--paper); stroke-width: var(--line-xl); }
 .avatar.tone-1 { background: var(--good-soft); color: var(--good); }
 .avatar.tone-2 { background: var(--rose-soft); color: var(--rose-text); }
-.msg.me .avatar { background: var(--accent); color: var(--paper); }
+.msg.me .avatar { background: var(--accent-soft); color: var(--accent); }
 .bubble-col { display: flex; flex-direction: column; align-items: flex-start; }
 .msg.me .bubble-col { align-items: flex-end; }
 .from { font-size: var(--text-xs); color: var(--muted); font-weight: 600; white-space: nowrap; max-width: 380px; margin-bottom: 2px; }
 .bubble { background: var(--paper-soft); border: var(--line-s) solid var(--line); border-radius: var(--radius-l); padding: 6px 13px; transform-origin: left bottom; }
 .msg.me .bubble { background: var(--accent); color: var(--paper); border-color: var(--accent); transform-origin: right bottom; }
 .bubble .fit { font-size: var(--text-m); max-width: 388px; max-height: 39px; line-height: 1.32; }
-.typing { position: absolute; left: 39px; bottom: 3px; display: flex; gap: 4px; padding: 10px 12px; border-radius: var(--radius-l); background: var(--paper-soft); border: var(--line-s) solid var(--line); }
-.msg.me .typing { left: auto; right: 39px; }
+.typing { position: absolute; left: 43px; bottom: 3px; display: flex; gap: 4px; padding: 10px 12px; border-radius: var(--radius-l); background: var(--paper-soft); border: var(--line-s) solid var(--line); }
+.msg.me .typing { left: auto; right: 43px; }
 .typing i { width: 6px; height: 6px; border-radius: var(--radius-round); background: var(--faint); }
 
 .term { left: 40px; top: 16px; width: 560px; height: 278px; background: var(--term); border-color: var(--term-bar); color: var(--term-ink); font-family: var(--mono); box-shadow: var(--shadow-l); }

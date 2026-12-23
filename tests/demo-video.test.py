@@ -564,6 +564,8 @@ for name in ("en", "fr"):
     out = seen[name]
     out["first"], out["still"] = draw(film, 0, name + "0"), draw(film, 26, name + "26")
     out["title"] = page(film, TITLE)
+    out["faces"] = page(film, "Array.from(document.querySelectorAll('.avatar'), "
+                              "(n) => [n.querySelectorAll('svg path').length > 3, n.textContent])")
     out["after"] = draw(film, 30, name + "30")
     out["first_is_still"] = alike(name + "0.png", name + "26.png")
     out["after_is_first"] = alike(name + "30.png", name + "0.png")
@@ -723,6 +725,8 @@ def test_9_film():
               (out["first"], out["still"], out["after"]))
         check("9 %s: the title is on the page, fully drawn" % language,
               out["title"] == {"text": films[language]["title"], "visible": "visible", "opacity": "1"}, out["title"])
+        check("9 %s: a chat's people have drawn faces, never initials" % language,
+              out["faces"] and all(face == [True, ""] for face in out["faces"]), out["faces"])
         differ = out["differ"] + [f for f, a in zip(sorted(out["frames"]), out["forwards"]) if len(a) != 64]
         check("9 %s: the same moment twice, in any order, is the same picture" % language, not differ, differ)
         check("9 %s: the moments differ from one another" % language,
@@ -1620,6 +1624,12 @@ DB_HOST_KEY=Secret
 HOST_TOKEN=Secret
 HOST_KEY_ID=Secret
 PASSWORD_URL=Secret.x
+DB_HOST_PORT=db.example.com:5432
+SMTP_HOST_PORT=25
+DOUBLED="Server=db4.example.com;Password='a'';Server=Secret'"
+QUOTED="Server=db4.example.com;Password=\\"a;Server=Secret\\""
+BRACES="Server=db4.example.com;Pwd={a;Server=Secret;b}"
+JDBC_BRACES=jdbc:sqlserver://db4.example.com:1433;password={a;server=Secret;b}
 DB_HOST_2=db2.example.com
 DB_HOST_REPLICA=db3.example.com
 ESCAPED="host=db4.example.com password=ab\\ host=Secret"
@@ -1677,7 +1687,9 @@ def test_19_hosts():
         "AFTER": "after.example.com (not local)", "OPEN": "open.example.com (not local), cannot tell the rest",
         "LAST": "127.0.0.1 (local)", "DB_HOST_2": "db2.example.com (not local)",
         "DB_HOST_REPLICA": "db3.example.com (not local)", "HOST_KEY_ID": "cannot tell", "ESCAPED": "cannot tell",
-        "PASSWORD_URL": "cannot tell"}
+        "PASSWORD_URL": "cannot tell", "DB_HOST_PORT": "cannot tell", "DOUBLED": "cannot tell",
+        "QUOTED": "cannot tell", "BRACES": "cannot tell",
+        "JDBC_BRACES": "db4.example.com (not local), cannot tell the rest"}
     for where in (".env", "api/.env.local"):
         got = said.get(where, {})
         check("19 %s: every setting, its hosts" % where, got == expected,

@@ -396,6 +396,27 @@
     return draw;
   };
 
+  /* The faces of made-up people, never initials: drawings on a 64 by 64 square, no photo of anyone. */
+  const disc = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0z`;
+  const HAIR = [
+    "M17 28a15 15 0 0 1 30 0c-6-6-24-6-30 0z",
+    disc(32, 9, 6) + "M17 28a15 15 0 0 1 30 0c-8-5-22-5-30 0z",
+    "M15 44V28a17 17 0 0 1 34 0v16h-6V28c-8 0-14-3-16-7-1 4-4 7-6 7v16z",
+    "M17 28l2-12 6 6 3-10 5 8 5-8 3 10 6-6 2 12c-8-5-24-5-32 0z",
+    [[19, 20], [26, 15], [34, 14], [41, 17], [46, 24], [17, 28], [47, 29]].map(([x, y]) => disc(x, y, 6)).join(""),
+  ];
+  const ASSISTANT = /^(claude|ergana|agent|assistant|ai|bot|ia)\b/i;
+
+  function face(parent, name, i) {
+    const eyes = disc(26, 29, 2) + disc(38, 29, 2);
+    svg(parent, 64, 64, "", ASSISTANT.test(name.trim())
+      ? [["M30 10h4v8h-4z" + disc(32, 9, 4) + "M22 16h20a8 8 0 0 1 8 8v14a8 8 0 0 1-8 8h-20a8 8 0 0 1-8-8v-14a8 8 0 0 1 8-8z", "face-ink"],
+         [disc(25, 29, 3.5) + disc(39, 29, 3.5), "face-skin"], ["M26 38h12", "face-smile light"],
+         ["M12 64c0-8 8-13 20-13s20 5 20 13z", "face-ink"]]
+      : [["M8 64c0-13 10-18 24-18s24 5 24 18z", "face-ink"], ["M28 38h8v10h-8z" + disc(32, 28, 14), "face-skin"],
+         [HAIR[i % HAIR.length], "face-ink"], [eyes, "face-line"], ["M27 35q5 4 10 0", "face-smile"]]);
+  }
+
   PIECES.chat = (scene, root, where) => {
     const win = windowFrame(root, "chat", str(scene.title, where, "title"), where);
     const box = el(win, "chat-list");
@@ -405,7 +426,7 @@
       const name = str(from, where, `messages ${i + 1} from`, true);
       if (!me && !names.includes(name)) names.push(name);
       const msg = el(box, "msg" + (me ? " me" : ""));
-      el(msg, "avatar tone-" + (Math.max(0, names.indexOf(name)) % 3)).textContent = (Array.from(name.trim())[0] || "").toUpperCase();
+      face(el(msg, "avatar tone-" + (Math.max(0, names.indexOf(name)) % 3)), name, me ? 0 : 1 + names.indexOf(name));
       const column = el(msg, "bubble-col");
       words(column, "from", name, where, `message ${i + 1} from`);
       const bubble = el(column, "bubble");

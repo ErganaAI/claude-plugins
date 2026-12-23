@@ -135,7 +135,8 @@ def read_addresses(value, reading):
 
 def read_pairs(text, reading):
     """Server=, Data Source=, host= and the like, in a connection string or an address's query."""
-    if re.search(r"\\\s", text):  # an escaped space: what follows may still be the password
+    # An escaped space or quote, a doubled quote or a brace: what follows may still be the password.
+    if re.search(r"""\\[\s'"]|[{}]|=\s*(?:'[^']*'|"[^"]*")[^\s;&\0]""", text):
         reading.unclear = True
         return
     for key, value in PAIR.findall(text):
@@ -169,7 +170,8 @@ def read_setting(name, value):
     if (SECRET_WORDS.intersection(words) or last == "KEY") and not (names_host or names_url or last == "DSN"):
         reading.unclear = True
         return reading if "://" in value else None
-    if any(holds_host) and not names_host and "://" not in value and last not in ("USER", "USERNAME", "PORT"):
+    if any(holds_host) and not names_host and "://" not in value and last not in ("USER", "USERNAME") \
+            and not (last == "PORT" and value.isdigit()):
         reading.unclear = True
         return reading
     if SECRET_WORDS.intersection(words) and names_url and "://" not in value:
