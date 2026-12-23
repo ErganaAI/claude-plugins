@@ -881,19 +881,43 @@ NEW = [
     ("empty-renamed-before.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t RENAME TO t_old;\nALTER TABLE t_new RENAME TO t;\n"
      "ALTER TABLE t ADD COLUMN c int NOT NULL;\n", [4], "the name was another table's before the ALTER"),
     *[("empty-down-%d.sql" % n, "%s\nALTER TABLE t ADD COLUMN c int NOT NULL;\nDROP INDEX i;\n%s\nCREATE INDEX i ON t (b);\n" % (up, down), [],
-       "the way back of a migration runs later, on a table that has rows by then: " + down)
+       "what follows runs later, on a table that has rows by then: " + " ".join(down.split()))
       for n, (up, down) in enumerate([("-- +goose Up", "-- +goose Down"), ("-- migrate:up", "-- migrate:down"),
                                       ("-- Up Migration", "-- Down Migration"),
-                                      ("-- tern", "---- create above / drop below ----")])],
+                                      ("-- tern", "---- create above / drop below ----"),
+                                      ("-- // add c", "-- //@UNDO"), ("-- !Ups", "-- !Downs"), ("-- up", "-- rollback"),
+                                      ("/* Up */", "/* Down */"), ("/*\n * Up\n */", "/*\n * Down\n */"),
+                                      ("-- +migrate Up", "-- +migrate Down"), ("-- atlas:txtar", "-- down.sql --"),
+                                      ("-- Deploy app:t to pg", "-- Revert app:t from pg"), ("-- upgrade", "-- downgrade"),
+                                      ("-- forward", "SELECT 1; -- backwards"), ("-- apply", "-- To roll back:"),
+                                      ("--liquibase formatted sql", "--rollback DROP INDEX i;"),
+                                      ("--changeset a:1", "--changeset a:2")])],
+    ("empty-undo.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t DROP COLUMN c;\n\n-- //@UNDO\n"
+     "ALTER TABLE t ADD COLUMN c text NOT NULL;\nDROP INDEX i;\n", [],
+     "the way back of a dropped column says nothing of the rows on the way up"),
+    ("empty-down-column.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL;\nCREATE INDEX i ON t (down, undo);\n", [1, 2],
+     "a column named as a marker is no marker"),
     ("empty-schema-swap.sql", "ALTER TABLE app.t ADD COLUMN c int NOT NULL;\nALTER SCHEMA app RENAME TO app_old;\n"
      "ALTER SCHEMA app_new RENAME TO app;\nCREATE INDEX i ON app.t (b);\n", [1], "a renamed schema brings another table under the name"),
     ("empty-swap.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL;\nALTER TABLE public.t RENAME TO t_old;\n"
      "ALTER TABLE public.big RENAME TO t;\nCREATE INDEX i ON t (b);\n", [1],
      "another table renamed to the name, schema-qualified on one side only"),
+    *[("empty-other-%d.sql" % n, "ALTER TABLE %s ADD COLUMN c int NOT NULL;\n%s;\nCREATE INDEX i ON t (b);\n" % (table, sql), [1],
+       "the name may be another table's after: " + sql)
+      for n, (table, sql) in enumerate([
+          ("t", "ALTER INDEX t RENAME TO t_old; ALTER INDEX big RENAME TO t"),
+          ("t", "DROP TABLE public.t"), ("t", "ALTER TABLE public.t RENAME TO t_old"), ("t", "DROP SCHEMA app CASCADE")])],
+    ("empty-column-renamed.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL;\nALTER TABLE t RENAME COLUMN c TO d;\n"
+     "CREATE INDEX i ON t (d);\n", [1, 3], "renaming a column keeps the proof"),
+    ("empty-created.sql", "CREATE TABLE t (b int);\nALTER TABLE t ADD COLUMN c int NOT NULL;\nINSERT INTO t VALUES (1, 1);\n"
+     "CREATE INDEX i ON t (b);\n", [2, 4], "a table the file created stays new after an INSERT, proof or not"),
     ("empty-path.sql", "CREATE INDEX i ON t (b);\nSET search_path TO app;\nALTER TABLE t ADD COLUMN c int NOT NULL;\n"
      "SET search_path TO other;\nCREATE INDEX j ON t (b);\n", [3], "SET search_path on either side may name another table"),
     ("empty-attach.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL;\nALTER TABLE t ATTACH PARTITION big FOR VALUES FROM (0) TO (9);\n"
      "CREATE INDEX i ON t (c);\n", [1], "a full partition attached after the ALTER brings rows"),
+    ("empty-attach-new.sql", "CREATE TABLE p AS SELECT * FROM big;\nALTER TABLE t ADD COLUMN c int NOT NULL;\n"
+     "ALTER TABLE t ATTACH PARTITION p FOR VALUES FROM (0) TO (9);\nCREATE INDEX i ON t (c);\n", [2],
+     "a partition the file created and filled brings rows too"),
     ("empty-detach.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t DETACH PARTITION big;\nALTER TABLE t ADD COLUMN c int NOT NULL;\n",
      [3], "a full partition detached before the ALTER had rows"),
     ("empty-inherit.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL;\nALTER TABLE big INHERIT t;\nALTER TABLE t ADD CONSTRAINT k CHECK (c > 0);\n"

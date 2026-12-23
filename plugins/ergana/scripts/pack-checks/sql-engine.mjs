@@ -865,11 +865,14 @@ const PLAIN_TYPES = new Set(("text uuid json jsonb bytea date time timetz timest
   + "int8 float4 float8 numeric money varchar bpchar name oid xml inet cidr macaddr macaddr8 tsvector tsquery point line "
   + "lseg box path polygon circle int4range int8range numrange tsrange tstzrange daterange").split(" "));
 const GIVES_VALUE = ["CONSTR_DEFAULT", "CONSTR_GENERATED", "CONSTR_IDENTITY"];
-// The statements that neither add nor remove a row of a table that is still there.
+// The statements that by themselves neither add nor remove a row of a table that is still there; an ALTER TABLE of
+// MOVES_ROWS does.
 const SCHEMA_ONLY = new Set(["CreateStmt", "IndexStmt", "AlterTableStmt", "DropStmt", "RenameStmt", "CreateEnumStmt",
   "AlterEnumStmt", "CommentStmt"]);
-// A comment line that opens a migration's way back (goose, dbmate, node-pg-migrate, tern): it runs apart from the rest.
-const WAY_BACK = /^[ \t]*--.*\b(?:down|drop below)\b/im;
+// A comment that may open a part of the file run apart from the rest: a migration's way back (goose, dbmate, tern,
+// MyBatis, Play, Liquibase...) or a Liquibase changeset. A word matched by mistake only keeps an alert.
+const COMMENT = /--.*|\/\*[^]*?(?:\*\/|$)/g;
+const RUN_APART = /\b(?:downs?|downgrade|drop below|undo|roll[ -]?back|revert|backwards?|changeset)\b/i;
 const MOVES_ROWS = ["AT_AttachPartition", "AT_DetachPartition", "AT_AddInherit", "AT_DropInherit"];
 
 // Whether an ALTER TABLE only passes on an empty table: ADD COLUMN ... NOT NULL that gives existing rows no value.
@@ -887,15 +890,19 @@ function provesEmpty(s) {
 
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
-// Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new
-// after CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH PARTITION of
-// another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL folds them:
-// schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that shares a line
-// with an index or ALTER TABLE on another table is left out: that statement's finding stays.
-// A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a created
-// one it stays so only while the statements are SCHEMA_ONLY; the proof also holds back over the CREATE INDEX and ALTER
-// TABLE that directly precede it, since none of them removes a row. A file with a WAY_BACK gets no proof.
+// Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after
+// CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH
+// PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
+// folds them: schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that
+// shares a line with an index or ALTER TABLE on another table is left out: that statement's finding stays.
+// A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a
+// created one it stays so only while the statements are SCHEMA_ONLY; the proof also holds back over the CREATE INDEX
+// and ALTER TABLE that directly precede it, since none of them removes a row. It ends when the name may have become
+// another table's: a schema or anything but a table or a column renamed, a schema dropped, a table of that name dropped
+// or renamed under another spelling (t, app.t). A file with a RUN_APART comment gets no proof.
 // ponytail: a full child table (INHERITS) that already had the column lets the ALTER pass; the file cannot show it.
+// ponytail: a function an ALTER TABLE or CREATE INDEX runs (DEFAULT, USING, CHECK) may fill the table after the proof,
+// or empty it before; nothing here reads what a function does.
 // ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
 // existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
 function newTableSpans(f) {
@@ -903,7 +910,12 @@ function newTableSpans(f) {
   const key = (schema, name) => JSON.stringify([schema || "", name]);
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
   const seen = []; // the CREATE INDEX and ALTER TABLE: {table, span, empty}
-  const oneWay = !WAY_BACK.test(f.text);
+  const endProofs = (name) => { // of the tables of that name, whatever the schema, or of all
+    for (const [k, how] of [...made]) {
+      if (how === "proven" && (name === undefined || JSON.parse(k)[1] === name)) made.delete(k);
+    }
+  };
+  const runsWhole = !(f.text.match(COMMENT) || []).some((c) => RUN_APART.test(c));
   let since = 0; // the first of `seen` a proof still reaches back to
   for (const raw of f.roots) {
     const [type, s] = Object.entries(raw.stmt || {})[0] || [];
@@ -911,21 +923,23 @@ function newTableSpans(f) {
       && (s.cmds || []).some((c) => c.AlterTableCmd && MOVES_ROWS.includes(c.AlterTableCmd.subtype));
     if (moves) since = seen.length + 1; // this statement too met the rows it moves
     else if (type !== "IndexStmt" && type !== "AlterTableStmt") since = seen.length;
-    if (moves || !SCHEMA_ONLY.has(type) || s.renameType === "OBJECT_SCHEMA") for (const [k, how] of [...made]) if (how === "proven") made.delete(k);
+    if (moves || !SCHEMA_ONLY.has(type) || s.removeType === "OBJECT_SCHEMA"
+      || (type === "RenameStmt" && s.renameType !== "OBJECT_TABLE" && s.renameType !== "OBJECT_COLUMN")) endProofs();
     if (type === "CreateStmt") made.set(of(s.relation), "created");
     else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.set(of(s.into && s.into.rel), "created");
     else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
       for (const o of s.objects || []) {
         const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);
         made.delete(key(parts.length > 1 ? parts[parts.length - 2] : "", parts[parts.length - 1]));
+        endProofs(parts[parts.length - 1]);
       }
     } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
       const was = of(s.relation);
       const now = key(s.relation && s.relation.schemaname, s.newname);
       const how = made.get(was);
       made.delete(was);
-      // t and app.t may be one table: a proof under the other spelling of the name ends
-      for (const [k, h] of [...made]) if (h === "proven" && JSON.parse(k)[1] === s.newname) made.delete(k);
+      endProofs(s.relation && s.relation.relname);
+      endProofs(s.newname);
       if (how) made.set(now, how);
       else made.delete(now);
     } else if (type === "VariableSetStmt" && s.name === "search_path") {
@@ -935,7 +949,7 @@ function newTableSpans(f) {
       const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
         && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
       if (attach) made.delete(table);
-      else if (type === "AlterTableStmt" && oneWay && !made.has(table) && provesEmpty(s)) {
+      else if (type === "AlterTableStmt" && runsWhole && !made.has(table) && provesEmpty(s)) {
         made.set(table, "proven");
         for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
       }

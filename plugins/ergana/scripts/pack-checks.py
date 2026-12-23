@@ -68,8 +68,10 @@ check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) le
 `unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
 on a statement of a table the same .sql file created before it (IF NOT EXISTS too; sql-engine.mjs's new_tables) are
 dropped: that table is empty and nobody else writes to it yet. So are those on a table the file proves empty with ALTER
-TABLE ... ADD COLUMN ... NOT NULL that gives no value, which PostgreSQL refuses on a table with rows. Limit: a table
-CREATE TABLE IF NOT EXISTS met already there, live and full, loses its real finding.
+TABLE ... ADD COLUMN ... NOT NULL that gives no value, which PostgreSQL refuses on a table with rows; a file whose
+comments show a part run apart (a way back, a Liquibase changeset) proves nothing. Limits: a real finding is lost on a
+table CREATE TABLE IF NOT EXISTS met already there, live and full, on a parent (INHERITS) whose full child table already
+had the column, and on a table that a function run by an ALTER TABLE or CREATE INDEX fills or empties.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
