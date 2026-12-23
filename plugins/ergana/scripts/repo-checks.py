@@ -1131,6 +1131,8 @@ UV_MISSING = re.compile(r"error: Failed to spawn: `?([^`\n]+?)`?")
 PNPM_CODE = "ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL"
 PNPM_MISSING = re.compile(r"(?:\s*\u00d7\s+|\s*%s\s+)?Command \"([^\"]+)\" not found\s*" % PNPM_CODE)
 PNPM_HEAD = re.compile(r"(?:Error:)?\s*%s(?:\s+Command \"[^\"]+\" not found)?\s*" % PNPM_CODE)
+#: What a shim of mise says when the tool it stands for is not installed; it then exits 1, unlike a shell.
+MISE_MISSING = re.compile(r"mise ERROR (?:(\S+) is not a valid shim\b.*|No version is set for shim: (\S+))")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -1154,6 +1156,10 @@ def found(program, folder, env):
 def says_missing(argv, output):
     runner = os.path.basename(argv[0])
     lines = ANSI.sub("", output).split("\n")
+    shim = MISE_MISSING.fullmatch(next((line.rstrip() for line in lines if line.strip()), ""))
+    if shim and runner in shim.groups():
+        where = shutil.which(argv[0], path=os.environ.get("PATH"))
+        return bool(where) and os.path.basename(os.path.realpath(where)) == "mise"
     if runner == "uv" and "run" in argv:
         return any((m := UV_MISSING.fullmatch(line.rstrip())) and m.group(1) in argv for line in lines)
     if runner == "pnpm" and any(PNPM_HEAD.fullmatch(line) for line in lines):

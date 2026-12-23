@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -720,6 +721,24 @@ class Commit(unittest.TestCase):
         self.assert_passes(result)
         self.assertIn("lint", result["message"])
         self.assertFalse(os.path.exists(os.path.join(top, "node_modules")))
+
+    def test_10_a_program_whose_shim_points_to_nothing(self):
+        shims = os.path.join(self.root, "shims")
+        os.makedirs(shims)
+        os.symlink("mise", os.path.join(shims, "toolx"))
+        said = {"mise ERROR toolx is not a valid shim. This likely means you uninstalled a tool.": True,
+                "mise ERROR No version is set for shim: toolx": True,
+                "mise ERROR other is not a valid shim. This likely means you uninstalled a tool.": False,
+                "a.py: error\nmise ERROR No version is set for shim: toolx": False}
+        for n, (line, passes) in enumerate(said.items()):
+            with self.subTest(line):
+                write(shims, "mise", "#!/bin/sh\nprintf '%%s\\n' '%s' >&2\nexit 1\n" % line)
+                os.chmod(os.path.join(shims, "mise"), 0o755)
+                top = self.repo(check_lines(command="toolx {files}"), name="shim%d" % n)
+                self.stage(top)
+                with mock.patch.dict(os.environ, PATH=shims + os.pathsep + os.environ["PATH"]):
+                    result = self.commit(top)
+                self.assertEqual(result["denied"], not passes, result)
 
     def test_10_a_real_failure_is_not_a_missing_program(self):
         top = self.repo()
