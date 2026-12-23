@@ -151,12 +151,15 @@ def answer_of(response):
     return "", None
 
 
-def check_folder(data, session, cwd):
-    """The folder of the checkout judged: the one Ergana named (due-checkout.sh), else the one holding ``cwd``."""
+def check_folder(data, session, cwd, agent):
+    """The folder of the checkout ``agent``'s check began on (due-checkout.sh), else the one holding ``cwd``."""
     here = os.path.dirname(os.path.abspath(__file__))
     try:
         cwd = subprocess.run(
-            [os.path.join(here, "due-checkout.sh"), "of", session, cwd], capture_output=True, text=True, timeout=8
+            [os.path.join(here, "due-checkout.sh"), "of", session, cwd, agent],
+            capture_output=True,
+            text=True,
+            timeout=8,
         ).stdout.rstrip("\n") or cwd
         key = subprocess.run(
             [os.path.join(here, "fingerprint.sh"), "--key", "."],
@@ -195,7 +198,7 @@ def main():
         return 0
     if not isinstance(cwd, str) or not os.path.isdir(cwd):
         return 0
-    folder = check_folder(data, session, cwd)
+    folder = check_folder(data, session, cwd, str(hook.get("agent_id") or ""))
     if folder is None or not os.path.isdir(folder):
         return 0
     os.umask(0o077)

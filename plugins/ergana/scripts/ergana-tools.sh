@@ -144,7 +144,13 @@ untouched && exit 0
 hex64() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; }
 cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 # The check judges the checkout Ergana named, when it is another one this session changed (server#4150).
-case $tool in begin_check | record_check) [ -z "$cwd" ] || cwd=$("$here/due-checkout.sh" of "$session" "$cwd") ;; esac
+# A check records on the checkout it began on, whatever check_done named since.
+case $tool in begin_check | record_check)
+  judge=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+  [ "$tool" = begin_check ] && mode=begin || mode=of
+  [ -z "$cwd" ] || cwd=$("$here/due-checkout.sh" "$mode" "$session" "$cwd" "$judge")
+  ;;
+esac
 if [ "$tool" = record_check ] || [ "$tool" = check_done ]; then
   [ -n "$cwd" ] && cd "$cwd" 2>/dev/null || fail "no working folder"
 fi

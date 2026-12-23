@@ -28,12 +28,12 @@ own() { mkdir -p "$tmp/data/own"; { echo complete; printf '%s\n' "$@"; } >"$tmp/
 # pre <tool> <tool_input JSON>: the check's call, from where the agent stands
 pre() {
   printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","agent_type":"ergana:check","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":%s}' \
-    "$stands" "$1" "$2" | sh "$scripts/ergana-tools.sh"
+    "${from:-$stands}" "$1" "$2" | sh "$scripts/ergana-tools.sh"
 }
 # post <tool> <tool_response JSON>: what Ergana answered, from where the agent stands
 post() {
-  printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__%s","tool_response":%s}' \
-    "$stands" "$1" "$2" | sh "$scripts/cleared.sh"
+  printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","tool_name":"mcp__plugin_ergana_ergana__%s","tool_response":%s}' \
+    "${from:-$stands}" "$1" "$2" | sh "$scripts/cleared.sh"
 }
 refuse() { post check_done "{\"structuredContent\":{\"through\":false,\"due_fingerprint\":\"$1\"}}"; }
 
@@ -69,6 +69,26 @@ expect escaped-name-kept "$(cat "$due")" "$named"
 # an answer that names none forgets it
 post check_done '{"structuredContent":{"through":false}}'
 absent no-name-forgets-it "$due"
+
+# a check stays on the checkout it began on, when a check_done answered meanwhile names none, or another
+for named_since in '' "$("$fp" "$stands")"; do
+  refuse "$sum"
+  pre begin_check '{"x":1}' >/dev/null
+  refuse "$named_since"
+  has "running-check-keeps-its-checkout:$named_since" "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$sum\""
+done
+post check_done '{"structuredContent":{"through":false}}'
+pre begin_check '{"x":1}' >/dev/null
+refuse "$sum"
+has running-check-of-the-agents-folder-stays "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$("$fp" "$stands")\""
+# the check passes from the named checkout's own folder: no later check from the first folder is sent there
+from=$named
+pre begin_check '{"x":1}' >/dev/null
+pre record_check '{"edit_seq":1,"verdicts":[]}' >/dev/null
+post record_check "{\"structuredContent\":{\"outcome\":\"pass\",\"through\":true,\"cleared\":\"$sum\"}}"
+from=
+absent a-pass-in-the-named-folder-forgets-the-name "$due"
+has a-later-check-judges-the-agents-folder "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
 
 # a checkout the record does not list is never found, nor read from a kept path
 refuse "$("$fp" "$secret")"

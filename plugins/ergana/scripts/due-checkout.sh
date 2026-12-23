@@ -4,20 +4,39 @@
 # outside the session's working directories included, with no `cd`.
 #   due-checkout.sh name <session> <folder> [<fingerprint>]   after a check_done answered in <folder>: keeps the path
 #       of the checkout of that fingerprint in due/<session>.<folder's checkout>; with none, or none found, nothing is kept
-#   due-checkout.sh of <session> <folder>                     prints the checkout to judge: the path kept, else <folder>
+#   due-checkout.sh begin <session> <folder> [<agent>]        prints the checkout to judge: the path kept, else <folder>;
+#       and keeps it for that agent's check (due/<session>@<agent>), which stays on it whatever check_done answers since
+#   due-checkout.sh of <session> <folder> [<agent>]           prints the checkout that agent's check began on, else as begin
+#   due-checkout.sh forget <session> <checkout>               its check is recorded: every name of it is forgotten
 # Only a checkout this session's own record lists as changed (own/<session>, own-work.py) is ever fingerprinted or
 # printed: the server sends no path, and a kept path the record does not list is refused, never read. An Ergana that
 # names none, or a checkout that moved since, leaves the folder the agent stands in, as before.
-mode=${1:-} session=${2:-} folder=${3:-} named=${4:-}
+mode=${1:-} session=${2:-} folder=${3:-} named=${4:-} agent=${4:-}
 data=${CLAUDE_PLUGIN_DATA:-/nonexistent}
 here=$(cd "$(dirname "$0")" && pwd)
 case $session in '' | *[!A-Za-z0-9_-]*) session= ;; esac
 file=
 [ -n "$session" ] && key=$("$here/fingerprint.sh" --key "$folder") && [ -n "$key" ] && file=$data/due/$session.$key
-if [ "$mode" = of ]; then
-  [ -n "$file" ] && path=$(cat "$file" 2>/dev/null) && case $path in /*) ;; *) false ;; esac &&
-    grep -Fxq -- "$path" "$data/own/$session" 2>/dev/null && [ -d "$path" ] || path=$folder
+# kept <file>: the path it holds, when it is the agent's folder or one this session's record lists
+kept() {
+  path=$(cat "$1" 2>/dev/null) && case $path in /*) ;; *) false ;; esac &&
+    { [ "$path" = "$folder" ] || grep -Fxq -- "$path" "$data/own/$session" 2>/dev/null; } && [ -d "$path" ]
+}
+if [ "$mode" = of ] || [ "$mode" = begin ]; then
+  case $agent in '' | *[!A-Za-z0-9_-]*) began= ;; *) began=${session:+$data/due/$session@$agent} ;; esac
+  if [ "$mode" = begin ] || [ -z "$began" ] || ! kept "$began"; then
+    [ -n "$file" ] && kept "$file" || path=$folder
+  fi
+  if [ "$mode" = begin ] && [ -n "$began" ]; then
+    (umask 077 && mkdir -p "$data/due" && printf '%s\n' "$path" >"$began") 2>/dev/null
+  fi
   printf '%s\n' "$path"
+  exit 0
+fi
+if [ "$mode" = forget ] && [ -n "$session" ]; then
+  for each in "$data/due/$session."*; do
+    [ "$(cat "$each" 2>/dev/null)" = "$folder" ] && rm -f "$each"
+  done
   exit 0
 fi
 [ "$mode" = name ] && [ -n "$file" ] || exit 0

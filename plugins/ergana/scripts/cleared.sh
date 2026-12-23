@@ -33,14 +33,15 @@ if [ "$tool" = check_done ]; then
   "$here/due-checkout.sh" name "$session" "$cwd" "$due"
   judged=$cwd
 else
-  judged=$("$here/due-checkout.sh" of "$session" "$cwd")
+  agent=$(printf '%s' "$input" | sed -n 's/.*[{,]"agent_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p' | head -n 1)
+  judged=$("$here/due-checkout.sh" of "$session" "$cwd" "$agent")
 fi
 cd "$judged" 2>/dev/null || exit 0
 checkout=$("$here/fingerprint.sh" --key .) && [ -n "$checkout" ] || exit 0
 if [ "$tool" = record_check ] &&
   printf '%s' "$input" | grep -Eq '\\*"outcome\\*"[[:space:]]*:[[:space:]]*\\*"(pass|fail)\\*"'; then
   rm -rf "$data/check/$session.$checkout"
-  "$here/due-checkout.sh" name "$session" "$cwd"
+  "$here/due-checkout.sh" forget "$session" "$judged"
 fi
 sent=$(cat "$data/sent/$session.$checkout.$tool" 2>/dev/null)
 printf '%s' "$sent" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || exit 0
