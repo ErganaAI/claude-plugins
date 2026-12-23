@@ -629,16 +629,18 @@ function clientProp(opening, attr, f) {
   const where = resolve(i.from, path.dirname(f.file));
   const real = where.local && where.file ? realOrNull(where.file) : null;
   if (!real) {
-    doubt ||= where.local;
+    // an alias `resolve` does not follow (a tsconfig's `extends`, a bare baseUrl) looks like a package
+    doubt ||= where.local || /^[@~#]\//.test(i.from) ||
+      Boolean(existing(path.resolve(aliasesFor(path.dirname(f.file)).base, i.from)));
     return null;
   }
   const id = real + "\0" + i.imported + "\0" + prop;
   if (!propSeen.has(id)) {
     const g = info(real);
     const client = g && g.ast.program.directives.some((d) => d.value.value === "use client");
-    const fn = client ? exported(g.ast, i.imported) : null;
-    // null: what it cannot tell; "server": a file it read that is no Client Component
-    propSeen.set(id, fn ? propUse(fn, prop) : g && !client && !g.ast.program.partial ? "server" : null);
+    const fn = g && exported(g.ast, i.imported);
+    // null: what it cannot tell (a file that passes on another's component too); "server": no Client Component
+    propSeen.set(id, !fn ? null : client ? propUse(fn, prop) : "server");
   }
   const use = propSeen.get(id);
   if (use === null || info(real)?.ast.program.partial) doubt = true;

@@ -146,6 +146,15 @@ for what, params, use, outcome, names in (
     r = run(repo({"web/page.tsx": PAGE}, base={"web/card.tsx": CARD % (params, use)}), JSX)
     check("a prop passed to a component, %s" % what, r.get("outcome") == outcome and named(r, *names), r)
 
+HELD = {"web/card.tsx": CARD % ("{ user }", ""), "web/ui.ts": "export { Card } from './card'\n", "web/all.ts": "export * from './card'\n",
+        "web/server.tsx": "export function Card({ user }) { return <p /> }\n",
+        "web/base.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "web/tsconfig.json": '{"extends": "./base.json"}'}
+for source, names in (("./ui", ()), ("./all", ()), ("@/card", ()), ("card", ()), ("./server", ("web/page.tsx",)),
+                      ("some-package", ("web/page.tsx",))):
+    r = run(repo({"web/page.tsx": PAGE.replace("./card", source)}, base=HELD), JSX)
+    check("a prop passed to a component imported from %s: %s" % (source, "read" if names else "not known"),
+          r.get("outcome") == "passed" and named(r, *names), r)
+
 r = run(repo({"web/a.html": "<p class=\"x\"></p>\n"}), CODED)
 check("a coded check names the files it read", r.get("outcome") == "passed" and named(r, "web/a.html"), r)
 
