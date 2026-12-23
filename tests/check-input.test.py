@@ -150,6 +150,21 @@ check("old-server-no-tokens", "tokens" not in record(), "")
 forget_fields()
 srv.lists = {}
 check("unknown-server-no-tokens", "tokens" not in record(), "")
+check("unknown-server-no-checkouts", "checkouts" not in record(), "")
+
+# an Ergana that takes `checkouts`: the check's own checkout first, counted as changed (its diff is the one judged),
+# even when this session's record says it did not change it
+forget_fields()
+srv.lists = {"record_check": ["session_id", "checkouts"]}
+subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                "-m", "one"], check=True)
+os.makedirs(os.path.join(DATA, "own"), exist_ok=True)
+with open(os.path.join(DATA, "own", "s1"), "w") as f:
+    f.write("complete\n")
+got = record().get("checkouts")
+check("checkouts-own-first-changed-left-out", isinstance(got, list) and len(got) == 1 and "changed" not in got[0]
+      and len(got[0].get("fingerprint", "")) == 64 and "branch" in got[0], got)
+check("checkouts-no-path", repo not in json.dumps(got), got)
 
 shutil_ok = __import__("shutil").rmtree(TMP, ignore_errors=True)
 if failed:
