@@ -299,6 +299,45 @@ your yes. When your workspace has a voice, only the script's words are sent to b
   the sign-in itself, from 0.19.8: before, these hooks reused the session's connection and failed with `invalid_token`
   an hour into a session. A failing hook says why in one line, never Ergana's raw answer.
 
+## Quick checks before each commit
+
+From 0.40.0 a repository can list its own quick checks (lint, types, a few tests) in `.ergana`, at its root. When your
+agent commits, the ones that concern the committed files run: nothing is said when they pass, and a failing one
+refuses the commit until it passes or you allow that one commit in the question your agent asks. It needs a machine
+signed in to Ergana, and your own commits in a terminal are never checked. With no list, Ergana offers to have your
+agent write one. To add a check by hand, add lines like these:
+
+```
+# lint the Python files the commit takes
+check.lint = ruff check {files}
+check.lint.files = **/*.py
+# type-check the web app, when one of its files is committed
+check.web-types = pnpm typecheck
+check.web-types.files = web/src/**, web/package.json
+check.web-types.dir = web
+```
+
+- `check.<name>` is the command. A name is 1 to 40 lowercase letters, digits or hyphens; a list holds 20 checks.
+- There is no shell: no `|`, `&&`, `;`, `>` or `$(…)`, no `$VARIABLE` and no `VAR=value` in front (write
+  `env VAR=value command`). For more than one command, commit a script and call it (`bash scripts/check.sh`).
+- `{files}`, written as a word of its own, becomes the committed files that match (deleted ones left out), as paths
+  from the folder the command runs in. Without it, the command runs as written.
+- `check.<name>.files` is required: patterns separated by commas, from the repository's root, also with `dir`. `*`
+  and `?` stay in one folder, `**` crosses folders (`**/*.py` includes the root's files), braces are not understood.
+- `check.<name>.dir` is optional: the command runs in that folder, and `{files}` holds only the files under it.
+- A comment goes on its own line, never after a value. The `workspace =` line, if the file has one, stays.
+- Checks run up to four at a time, in no order to rely on, on the files as they are on disk.
+
+Then commit `.ergana` and merge it into the default branch: the list is read from there only (`origin/HEAD`, as last
+fetched), so a list that is only in your checkout or on your branch does nothing. `git status` may not show the file,
+because `/ergana:login` lists it in `.git/info/exclude`: `git add -f .ergana` adds it. An agent asks for your yes,
+with the commands shown, before it merges a new or changed check.
+
+A check passes with exit code 0. Keep checks fast, without network and without changes to files: they share 60
+seconds. A check that is too slow or whose program is not installed lets the commit through with a line saying so,
+unless it was already failing. A check naming a file that is renamed or removed may fail, or skip it silently,
+depending on the tool: merge the change to the list first.
+
 ## impeccable, when your company turns it on
 
 impeccable (https://impeccable.style, by Paul Bakaus) is a third party's design toolkit. From 0.19.16, when an owner or admin turns
@@ -350,6 +389,8 @@ Besides the tool calls, a session sends Ergana:
 - the path of each file the agent edits, as Claude Code gives it: Ergana reduces it on arrival to its place in the
   repository and never keeps or logs it;
 - hashes of the checkout and of its changes, never the code itself;
+- from 0.40.0, with quick checks: how many the default branch lists (with that commit and its date) and, for each run,
+  the commit's outcome and each check's name, result and duration, never a command, an output or a file name;
 - from 0.22.0, with the rules check: each changed file's path, the sha256 and length of its prepared diff, the names
   of the files left out and why (lock, generated, binary) and, only when the change suppresses a linter code or edits a
   linter's configuration, the lines that say so (each file's `+++ b/` line, the added lines carrying `noqa` or

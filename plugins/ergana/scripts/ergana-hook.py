@@ -29,6 +29,10 @@ the token never follows a Location. Python 3.9, standard library only. The origi
 ERGANA_ORIGIN is read only with ERGANA_AUTH_TEST=1, which never reaches production: without a test
 ERGANA_ORIGIN (none, invalid, or on app.ergana.ai) the hook fails before anything is sent.
 
+A command with a `git commit` anywhere in it also runs the repository's own checks (repo-checks.py, DR-0490.D1)
+once Ergana has not refused, and also when Ergana is slow or unreachable: the wait for Ergana is then capped at
+20 s, and its failure becomes one line beside the checks' answer. A machine not signed in runs none.
+
 Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
 Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
 {"through": <bool>} from the answer's structuredContent, and fails (exit 1, nothing on stdout) on anything else, so stop.sh
@@ -56,6 +60,10 @@ import urllib.request
 PROD_ORIGIN = "https://app.ergana.ai"
 MAX_ANSWER = 1024 * 1024
 MIN_LEFT = 0.5
+#: On a commit, the longest wait for Ergana, and the seconds of the hook's limit kept for the answer after the
+#: repository's checks.
+COMMIT_WAIT = 20
+CHECKS_RESERVE = 6
 
 
 class Slow(Exception):
@@ -225,7 +233,6 @@ GIT_SHELL = re.compile(
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
-HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
 
@@ -233,17 +240,9 @@ def unquoted(command):
     """The command with every heredoc's body dropped and every quoted string replaced by a bare Q: data the
     command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a
     command, never splits a segment, and never reaches a request."""
-    lines, kept, end = command.split("\n"), [], None
-    for line in lines:
-        if end is not None:
-            if line.strip() == end:
-                end = None
-            continue
-        kept.append(line)
-        m = HEREDOC.search(line)
-        if m:
-            end = m.group(1)
-    return QUOTED.sub("Q", "\n".join(kept))
+    if "<<" in command:
+        command = load("repo-checks.py")["without_heredocs"](command)
+    return QUOTED.sub("Q", command)
 
 
 def classify_shell(command, base):
@@ -526,11 +525,21 @@ def finished_checkouts(arguments, sid, until):
     return checkouts
 
 
+class Unanswered(Exception):
+    """A commit's call to Ergana failed: its line, for the answer that the checks still give."""
+
+
+#: True while a commit is judged: `fail` then raises instead of ending the hook.
+HELD = False
+
+
 def fail(line):
     if sys.argv[1:2] and (sys.argv[1] in QUIET or "compacted=true" in sys.argv):
         sys.exit(0)  # a compaction's word too: an older Ergana refuses it, and the person has nothing to do about it
     # one line, no control character (a server-worded text could hold an escape sequence)
     line = "".join(c for c in " ".join(str(line).split()) if c.isprintable())
+    if HELD:
+        raise Unanswered(line[:300])
     sys.stderr.write(line[:300] + "\n")
     sys.exit(1)
 
@@ -652,8 +661,54 @@ def quota_reset(path, tail=262144):
     return None
 
 
+def commit_wait():
+    """COMMIT_WAIT, or a test's shorter one: read only with ERGANA_AUTH_TEST=1, as ERGANA_ORIGIN is."""
+    given = os.environ.get("ERGANA_COMMIT_WAIT", "") if os.environ.get("ERGANA_AUTH_TEST") == "1" else ""
+    return min(int(given), COMMIT_WAIT) if given.isdigit() else COMMIT_WAIT
+
+
+def commit_answer(text, failure, checks, found, hook, sid, start, timeout, parent):
+    """A commit's answer: Ergana's refusal as it is; else the repository's checks run and their lines join
+    Ergana's answer, or `failure`, the line of a call that got none."""
+    try:
+        body = json.loads(text) if text.strip() else {}
+    except ValueError:
+        body = None  # not a hook's JSON: written as it is unless the checks have something to say
+    out = body.get("hookSpecificOutput") if isinstance(body, dict) else None
+    result = {"deny": None, "context": "", "lines": []}
+    if not (isinstance(out, dict) and out.get("permissionDecision") == "deny"):
+        folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd") or os.getcwd()
+        ends = min(time.monotonic() + checks["BUDGET_SECONDS"], start + timeout - CHECKS_RESERVE)
+        result = checks["gate"](folder, sid, found, ends, parent)
+    if not (result["deny"] or result["lines"]):
+        if failure:
+            fail(failure)
+        sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+        return 0
+    body = body if isinstance(body, dict) else {}
+    lines = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
+    if result["deny"]:
+        if failure:
+            print(failure, file=sys.stderr)  # one line for the person: the refusal
+        out = body.get("hookSpecificOutput")
+        out = body["hookSpecificOutput"] = out if isinstance(out, dict) else {"hookEventName": "PreToolUse"}
+        out["permissionDecision"] = "deny"
+        out["permissionDecisionReason"] = result["deny"]
+        before = out.get("additionalContext")
+        out["additionalContext"] = "\n\n".join(x for x in (before, result["context"]) if isinstance(x, str) and x)
+    elif failure:
+        lines.append(failure)
+    lines += result["lines"]
+    if lines:
+        body["systemMessage"] = "\n".join(lines)
+    sys.stdout.buffer.write(json.dumps(body, separators=(",", ":")).encode("utf-8", "replace"))
+    return 0
+
+
 def main():
+    global HELD
     start = time.monotonic()
+    parent = os.getppid()
     try:
         timeout = float(sys.argv[2])
     except (IndexError, ValueError):
@@ -683,7 +738,8 @@ def main():
         if key and v is not None:
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
-    shell = pushed = None
+    shell = pushed = checks = None
+    found = []
     stop_ask = tool == "check_done" and arguments.get("at_stop") == "true"
     listing = tool == "tools_list"
     if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
@@ -691,7 +747,11 @@ def main():
             return 0  # the check agent's Bash is read-only already
         base = hook.get("cwd") if isinstance(hook.get("cwd"), str) and os.path.isabs(hook["cwd"]) else os.getcwd()
         shell = classify_shell(command, base)
-        if shell is None:
+        if isinstance(command, str) and "commit" in command:
+            checks = load("repo-checks.py")
+            found = checks["commits"](command, base)
+            found = checks["worth_checking"](found, os.environ.get("CLAUDE_PROJECT_DIR") or base, base)
+        if shell is None and not found:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
         if "compacted" in arguments:  # a boolean: the server reads nothing else as one
@@ -726,8 +786,10 @@ def main():
     if shell is not None:
         pushed = shell_checkout(arguments, shell, min(deadline, start + 3))
         if pushed is None:
-            return 0
-    elif tool == "before_edit":
+            if not found:
+                return 0
+            shell = None
+    elif tool == "before_edit" and not found:
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif stop_ask:
         stop_facts(arguments, hook, min(deadline - 2, start + 6))
@@ -768,6 +830,26 @@ def main():
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})
 
+    if found:
+        text, failure = "", None
+        HELD = True
+        try:
+            if shell is not None:  # else a commit Ergana is not told of: only its checks
+                text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline,
+                           start, commit_wait())
+        except Unanswered as error:
+            failure = str(error)
+        finally:
+            HELD = False
+        return commit_answer(text, failure, checks, found, hook, sid, start, timeout, parent)
+    text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start)
+    sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+    return 0
+
+
+def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start, wait=None):
+    """The call to Ergana and the text of its answer; `fail` on anything else. `wait` caps the call."""
+    listing, stop_ask = tool == "tools_list", tool == "check_done" and arguments.get("at_stop") is True
     learned = True
     if shell is not None and shell[0] == "push":
         asked = {"session_id": sid, "plugin_version": version} if "plugin_version" in arguments else {"session_id": sid}
@@ -786,6 +868,8 @@ def main():
             arguments["empty"] = False
 
     left = deadline - time.monotonic()
+    if wait is not None:
+        left = min(left, wait)
     if left < MIN_LEFT:
         fail(say("hook.server_too_slow"))
     call = {"method": "tools/list", "params": {}} if listing else \
@@ -846,8 +930,7 @@ def main():
             props = ((t.get("inputSchema") or {}).get("properties") if isinstance(t, dict) else None)
             if isinstance(t, dict) and t.get("name") in NEW_FIELDS and isinstance(props, dict):
                 listed[t["name"]] = [f for f in NEW_FIELDS[t["name"]] if f in props]
-        sys.stdout.write(json.dumps(listed))
-        return 0
+        return json.dumps(listed)
     items = res.get("content") if isinstance(res, dict) else None
     # isError is optional in MCP, false by default
     if not isinstance(items, list) or not isinstance(res.get("isError", False), bool):
@@ -861,18 +944,15 @@ def main():
         through = answered.get("through") if isinstance(answered, dict) else None
         if not isinstance(through, bool):
             fail(unreadable)
-        sys.stdout.write(json.dumps({"through": through}, separators=(",", ":")))
-        return 0
+        return json.dumps({"through": through}, separators=(",", ":"))
     if tool == "session_process":  # session-proof.py reads the answer's own fields, never its text
         answered = res.get("structuredContent")
         if not isinstance(answered, dict):
             fail(unreadable)
-        sys.stdout.write(json.dumps(answered, separators=(",", ":")))
-        return 0
+        return json.dumps(answered, separators=(",", ":"))
     if shell is not None and shell[0] == "push":
         text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"), start)
-    sys.stdout.buffer.write(text.encode("utf-8", "replace"))
-    return 0
+    return text
 
 
 if __name__ == "__main__":

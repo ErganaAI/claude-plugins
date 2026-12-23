@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.40.0 (2026-12-23)
+
+- A repository can list its quick checks in `.ergana` on its default branch: they run when your agent commits, and a failing one refuses the commit until it passes or you allow that one commit.
+- With no list, Ergana offers once to have your agent write one. Ergana receives each check's name, result and duration: never a command, an output or a file name.
+- Rule pack checks report every result, count findings per rule and name the rules that could not run.
+
 ## 0.39.0 (2026-12-23)
 
 - Ask for a demo video, or use /ergana:demo-video: made on your computer from your app's real screens, or animated drawings. A missing program is downloaded only after your yes.

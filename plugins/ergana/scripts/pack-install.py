@@ -10,7 +10,7 @@ probe: Ergana's plugin_settings names the rule packs on in the session's reposit
 (`applies_to`) and how its tool is detected (`detect`). This reads manifest files (package.json, pyproject.toml) of the checkout (tracked files
 only, existence and keys, nothing run), finds the folders each pack applies to and whether its tool is declared there,
 sends report_pack_tools, and prints the install offer or the waiting pull request's line the answer carries, which
-session-context.sh puts in the agent's context. A failure is silent. It stays within about 5 s from its first call:
+repo-checks.py's probe, run by session-context.sh, puts in the agent's context. A failure is silent. It stays within about 5 s from its first call:
 session start has 10 s in all. Python 3.9, standard library only.
 """
 import json

@@ -706,13 +706,22 @@ os.chmod(os.path.join(shim, "git"), 0o755)
 store(srv.origin, access="EXPIRED", expires_in=-10)  # a headers subprocess would renew it
 srv.token_calls = 0
 for command in ["ls -la", "git status", "echo commit-message", "git log --oneline | head", "cd other && git diff",
-                "gh pr view 3", "FOO=1 git commit -m x", "cd $HOME && git commit -m x", "git --git-dir=x commit",
+                "gh pr view 3", "cd $HOME && git commit -m x", "git --git-dir=x commit",
                 "git -C $X push", "git commit-tree abc", "gitx push", "echo \"git commit\" > notes.txt",
                 "cat > deploy.sh <<'EOF'\ngit push origin main\nEOF", "echo \"done; git commit -m y\""]:
     p, c, n = shell(command, extra={"PATH": shim + os.pathsep + os.environ["PATH"]})
     check("shell-plain-" + command, p.returncode == 0 and p.stdout == "" and p.stderr == "" and n == 0
           and srv.token_calls == 0 and not os.path.exists(log), (p.stdout, p.stderr, n, srv.token_calls))
 store(srv.origin)
+# a commit behind a variable is not told to Ergana either; it only starts the repository's own checks (repo-checks.py)
+p, c, n = shell("FOO=1 git commit -m x")
+check("shell-commit-only-checks", p.returncode == 0 and n == 0 and p.stderr == "" and p.stdout == "",
+      (p.stdout, p.stderr, n))
+# `<<` in quotes or arithmetic is no heredoc: the push after it is still sent
+for command in ('echo "a << b"\ngit push origin HEAD', "echo $((1 << n))\ngit push origin HEAD"):
+    p, c, n = shell(command)
+    a = c["body"]["params"]["arguments"] if c else {}
+    check("shell-no-heredoc-" + command, a.get("shell") == "push", (p.stdout, p.stderr, n))
 nogit = tempfile.mkdtemp(dir=TMP)
 p, c, n = shell("git commit -m x", cwd=nogit)
 check("shell-not-a-checkout", p.returncode == 0 and n == 0 and p.stdout == "", (p.stdout, n))

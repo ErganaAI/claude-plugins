@@ -5,7 +5,8 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 script="$here/plugins/ergana/scripts/session-context.sh"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+stub_pid=
+trap '[ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null; rm -rf "$tmp"' EXIT
 failed=0
 
 # check <name> <stub gh body, or - for no gh> <want>
@@ -172,4 +173,141 @@ hasnt key-not-printed "$kout" "$k1"
 printf 'bad\n' >"$kd/inbox/abc-3.key"
 keyrun abc-3 >/dev/null
 if LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$' "$kd/inbox/abc-3.key"; then echo "ok   key-malformed-replaced"; else echo "FAIL key-malformed-replaced"; failed=1; fi
+
+# The count of the repository's checks (report_repo_setup) goes with the rule packs' probe, and at most one offer is
+# printed, the packs' first. A stub Ergana answers: $stub/packs, the rule packs on (a JSON list); $stub/slow, the
+# tools it sleeps on; a file $stub/old, a server that does not know report_repo_setup.
+stub="$tmp/stub"
+mkdir -p "$stub" "$tmp/nogh"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nogh/gh"
+chmod +x "$tmp/nogh/gh"
+cat >"$stub/server.py" <<'PY'
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+folder = sys.argv[1]
+
+
+def read(name):
+    try:
+        with open(os.path.join(folder, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["params"]
+        name, given = call["name"], call.get("arguments", {})
+        with open(os.path.join(folder, "calls"), "a") as f:
+            f.write(json.dumps(call, sort_keys=True) + "\n")
+        if name in read("slow").split():
+            time.sleep(30)
+        answer, error = {}, False
+        if name == "plugin_settings":
+            answer = {"rule_packs": json.loads(read("packs") or "[]")}
+        elif name == "report_pack_tools":
+            answer = {"pack_install": "PACK OFFER"}
+        elif name == "report_repo_setup":
+            if os.path.exists(os.path.join(folder, "old")):
+                answer, error = "Unknown tool", True
+            else:
+                answer = {"stored": True, "offer": given["checks"] == 0}
+                if given["checks"] == 0:
+                    answer["repo_checks"] = "SETUP OFFER"
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                           "result": {"isError": error, "content": [{"type": "text", "text": text}]}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+httpd.daemon_threads = True
+with open(os.path.join(folder, "port.tmp"), "w") as f:
+    f.write(str(httpd.server_address[1]))
+os.replace(os.path.join(folder, "port.tmp"), os.path.join(folder, "port"))
+httpd.serve_forever()
+PY
+python3 -I "$stub/server.py" "$stub" &
+stub_pid=$!
+n=0
+while [ ! -s "$stub/port" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+port=$(cat "$stub/port")
+secrets="$HOME/.config/ergana/127.0.0.1_$port"
+mkdir -p "$secrets"
+printf '{"access":"T","refresh":"R","expires_at":%s,"origin":"http://127.0.0.1:%s"}' "$(($(date +%s) + 3600))" "$port" >"$secrets/acme"
+
+# published <name> <.ergana>: a repository whose default branch holds it, with a GitHub origin
+published() {
+  r="$tmp/$1"
+  git init -q -b main "$r"
+  printf '%b' "$2" >"$r/.ergana"
+  git -C "$r" add .ergana
+  git -C "$r" commit -q -m init
+  git -C "$r" remote add origin https://github.com/acme/widgets.git
+  git -C "$r" update-ref refs/remotes/origin/main HEAD
+  git -C "$r" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+}
+published nolist 'workspace = acme\n'
+published listed 'workspace = acme\ncheck.lint = ruff check {files}\ncheck.lint.files = **/*.py\n'
+
+# started <repo>: the hook's output against the stub; the calls it received are in $stub/calls
+started() {
+  : >"$stub/calls"
+  printf '{"session_id":"abc-1","cwd":"%s"}' "$tmp/$1" |
+    ERGANA_AUTH_TEST=1 ERGANA_AUTH_KEYCHAIN=0 ERGANA_ORIGIN="http://127.0.0.1:$port" LANG=C \
+      PATH="$tmp/nogh:$PATH" DISABLE_UPDATES=1 /bin/sh "$script"
+}
+calls() { cat "$stub/calls"; }
+
+pack='[{"pack":"acme-pack","applies_to":{"file":"package.json"},"detect":{"file":"package.json","json_has_any":["a"]}}]'
+printf '[]' >"$stub/packs"
+out=$(started nolist)
+has setup-offer "$out" 'SETUP OFFER'
+hasnt setup-offer-no-pack "$out" 'PACK OFFER'
+sent=$(calls | grep report_repo_setup)
+has setup-sends-zero "$sent" '"checks": 0'
+has setup-sends-commit "$sent" "\"commit\": \"$(git -C "$tmp/nolist" rev-parse HEAD)\""
+has setup-sends-date "$sent" "\"committed_at\": \"$(git -C "$tmp/nolist" log -1 --format=%cI)\""
+has setup-sends-repo "$sent" '"repo": "https://github.com/acme/widgets.git"'
+hasnt setup-sends-no-path "$sent" "$tmp"
+out=$(started listed)
+hasnt listed-shows-nothing "$out" 'SETUP OFFER'
+has listed-sends-one "$(calls)" '"checks": 1'
+
+printf '%s' "$pack" >"$stub/packs"
+out=$(started nolist)
+has both-offers-pack "$out" 'PACK OFFER'
+hasnt both-offers-one-only "$out" 'SETUP OFFER'
+has both-offers-answered "$(calls)" report_repo_setup
+has both-offers-answered-pack "$(calls)" report_pack_tools
+out=$(started listed)
+has listed-with-pack "$out" 'PACK OFFER'
+
+printf '[]' >"$stub/packs"
+: >"$stub/old"
+out=$(started nolist)
+hasnt older-server-silent "$out" 'Unknown tool'
+hasnt older-server-no-offer "$out" 'SETUP OFFER'
+rm "$stub/old"
+has newer-server-again "$(started nolist)" 'SETUP OFFER'
+
+# A server that sleeps on both calls, with a pack on: both end at the probe's 5 s.
+printf '%s' "$pack" >"$stub/packs"
+printf 'report_pack_tools report_repo_setup' >"$stub/slow"
+begun=$(date +%s)
+out=$(started nolist)
+took=$(($(date +%s) - begun))
+if [ "$took" -le 8 ]; then echo "ok   slow-server-ends ($took s)"; else echo "FAIL slow-server-ends: $took s"; failed=1; fi
+has slow-server-context "$out" 'GitHub: gh='
+hasnt slow-server-no-offer "$out" 'OFFER'
+has slow-server-asked-packs "$(calls)" report_pack_tools
+has slow-server-asked-setup "$(calls)" report_repo_setup
 exit $failed

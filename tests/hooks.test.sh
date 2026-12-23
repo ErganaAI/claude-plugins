@@ -169,7 +169,8 @@ for tool in tools:
 copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__report_step")]
 prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
-            "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process"]
+            "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process",
+            "report_repo_checks", "report_repo_setup", "answer_repo_checks"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
 else:

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ergana's own tools, called by an agent, carry what code knows rather than what the agent typed:
-# - before_edit, session_state, session_agent, subagent_stop, report_pack_checks, report_pack_tools and answer_pack_install
-#   are for the plugin's hooks only (a
+# - before_edit, session_state, session_agent, subagent_stop, report_pack_checks, report_pack_tools, answer_pack_install,
+#   report_repo_checks and report_repo_setup are for the plugin's hooks only (a
 #   hook's own call does not pass through PreToolUse), so an agent's direct call is denied;
 # - report_step, next_step, record_step, report, open_change, report_change and abandon_change called inside
 #   a subagent carry that subagent's agent_id (the hook's own field), whatever the agent typed, so
@@ -82,7 +82,7 @@ if [ -n "$copy" ]; then
 fi
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
-  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | session_process)
+  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | session_process)
     deny "Ergana's $tool is called by Ergana's hooks only, never directly." ;;
   check_done)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"[^"]' &&

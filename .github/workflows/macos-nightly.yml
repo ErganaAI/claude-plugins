@@ -39,7 +39,7 @@ jobs:
     needs: head
     if: needs.head.outputs.tested != 'true'
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
