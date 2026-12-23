@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -148,12 +149,90 @@ for what, params, use, outcome, names in (
 
 HELD = {"web/card.tsx": CARD % ("{ user }", ""), "web/ui.ts": "export { Card } from './card'\n", "web/all.ts": "export * from './card'\n",
         "web/server.tsx": "export function Card({ user }) { return <p /> }\n",
-        "web/base.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "web/tsconfig.json": '{"extends": "./base.json"}'}
-for source, names in (("./ui", ()), ("./all", ()), ("@/card", ()), ("card", ()), ("./server", ("web/page.tsx",)),
-                      ("some-package", ("web/page.tsx",))):
-    r = run(repo({"web/page.tsx": PAGE.replace("./card", source)}, base=HELD), JSX)
+        "web/base.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "web/tsconfig.json": '{"extends": "./base.json"}',
+        "node_modules/some-package/package.json": "{}", "web/node_modules/@scope/kit/package.json": "{}"}
+HELD.update({"web/events/card.tsx": HELD["web/card.tsx"], "web/some-package/card.tsx": HELD["web/card.tsx"],
+             "web/ui/package.json": "{}", "web/ui/card.tsx": HELD["web/card.tsx"]})
+
+
+def linked(files, base):
+    """A repository whose workspace package @acme/ui is the folder web/ui, as a package manager links it."""
+    top = repo(files, base=base)
+    os.makedirs(os.path.join(top, "node_modules", "@acme"), exist_ok=True)
+    os.symlink("../../web/ui", os.path.join(top, "node_modules", "@acme", "ui"))
+    return top
+
+
+for source, names in (("./ui", ()), ("./all", ()), ("@/card", ()), ("card", ()), ("#card", ()), ("@components/card", ()),
+                      ("$lib/card", ()), ("not-installed", ()), ("./server", ("web/page.tsx",)),
+                      ("events/card", ()), ("some-package/card", ()), ("@acme/ui/card", ()),
+                      ("some-package", ("web/page.tsx",)), ("@scope/kit/card", ("web/page.tsx",))):
+    r = run(linked({"web/page.tsx": PAGE.replace("./card", source)}, HELD), JSX)
     check("a prop passed to a component imported from %s: %s" % (source, "read" if names else "not known"),
           r.get("outcome") == "passed" and named(r, *names), r)
+
+for what, text, names in (
+        ("bound by a call", "import dynamic from 'some-package'\nconst Card = dynamic(() => import('./card'))\n", ()),
+        ("bound to an import", "import { Card as C } from './card'\nconst Card = C\n", ()),
+        ("declared in the file", "function Card() { return <p /> }\n", ("web/page.tsx",))):
+    r = run(repo({"web/page.tsx": text + "export default () => <Card user=\"a\" />\n"}, base=HELD), JSX)
+    check("a prop passed to a component %s: %s" % (what, "read" if names else "not known"),
+          r.get("outcome") == "passed" and named(r, *names), r)
+
+top = repo({"web/page.tsx": PAGE.replace("./card", "@acme/kit")}, base={"packages/kit/index.tsx": HELD["web/card.tsx"]})
+os.makedirs(os.path.join(top, "node_modules", "@acme"))
+os.symlink("../../packages/kit", os.path.join(top, "node_modules", "@acme", "kit"))
+r = run(top, JSX)
+check("a prop passed to a component of a workspace package outside the folder: not known", r.get("outcome") == "passed" and named(r), r)
+
+# The rule asks who imports the file: a source that may be this very file, not followed, hides an alert.
+IMPORTED = rule("js", 1, [".tsx"], {"jsx": {}}, where=[
+    {"name": {"equals": "card.tsx"}}, {"importers": {"depth": 1, "reaches": {"name": {"equals": "page.tsx"}}}}])
+PLAIN = "export default () => <p />\n"
+YES, NO = ("web/card.tsx",), ()
+for what, text, outcome, names in (
+        ("names it", PAGE, "failed", YES),
+        ("names @/card", PAGE.replace("./card", "@/card"), "passed", NO),
+        ("names #card", PAGE.replace("./card", "#card"), "passed", NO),
+        ("names @acme/ui/card", PAGE.replace("./card", "@acme/ui/card"), "passed", NO),
+        ("names ./card.js", PAGE.replace("./card", "./card.js"), "passed", NO),
+        ("names it with a query", PAGE.replace("./card", "./card?x"), "passed", NO),
+        ("imports it by a call", "const C = lazy(() => import(/* chunk */ './card'))\n" + PLAIN, "passed", NO),
+        ("requires it", "const C = require('./card')\n" + PLAIN, "passed", NO),
+        ("imports #card by a call", "const C = lazy(() => import('#card'))\n" + PLAIN, "passed", NO),
+        ("imports another file by a call", "const C = lazy(() => import('./server'))\n" + PLAIN, "passed", YES),
+        ("imports a path from a template", "const C = (n) => import(`./${n}`)\n" + PLAIN, "passed", NO),
+        ("imports a path from a sum", "const C = (n) => import('./' + n)\n" + PLAIN, "passed", NO),
+        ("imports an alias's path from a template", "const C = (n) => import(`#lib/${n}`)\n" + PLAIN, "passed", NO),
+        ("imports #card by a plain template", "const C = lazy(() => import(`#card`))\n" + PLAIN, "passed", NO),
+        ("imports a variable", "const C = (n) => import(n)\n" + PLAIN, "passed", NO),
+        ("imports another folder's path", "const C = (n) => import(`./events/${n}`)\n" + PLAIN, "passed", YES),
+        ("imports a JSON file of a computed name", "const C = (n) => import(`#messages/${n}.json`)\n" + PLAIN, "passed", YES),
+        ("names a URL", "import x from 'https://a.example/x.js'\n" + PLAIN, "passed", YES),
+        ("names a missing stylesheet", PAGE.replace("./card", "./gone.css"), "passed", YES),
+        ("names a package", PAGE.replace("./card", "some-package"), "passed", YES),
+        ("names a package's types", "import type { A } from 'typed'\n" + PLAIN, "passed", YES),
+        ("names a Node module", "import fs from 'node:fs'\n" + PLAIN, "passed", YES),
+        ("names server-only", "import 'server-only'\n" + PLAIN, "passed", YES),
+        ("holds a string that looks like an import", "const a = get(\"from\", \"\"), b = `import x from '#card'`\n" + PLAIN, "passed", YES)):
+    base = {k: v for k, v in HELD.items() if k not in ("web/card.tsx", "web/ui.ts", "web/all.ts")}
+    base.update({"web/page.tsx": text, "node_modules/@types/typed/package.json": "{}"})
+    r = run(linked({"web/card.tsx": CARD % ("", "")}, base), IMPORTED)
+    check("a file whose importer %s: %s" % (what, "read" if names else "not known"),
+          r.get("outcome") == outcome and named(r, *names), r)
+for source, names in (("@/card.js", NO), ("@/gone", YES), ("@shared/card", YES)):
+    r = run(repo({"web/card.tsx": CARD % ("", "")}, base={"web/page.tsx": PAGE.replace("./card", source),
+                 "web/tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./*"], "@shared/*": ["../shared/*"]}}}'}), IMPORTED)
+    check("a file whose importer names %s, an alias: %s" % (source, "read" if names else "not known"),
+          r.get("outcome") == "passed" and named(r, *names), r)
+# Neither many comments nor many strings that look like imports may cost the check its time.
+SLOW = "const C = import(/* a */ u)\n" + "/* part */ /** doc */ function f() {}\n" * 60 + "const s = `import a from '#x%d'`\n" * 400
+started = time.monotonic()
+r = run(repo({"web/card.tsx": CARD % ("", "")}, base={"web/page.tsx": PAGE.replace("./card", "./server") + SLOW % tuple(range(400))}), IMPORTED)
+check("many comments and strings are read in time", r.get("outcome") == "passed" and time.monotonic() - started < 20, r)
+r = run(repo({"web/box/index.tsx": CARD % ("", "")}, base={"web/box/page.tsx": PAGE.replace("./card", ".")}),
+        dict(IMPORTED, where=[{"name": {"equals": "index.tsx"}}] + IMPORTED["where"][1:]))
+check("an index file whose importer names its folder: not known", r.get("outcome") == "passed" and named(r), r)
 
 r = run(repo({"web/a.html": "<p class=\"x\"></p>\n"}), CODED)
 check("a coded check names the files it read", r.get("outcome") == "passed" and named(r, "web/a.html"), r)
