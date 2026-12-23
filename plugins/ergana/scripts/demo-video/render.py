@@ -75,7 +75,12 @@ class Film:
         page.on("pageerror", lambda error: self.errors.append(one_line(error)))
         await page.add_init_script(self.script)
         await page.goto(ADDRESS + "film.html", wait_until="load")
-        await page.wait_for_function("window.film && window.film.ready", timeout=READY_MS)
+        # Not wait_for_function: it evaluates a text in the page, which the film's own policy forbids.
+        end = self.loop.time() + READY_MS / 1000
+        while not await page.evaluate("() => !!(window.film && window.film.ready)"):
+            if self.errors or self.loop.time() > end:
+                raise RuntimeError(self.errors[0] if self.errors else "the film is not ready after %d s" % (READY_MS / 1000))
+            await asyncio.sleep(0.05)
         return page
 
     async def shot(self, page, frame, path):

@@ -8,15 +8,20 @@ browser: the machine's, ERGANA_DEMO_BROWSER, or the tool's own.
 """
 import glob
 import hashlib
+import http.server
 import json
 import os
 import platform
 import re
 import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import traceback
 import urllib.parse
 import urllib.request
@@ -735,6 +740,657 @@ def test_9_film():
     check("9 the picture's address is never asked for", not out.get("refused"), out)
     check("9 a browser that does not start is a returned failure", "cannot be opened" in seen["nowhere"],
           seen["nowhere"])
+
+
+# ---- `make`: the video from a script (the sample app, a real browser, a local fake voice) ----
+
+FIXTURE_APP = "tests/fixtures/demo-video/app"
+SECRET = "zz-private-link-7788"
+
+# The fake voice: writes down what it was given and what every process holds, then answers as `how` says.
+VOICE = r"""
+import json, math, os, struct, subprocess, sys, wave
+log, how = sys.argv[1], sys.argv[2]
+secret = "zz-private-" + "link-7788"
+with open(os.environ["NARRATION_SCRIPT"], encoding="utf-8") as f:
+    said = f.read()
+seen = {"said": said, "leaks": []}
+if os.path.isdir("/proc"):
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        for part in ("cmdline", "environ"):
+            try:
+                with open("/proc/%s/%s" % (pid, part), "rb") as f:
+                    held = f.read()
+            except OSError:
+                continue
+            if secret.encode() in held or b"ERGANA_NARRATION_COMMAND=" in held:
+                seen["leaks"].append([pid, part, held[:200].decode("utf-8", "replace")])
+else:
+    held = subprocess.run(["ps", "-A", "-E", "-ww", "-o", "command="], capture_output=True, text=True).stdout
+    seen["leaks"] = [line[:200] for line in held.splitlines() if secret in line or "ERGANA_NARRATION_COMMAND=" in line]
+with open(log, "a") as f:
+    f.write(json.dumps(seen) + "\n")
+status, body = {"ok": (200, b""), "401": (401, b"unknown link"),
+                "allowance": (429, b'{"error": "narration_free_allowance_used"}')}[how]
+with open(os.environ["NARRATION_OUT"], "wb") as f:
+    if status == 200:
+        with wave.open(f, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 17))) for i in range(24000 * 2)))
+    else:
+        f.write(body)
+with open(os.environ["NARRATION_HEADERS"], "w") as f:
+    f.write("HTTP/1.1 %d\r\nX-Narration-Voice: fake\r\n" % status)
+print(status, end="")
+"""
+
+
+class Make:
+    """`demo-video.py make` in the real environment, with a voice of its own and a folder for what it writes."""
+
+    def __init__(self, voice=None):
+        self.folder, env = real_environment_once()
+        self.top = tempfile.mkdtemp(dir=TMP)
+        self.env = dict(os.environ, HOME=env["HOME"], XDG_CACHE_HOME=self.top + "/cache")
+        self.env.pop("XDG_DATA_HOME", None)
+        self.env.pop("ERGANA_NARRATION_COMMAND", None)
+        for name in list(self.env):
+            if name.lower().endswith("_proxy"):
+                del self.env[name]
+        self.log = self.top + "/voice.log"
+        if voice:
+            write(self.top + "/voice.py", VOICE)
+            self.env["ERGANA_NARRATION_COMMAND"] = "LINK=%s\n%s %s %s %s" % (
+                SECRET, sys.executable, self.top + "/voice.py", self.log, voice)
+        self.out = self.top + "/out.mp4"
+
+    def command(self, board):
+        write(self.top + "/board.json", json.dumps(board))
+        return [sys.executable, "-I", ENTRY, "make", self.top + "/board.json", self.out]
+
+    def run(self, board, cwd=ROOT):
+        r = subprocess.run(self.command(board), env=self.env, cwd=cwd, capture_output=True, text=True, timeout=600)
+        r.all = r.stdout + r.stderr
+        return r
+
+    def spoken(self):
+        try:
+            with open(self.log) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+
+def real_environment_once():
+    if not hasattr(real_environment_once, "made"):
+        folder, env = real_environment()
+        real_environment_once.made = (folder, env)
+    return real_environment_once.made
+
+
+def a_board(*scenes, **more):
+    board = {"title": "The day in one list", "kind": "release", "lang": "en", "scenes": list(scenes)}
+    board.update(more)
+    return board
+
+
+def a_screen(say=("Look at this.",), **screen):
+    return {"say": list(say), "screen": screen}
+
+
+def on(do, phrase=0, **more):
+    return dict(more, do=do, phrase=phrase)
+
+
+END = on("highlight", target="#the-end-is-not-there")  # ends a run once every move before it was made
+
+
+def serve_on(address, pages, hits):
+    """An HTTP server on `address` that serves `pages` {path: (status, headers, body)} and writes down every request."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            hits.append((self.command, self.path, self.headers.get("cookie")))
+            status, headers, body = pages.get(self.path.split("?")[0], (404, {}, ""))
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        do_POST = do_HEAD = do_GET
+
+    server = http.server.ThreadingHTTPServer((address, 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def outside_address():
+    """This machine's own non-loopback address."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("198.51.100.1", 9))  # nothing is sent: it only picks the interface
+        return probe.getsockname()[0]
+    finally:
+        probe.close()
+
+
+def raw_listener(address, kind, hits):
+    s = socket.socket(socket.AF_INET, kind)
+    s.bind((address, 0))
+
+    def run():
+        try:
+            if kind == socket.SOCK_STREAM:
+                s.listen(20)
+                while True:
+                    connection, _ = s.accept()
+                    hits.append(("tcp",))
+                    connection.close()
+            while True:
+                s.recvfrom(2000)
+                hits.append(("udp",))
+        except OSError:
+            pass
+
+    threading.Thread(target=run, daemon=True).start()
+    return s
+
+
+ATTACKS = ("link", "location", "meta", "open", "form", "frame", "fetch", "socket", "beacon", "rtc", "transport")
+
+
+def attack_page(out, turn, stun):
+    buttons = "".join('<button id="%s" onclick="go(\'%s\')">%s</button> ' % (a, a, a) for a in ATTACKS if a != "link")
+    return """<!doctype html><link rel="stylesheet" href="%(out)s/style.css">
+<body><a id="link" href="%(out)s/link">link</a> %(buttons)s<div id="box"></div><script>
+const O = "%(out)s", box = document.getElementById("box");
+function go(what) {
+  if (what === "location") location = O + "/location";
+  if (what === "meta") { const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "0;url=" + O + "/meta"; document.head.append(m); }
+  if (what === "open") window.open(O + "/open");
+  if (what === "form") { const f = document.createElement("form"); f.method = "post"; f.action = O + "/form"; box.append(f); f.submit(); }
+  if (what === "frame") { const f = document.createElement("iframe"); f.src = O + "/frame"; box.append(f); }
+  if (what === "fetch") fetch(O + "/fetch", {mode: "no-cors"}).catch(() => {});
+  if (what === "socket") new WebSocket(O.replace("http", "ws") + "/socket");
+  if (what === "beacon") navigator.sendBeacon(O + "/beacon", "data");
+  if (what === "rtc") {
+    const pc = new RTCPeerConnection({iceServers: [{urls: "stun:%(stun)s"},
+      {urls: "turn:%(stun)s", username: "a", credential: "b"},
+      {urls: "turn:%(turn)s?transport=tcp", username: "a", credential: "b"}]});
+    pc.createDataChannel("x"); pc.createOffer().then((o) => pc.setLocalDescription(o));
+  }
+  if (what === "transport") { try { new WebTransport("https://%(stun)s/").ready.catch(() => {}); } catch (e) {} }
+}
+</script>""" % {"out": out, "buttons": buttons, "turn": turn, "stun": stun}
+
+
+CONTROL = r"""
+import sys
+path = sys.argv[1] + "/programs.py"
+scope = {"__name__": "p", "__file__": path}
+exec(compile(open(path).read(), path, "exec"), scope)
+chosen = scope["find_browser"](scope["environment"]())
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.launch(executable_path=chosen.value, chromium_sandbox=chosen.sandbox) if chosen.kind == "path" \
+        else p.chromium.launch(channel=chosen.value or None, chromium_sandbox=chosen.sandbox)
+    browser.new_page().goto(sys.argv[2])
+    browser.close()
+"""
+
+
+@group
+def test_10_only_this_computer():
+    """test_spec 1"""
+    for address in ("http://example.com/", "http://127.0.0.2:8000/", "http://192.168.1.10/",
+                    "http://example.com\\@localhost/", "http://localhost@example.com/", "file:///etc/hosts",
+                    "http://127.0.0.1.nip.io/"):
+        w = World(browsers={})
+        write(w.top + "/board.json", json.dumps(a_board(a_screen(url=address))))
+        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4")
+        check("10 refused with exit 2: " + address, r.returncode == 2 and one_line(r) and "scene 1" in r.stderr.lower(),
+              (r.returncode, r.all))
+    w = World(browsers={})
+    write(w.top + "/board.json", json.dumps(a_board(a_screen(
+        url="http://localhost:1/", moves=[on("goto", url="http://example.com/")]))))
+    r = w.run("make", w.top + "/board.json", w.top + "/out.mp4")
+    check("10 so is a goto elsewhere", r.returncode == 2 and "scene 1" in r.stderr.lower(), r.all)
+
+    ip = outside_address()
+    check("10 the machine has a non-loopback address", not ip.startswith("127."), ip)
+    hits, raw, local_hits = [], [], []
+    outside = serve_on(ip, {"/style.css": (200, {"content-type": "text/css"}, "body{background:rgb(255,0,200)}"),
+                            "/control": (200, {}, "ok")}, hits)
+    there = "%s:%d" % (ip, outside.server_port)
+    udp, tcp = raw_listener(ip, socket.SOCK_DGRAM, raw), raw_listener(ip, socket.SOCK_STREAM, raw)
+    stun, turn = "%s:%d" % (ip, udp.getsockname()[1]), "%s:%d" % (ip, tcp.getsockname()[1])
+    # A public name that starts with 127. and leads to the outside address.
+    named = "127.0.0.1.%s.nip.io" % ip
+    pages = {"/": (200, {"content-type": "text/html"}, attack_page("http://" + there, turn, stun)),
+             "/to-address": (302, {"location": "http://%s/redirected" % there}, ""),
+             "/to-name": (302, {"location": "http://%s:%d/named" % (named, outside.server_port)}, "")}
+    local = serve_on("127.0.0.1", pages, local_hits)
+    here = "http://127.0.0.1:%d" % local.server_port
+
+    m = Make(voice="ok")
+    control = subprocess.run([m.folder + "/bin/python", "-I", "-c", CONTROL, TOOL, "http://%s/control" % there],
+                             env=dict(m.env, PLAYWRIGHT_BROWSERS_PATH=m.folder + "/browsers"),
+                             capture_output=True, text=True, timeout=120)
+    check("10 control: an unprotected browser does reach the outside server",
+          any(h[1] == "/control" for h in hits), (control.stdout, control.stderr, hits))
+    del hits[:]
+
+    moves = [on("click", target="#" + a) for a in ATTACKS] + [END]
+    r = m.run(a_board(a_screen(url=here + "/", moves=moves)))
+    check("10 every attack is clicked, then the script's missing target is refused",
+          r.returncode == 2 and "move %d" % len(moves) in r.stderr, (r.returncode, r.all))
+    check("10 only the stylesheet reached the outside, without a cookie",
+          hits and all(h == ("GET", "/style.css", None) for h in hits), hits)
+    check("10 nothing by UDP or TCP", not raw, raw)
+    check("10 the host fetched from is said", re.search(r"fetched from outside.*%s" % re.escape(ip), r.stdout), r.all)
+    check("10 the host refused is said", re.search(r"refused.*%s" % re.escape(ip), r.stdout), r.all)
+    check("10 a new window: one line says to use goto",
+          len([line for line in r.stdout.splitlines() if "new window" in line and "goto" in line]) == 1, r.all)
+
+    for path, host in (("/to-address", ip), ("/to-name", named)):
+        del hits[:]
+        r = m.run(a_board(a_screen(url=here + path)))
+        check("10 a server redirect %s: exit 2, nothing sent, the host named" % path,
+              r.returncode == 2 and not hits and re.search(r"refused.*%s" % re.escape(host), r.stdout),
+              (r.returncode, r.all, hits))
+    check("10 no phrase was spoken", not m.spoken(), m.spoken())
+    for server in (outside, local):
+        server.shutdown()
+    udp.close()
+    tcp.close()
+
+
+@group
+def test_11_folder():
+    """test_spec 2"""
+    repo = tempfile.mkdtemp(dir=TMP)
+    os.mkdir(repo + "/.git")
+    write(repo + "/dist/index.html", '<!doctype html><div id="root"></div><script type="module" src="/assets/m.js">'
+          '</script>')
+    write(repo + "/dist/assets/m.js", """
+const add = (id) => { const d = document.createElement("div"); d.id = id; d.textContent = id; document.body.append(d); };
+add("ran");
+const got = await Promise.all(["/.env", "/link.txt", "/assets/.hidden", "/linked/secret.txt"].map((u) => fetch(u)));
+if (got.every((r) => r.status === 404)) add("kept");
+""")
+    write(repo + "/dist/.env", "SECRET=1")
+    write(repo + "/dist/assets/.hidden", "SECRET=1")
+    write(repo + "/secret.txt", "SECRET=1")
+    os.symlink(repo + "/secret.txt", repo + "/dist/link.txt")
+    os.symlink(repo, repo + "/dist/linked")
+
+    screens = load_module("screens.py")
+    server = screens["serve_folder"](repo + "/dist")
+    port = server.server_port
+
+    def status(path, host="127.0.0.1"):
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(("GET %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n\r\n" % (path, host, port)).encode())
+            return int(s.makefile("rb").readline().split()[1])
+
+    check("11 the folder is served", status("/") == 200 and status("/assets/m.js?x=1") == 200)
+    for path in ("/.env", "/../secret.txt", "/%2e%2e/secret.txt", "/assets/..%2f..%2fsecret.txt", "/link.txt",
+                 "/linked/secret.txt", "/assets/.hidden", "/%2eenv"):
+        check("11 not served: " + path, status(path) == 404, status(path))
+    check("11 and only to this computer's own names", status("/", "evil.example") == 404)
+    server.shutdown()
+    server.server_close()
+
+    m = Make()
+    moves = [on("highlight", target="#ran"), on("highlight", target="#kept"), END]
+    r = m.run(a_board(a_screen(folder="dist", moves=moves)), cwd=repo)
+    check("11 a module script with absolute paths runs, and nothing hidden was given",
+          r.returncode == 2 and "move 3" in r.stderr, (r.returncode, r.all))
+    for folder in (os.path.dirname(repo), "..", "/etc"):
+        r = m.run(a_board(a_screen(folder=folder)), cwd=repo)
+        check("11 a folder outside the repository is refused: " + folder,
+              r.returncode == 2 and "repository" in r.stderr, (r.returncode, r.all))
+
+
+@group
+def test_12_no_code():
+    """test_spec 3"""
+    typed = "'); window.pwned = 1; //\" <img src=x onerror=\"window.pwned=1\">"
+    page = """<!doctype html><input id="in"><button id="check" onclick="
+if (!window.pwned &amp;&amp; document.getElementById('in').value === window.wanted) document.body.insertAdjacentHTML('beforeend', '<p id=clean>clean</p>')
+">check</button><script>window.wanted = %s</script>""" % json.dumps(typed).replace("<", "\\u003c")
+    local = serve_on("127.0.0.1", {"/": (200, {"content-type": "text/html"}, page)}, [])
+    here = "http://localhost:%d/" % local.server_port
+    m = Make(voice="ok")
+    r = m.run(a_board(a_screen(url=here, moves=[on("type", target="#in", text=typed), on("click", target="#check"),
+                                                on("highlight", target="#clean"), END])))
+    check("12 the text is typed as it is and runs nothing", r.returncode == 2 and "move 4" in r.stderr, r.all)
+    for target in ('#x"); window.pwned = 1; ("', "text=');alert(1);//"):
+        r = m.run(a_board(a_screen(url=here, moves=[on("click", target=target)])))
+        check("12 a target holding code is only a target: " + target,
+              r.returncode == 2 and one_line(r) and "move 1" in r.stderr, (r.returncode, r.all))
+    local.shutdown()
+
+
+def load_module(name):
+    path = os.path.join(TOOL, name)
+    scope = {"__name__": name[:-3], "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+
+class FakeClock:
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+# Answers the n-th call with the n-th line of `plan` (the last one for ever): status, voice, body.
+PLANNED = r"""
+import json, os, sys
+plan, log = json.load(open(sys.argv[1])), sys.argv[2]
+with open(os.environ["NARRATION_SCRIPT"]) as f:
+    said = json.load(f)
+with open(log, "a") as f:
+    f.write(json.dumps(said) + "\n")
+status, voice, body = plan[min(sum(1 for _ in open(log)), len(plan)) - 1]
+with open(os.environ["NARRATION_OUT"], "w") as f:
+    f.write(body)
+with open(os.environ["NARRATION_HEADERS"], "w") as f:
+    f.write("X-Narration-Voice: %s\r\nRetry-After: 7\r\n" % voice)
+print(status, end="")
+"""
+
+
+class Voice:
+    """voice.py on its own: a planned fake command, a fake clock, and no audio work."""
+
+    def __init__(self, plan, cache=True):
+        self.voice = load_module("voice.py")
+        self.voice["process_audio"] = lambda ffmpeg, source, wav: bool(shutil.copy(source, wav))
+        self.top = tempfile.mkdtemp(dir=TMP)
+        write(self.top + "/fake.py", PLANNED)
+        self.cache, self.clock, self.plan = (self.top + "/cache" if cache else None), FakeClock(), plan
+
+    def speak(self, *phrases, command=None):
+        write(self.top + "/plan.json", json.dumps(self.plan))
+        command = command or "%s %s/fake.py %s/plan.json %s/log  # %s" % (
+            sys.executable, self.top, self.top, self.top, SECRET)
+        work = tempfile.mkdtemp(dir=self.top)
+        return self.voice["speak"](command, list(phrases), work, self.cache, "en", "no-ffmpeg", self.clock)
+
+    def calls(self):
+        try:
+            with open(self.top + "/log") as f:
+                return [json.loads(line)["text"] for line in f]
+        except FileNotFoundError:
+            return []
+
+
+@group
+def test_13_voice_failures():
+    """test_spec 5"""
+    for status in (401, 404):
+        v = Voice([[status, "a", "no"]])
+        got = v.speak("One.", "Two.")
+        check("13 %d: the link is refused, asked once" % status,
+              type(got).__name__ == "Refused" and v.calls() == ["One."], (got, v.calls()))
+    v = Voice([[429, "a", "narration_free_allowance_used"]])
+    got = v.speak("One.", "Two.")
+    check("13 429 of the allowance: silent, asked once", type(got).__name__ == "Silent" and "429" in got.why
+          and v.calls() == ["One."], (got, v.calls()))
+    v = Voice([[429, "a", "slow down"]])
+    got = v.speak("One.")
+    check("13 another 429: waits as told, at most 3 times", type(got).__name__ == "Silent" and len(v.calls()) == 4
+          and v.clock.slept == [7, 7, 7], (got, v.calls(), v.clock.slept))
+    v = Voice([[500, "a", "down"], [200, "a", "audio"]])
+    got = v.speak("One.")
+    check("13 500 is tried again once", type(got).__name__ == "Spoken" and v.calls() == ["One.", "One."],
+          (got, v.calls()))
+    v = Voice([[500, "a", "down"]])
+    check("13 and only once", type(v.speak("One.")).__name__ == "Silent" and len(v.calls()) == 2, v.calls())
+    v = Voice([[400, "a", "see https://example.com/t/%s" % SECRET]])
+    got = v.speak("One.")
+    check("13 a body that repeats the link is not repeated", type(got).__name__ == "Silent" and SECRET not in got.why
+          and len(v.calls()) == 1, got)
+
+    v = Voice([[200, "a", "audio"]])
+    v.speak("One.", "Two.")
+    got = v.speak("One.", "Two.", "Three.")
+    check("13 what was spoken is kept", type(got).__name__ == "Spoken" and len(got.wavs) == 3
+          and v.calls() == ["One.", "Two.", "Three."], v.calls())
+    check("13 in a folder of mode 700", stat.S_IMODE(os.stat(v.cache).st_mode) == 0o700)
+    v.plan = [[200, "b", "audio"]]
+    del_log = os.remove(v.top + "/log")
+    got = v.speak("One.", "Two.", "Four.")
+    check("13 a second voice: every phrase is spoken again", type(got).__name__ == "Spoken"
+          and sorted(v.calls()) == ["Four.", "One.", "Two."], (got, v.calls(), del_log))
+
+    v = Voice([[200, "a", "audio"]], cache=False)
+    v.speak(*["Phrase %d." % n for n in range(45)])
+    check("13 at most 20 calls a minute", v.clock.now >= 120 and len(v.calls()) == 45, v.clock.now)
+
+    m = Make(voice="401")
+    r = m.run(a_board({"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}}))
+    check("13 401: exit 4, one line, no video", r.returncode == 4 and one_line(r) and not os.path.exists(m.out)
+          and SECRET not in r.all, (r.returncode, r.all))
+
+
+@group
+def test_14_refusals():
+    """test_spec 6"""
+    good = {"say": ["One.", "Two."], "draw": {"piece": "closing", "title": "Bye"}}
+    drawn = lambda **draw: {"say": ["One."], "draw": draw}
+    screen = lambda *moves, **more: a_screen(url="http://localhost:1/", moves=list(moves), **more)
+    bad = [
+        ("an unknown field", a_board(good, voice="x"), "voice", "title"),
+        ("an unknown scene field", a_board(dict(good, hold=3)), "scene 1", "say"),
+        ("no title", {"kind": "release", "lang": "en", "scenes": [good]}, "title", "title"),
+        ("an unknown piece", a_board(good, drawn(piece="hologram")), "scene 2", "closing"),
+        ("an unknown field of a piece", a_board(drawn(piece="closing", title="x", logo="y")), "scene 1", "link"),
+        ("an unknown field of an item", a_board(drawn(piece="steps", steps=[{"title": "x", "icon": "y"}])),
+         "scene 1", "note"),
+        ("an unknown move", a_board(screen(on("dance"))), "scene 1", "highlight"),
+        ("an unknown field of a move", a_board(screen(on("wide", speed=2))), "scene 1", "delay"),
+        ("a move keyed to a missing phrase", a_board(screen(on("wide", phrase=1))), "scene 1", "counted from 0"),
+        ("an unknown screen field", a_board(screen(zoom=2)), "scene 1", "moves"),
+        ("a phrase too long", a_board({"say": ["\u00e9" * 2500], "draw": good["draw"]}), "scene 1", "4800"),
+        ("a text too long", a_board({"say": ["a" * 3500], "draw": good["draw"]},
+                                    {"say": ["a" * 3000], "draw": good["draw"]}), "6000", "6000"),
+        ("an unknown kind", a_board(good, kind="trailer"), "kind", "release"),
+    ]
+    for name, board, where, accepted in bad:
+        w = World(browsers={})
+        write(w.top + "/board.json", json.dumps(board))
+        r = w.run("make", w.top + "/board.json", w.top + "/out.mp4",
+                  ERGANA_NARRATION_COMMAND="touch %s/spoke" % w.top)
+        check("14 %s: exit 2, one line that says where and what is accepted" % name,
+              r.returncode == 2 and one_line(r) and where in r.stderr.lower() and accepted in r.stderr
+              and not os.path.exists(w.top + "/spoke") and not downloads(w), (r.returncode, r.all))
+
+    local = serve_on("127.0.0.1", {"/": (200, {"content-type": "text/html"},
+                                         '<p>Hello</p><button id="h" style="display:none">h</button>')}, [])
+    here = "http://localhost:%d/" % local.server_port
+    m = Make(voice="ok")
+    long = [{"say": ["This sentence goes on for quite a while, to fill the time of the film. " * 4],
+             "draw": good["draw"]}] * 4
+    for name, board, words in (
+            ("a missing target", a_board(a_screen(url=here, moves=[on("click", target="#nope")])), "scene 1"),
+            ("a hidden target", a_board(a_screen(url=here, moves=[on("click", target="#h")])), "hidden"),
+            ("a text that overflows", a_board(drawn(piece="steps", steps=[{"title": "A very long title " * 8}])),
+             "scene 1"),
+            ("a film too long", a_board(*long), "60 s"),
+            ("nothing answering", a_board(a_screen(url="http://localhost:1/")), "scene 1")):
+        r = m.run(board)
+        check("14 %s: exit 2, one line, nothing spoken" % name, r.returncode == 2 and one_line(r)
+              and words in r.stderr.lower() and not m.spoken() and not os.path.exists(m.out), (r.returncode, r.all))
+    local.shutdown()
+
+
+def ffmpeg_of(folder):
+    r = subprocess.run([folder + "/bin/python", "-I", "-c",
+                        "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
+                       capture_output=True, text=True, timeout=60)
+    return r.stdout.strip()
+
+
+def about(ffmpeg, video):
+    """What ffmpeg says of a video, and how many frames it decodes."""
+    r = subprocess.run([ffmpeg, "-hide_banner", "-i", video, "-map", "0:v:0", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=120)
+    frames = re.findall(r"frame=\s*(\d+)", r.stderr)
+    return r.stderr, int(frames[-1]) if frames else 0
+
+
+def pixels(ffmpeg, source, frame=0):
+    r = subprocess.run([ffmpeg, "-v", "error", "-i", source, "-vf", "select=eq(n\\,%d),scale=320:180" % frame,
+                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=120)
+    return r.stdout
+
+
+def green(data):
+    """How many pixels are the fixture's "day finished" green."""
+    return sum(1 for i in range(0, len(data), 3)
+               if data[i] < 60 and 130 < data[i + 1] < 200 and 70 < data[i + 2] < 140)
+
+
+def checked_video(name, m, r, ffmpeg):
+    said, frames = about(ffmpeg, m.out)
+    check("15 %s: 1280 by 720, H.264 High, yuv420p, 30 a second" % name,
+          "1280x720" in said and "h264 (High)" in said and "yuv420p" in said and " 30 fps" in said, said)
+    check("15 %s: under 4 MB" % name, os.path.getsize(m.out) <= 4000000, os.path.getsize(m.out))
+    told = re.search(r"(\d+) frames", r.stdout)
+    check("15 %s: its length is the timeline's, under 60 s" % name,
+          told and int(told[1]) == frames and frames <= 1800, (told and told[1], frames))
+    for suffix in (".txt", ".png", ".sheet.png"):
+        check("15 %s: %s is beside it" % (name, suffix), os.path.getsize(m.out + suffix) > 0)
+    title, first = pixels(ffmpeg, m.out + ".png"), pixels(ffmpeg, m.out)
+    far = sum(abs(a - b) for a, b in zip(title, first)) / max(1, len(title))
+    check("15 %s: its first frame is the title" % name, len(title) == len(first) == 320 * 180 * 3 and far < 4, far)
+    with open(m.out, "rb") as f:
+        data = f.read()
+    check("15 %s: faststart" % name, 0 < data.find(b"moov") < data.find(b"mdat"))
+    return said, frames
+
+
+@group
+def test_15_videos():
+    """test_spec 4 and 7: the one real render of the sample app, and one of drawings alone."""
+    moves = [on("zoom", target="#new"), on("type", delay=4, target="#new", text="Call the garage"),
+             on("click", delay=8, target="text=Add task"), on("wide", phrase=1),
+             on("click", phrase=1, delay=4, target="#finish")]
+    board = a_board(a_screen(("Add a task to the list.", "Then finish the day."), folder=FIXTURE_APP,
+                             moves=moves))
+    m = Make(voice="ok")
+    ffmpeg = ffmpeg_of(m.folder)
+    r = m.run(board)
+    check("15 the app is filmed: exit 0", r.returncode == 0 and os.path.exists(m.out), (r.returncode, r.all))
+    if r.returncode:
+        return
+    said, frames = checked_video("app", m, r, ffmpeg)
+    check("15 the voice is in it: AAC mono 48 kHz", re.search(r"Audio: aac.*48000 Hz, mono", said), said)
+    check("15 the click's effect shows in a later frame", green(pixels(ffmpeg, m.out, 50)) < 50
+          and max(green(pixels(ffmpeg, m.out, n)) for n in range(frames - 40, frames, 10)) > 500,
+          [green(pixels(ffmpeg, m.out, n)) for n in (50, frames - 20, frames - 1)])
+    spoken = m.spoken()
+    check("15 the voice gets the phrase and nothing else", [json.loads(s["said"]) for s in spoken] ==
+          [{"text": "Add a task to the list."}, {"text": "Then finish the day."}], spoken)
+    check("15 the link is in no process's arguments or variables", not any(s["leaks"] for s in spoken),
+          [s["leaks"] for s in spoken])
+    check("15 nor in what is printed", SECRET not in r.all)
+    kept = []
+    for top in (m.top, m.env["HOME"]):
+        for folder, _, names in os.walk(top):
+            for name in names:
+                path = os.path.join(folder, name)
+                if name != "voice.py" and not os.path.islink(path) and os.path.getsize(path) < 5000000:
+                    with open(path, "rb") as f:
+                        if SECRET.encode() in f.read():
+                            kept.append(path)
+    check("15 nor in any file kept", not kept, kept)
+    check("15 the transcript", open(m.out + ".txt").read() == "Add a task to the list. Then finish the day.\n")
+
+    drawn = a_board({"say": ["No app is needed for this one."], "draw": {
+        "piece": "steps", "steps": [{"title": "Write the script"}, {"title": "Make the video"}]}})
+    m = Make(voice="allowance")
+    r = m.run(drawn)
+    check("15 drawings alone, the allowance used: a silent video, exit 3, why", r.returncode == 3
+          and os.path.exists(m.out) and "silent" in r.stderr and "429" in r.stderr, (r.returncode, r.all))
+    if os.path.exists(m.out):
+        said, _ = checked_video("drawings", m, r, ffmpeg)
+        check("15 no sound", "Audio:" not in said, said)
+
+
+def processes_of(word):
+    """The processes whose arguments hold `word`."""
+    r = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,args="], capture_output=True, text=True)
+    return [line.strip()[:160] for line in r.stdout.splitlines() if word in line and "ps -A" not in line]
+
+
+@group
+def test_16_nothing_left():
+    """test_spec 8"""
+    scene = {"say": ["A sentence that lasts for a few seconds of film, to leave time to stop it."],
+             "draw": {"piece": "closing", "title": "Bye"}}
+    m = Make()
+    tool = os.path.dirname(m.folder)
+    works = lambda: glob.glob(tool + "/work-*")
+    for name, number in (("SIGTERM", signal.SIGTERM), ("SIGHUP", signal.SIGHUP), ("SIGKILL", signal.SIGKILL)):
+        p = subprocess.Popen(m.command(a_board(*[scene] * 6)), env=m.env, cwd=ROOT, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        deadline = time.time() + 120
+        while time.time() < deadline and p.poll() is None and not glob.glob(tool + "/work-*/frames/*.jpg"):
+            time.sleep(0.05)
+        check("16 %s: stopped half-way, with a browser and a work folder" % name,
+              p.poll() is None and works() and processes_of(tool + "/work-"), (p.poll(), works()))
+        check("16 %s: the work folder is mode 700" % name,
+              all(stat.S_IMODE(os.stat(w).st_mode) == 0o700 for w in works()), works())
+        p.send_signal(number)
+        p.wait(timeout=60)
+        deadline = time.time() + 15
+        while time.time() < deadline and processes_of(tool + "/"):
+            time.sleep(0.2)
+        check("16 %s: no process left" % name, not processes_of(tool + "/"), processes_of(tool + "/"))
+        if number != signal.SIGKILL:
+            check("16 %s: no work folder left" % name, not works(), works())
+    check("16 a forced stop leaves its folder", works(), works())
+    r = m.run(a_board(a_screen(url="http://localhost:1/")))
+    check("16 the next run removes it", r.returncode == 2 and not works(), (r.returncode, r.all, works()))
+    check("16 no video was left", not os.path.exists(m.out))
+
+
+@group
+def test_17_missing_program():
+    """test_spec 9"""
+    drawn = a_board({"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}})
+    for name, world, install, word in (("the packages", World(), False, "packages"),
+                                       ("ffmpeg", World(no_x264=True), True, "libx264"),
+                                       ("a browser", World(browsers={"chrome": "broken"}), True, "browser")):
+        if install:
+            world.run("install", "--yes")
+            shutil.rmtree(world.env + "/browsers", ignore_errors=True)
+        world.forget()
+        write(world.top + "/board.json", json.dumps(drawn))
+        r = world.run("make", world.top + "/board.json", world.top + "/out.mp4",
+                      ERGANA_NARRATION_COMMAND="touch %s/spoke" % world.top)
+        check("17 missing %s: exit 5, named" % name, r.returncode == 5 and one_line(r) and word in r.stderr,
+              (r.returncode, r.all))
+        check("17 missing %s: nothing downloaded, nothing spoken" % name,
+              not downloads(world) and not os.path.exists(world.top + "/spoke"), world.calls())
 
 
 def main():
