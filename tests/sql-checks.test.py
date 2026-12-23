@@ -781,6 +781,87 @@ for node, name, text, want in SPANS:
         got = None
     check("engine: a %s finding spans lines %s" % (node, " and ".join("%d to %d" % w for w in want)), got == want, (got, p.stdout, p.stderr))
 
+
+# -- 7 new tables: the statements on a table the same file created before them (squawk's two new-table rules) ------
+def new_tables(folder, files):
+    p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables": files, "folder": folder}),
+                       capture_output=True, text=True, env=ENV, timeout=300)
+    try:
+        return {f: [a for a, _ in spans] for f, spans in json.loads(p.stdout).items()}, p
+    except (ValueError, TypeError, AttributeError):
+        return None, p
+
+
+# (file, text, the first lines of the statements on a new table, why)
+NEW = [
+    ("basic.sql", "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\nALTER TABLE t\n  ADD CONSTRAINT c CHECK (b > 0);\n"
+     "CREATE INDEX j ON old (b);\nALTER TABLE ONLY t ADD CONSTRAINT d CHECK (b < 9);\nALTER TABLE IF EXISTS t VALIDATE CONSTRAINT c;\n",
+     [2, 3, 6, 7], "an index and constraints on the table created above; another table's stays"),
+    ("ifne.sql", "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"
+     "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", [2, 3],
+     "IF NOT EXISTS earlier in the file counts as new (bench: 15 false alarms to 1 true; a live table's is lost)"),
+    ("ifne-later.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n"
+     "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\n", [], "IF NOT EXISTS later in the file"),
+    ("ifne-other.sql", "CREATE TABLE IF NOT EXISTS t (id bigint);\nCREATE INDEX i ON u (id);\n"
+     "ALTER TABLE u ADD CONSTRAINT c CHECK (id > 0);\n", [], "IF NOT EXISTS of another table"),
+    ("ifne-schema.sql", "CREATE TABLE IF NOT EXISTS app.t (id bigint);\nCREATE INDEX i ON t (id);\n"
+     "CREATE INDEX j ON other.t (id);\nCREATE INDEX k ON app.t (id);\nCREATE TABLE IF NOT EXISTS u (id bigint);\n"
+     "CREATE INDEX l ON app.u (id);\n", [4], "IF NOT EXISTS: another schema, or one on one side only, is not the same table"),
+    ("ifne-quoted.sql", 'CREATE TABLE IF NOT EXISTS "Job" (id bigint);\nCREATE INDEX i ON "Job" (id);\nCREATE INDEX j ON Job (id);\n'
+     'CREATE TABLE IF NOT EXISTS run (id bigint);\nCREATE INDEX k ON "RUN" (id);\nCREATE INDEX l ON RUN (id);\n', [2, 6],
+     "IF NOT EXISTS: quoted names keep their case, unquoted ones fold to lower case"),
+    ("ifne-again.sql", "CREATE TABLE t (id bigint);\nCREATE TABLE IF NOT EXISTS t (id bigint);\nCREATE INDEX i ON t (id);\n",
+     [3], "IF NOT EXISTS after the file's own CREATE: still the new table"),
+    ("after.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\nCREATE TABLE t (id bigint, b bigint);\n",
+     [], "a table created after the statement"),
+    ("dropped.sql", "DROP TABLE t;\nCREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"
+     "DROP TABLE IF EXISTS u, t;\nCREATE INDEX j ON t (b);\n", [3], "dropped and recreated is new; dropped again is not"),
+    ("renamed.sql", "CREATE TABLE t_new (id bigint, b bigint);\nALTER TABLE t_new RENAME TO t;\nCREATE INDEX i ON t (b);\n"
+     "CREATE INDEX j ON t_new (b);\n", [3], "a new table renamed keeps being new under its new name only"),
+    ("renamed-old.sql", "ALTER TABLE t RENAME TO t_old;\nCREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t_old (b);\n"
+     "CREATE INDEX j ON t (b);\nCREATE TABLE u (id bigint);\nALTER TABLE big RENAME TO u;\nCREATE INDEX k ON u (id);\n",
+     [4], "an old table renamed is not new, nor one renamed onto a new table's name"),
+    ("schema.sql", "CREATE TABLE public.t (id bigint);\nCREATE INDEX i ON t (id);\nCREATE INDEX j ON public.t (id);\n"
+     "CREATE TABLE u (id bigint);\nCREATE INDEX k ON public.u (id);\nCREATE INDEX l ON app.t (id);\n",
+     [3], "schema-qualified on one side only is not the same table (search_path decides)"),
+    ("search-path.sql", "CREATE TABLE t (id bigint);\nSET search_path TO other;\nCREATE INDEX i ON t (id);\n",
+     [], "after SET search_path an unqualified name may be another table"),
+    ("quoted.sql", 'CREATE TABLE "User" (id bigint);\nCREATE INDEX i ON "User" (id);\nCREATE INDEX j ON User_x (id);\n'
+     'CREATE TABLE foo (id bigint);\nCREATE INDEX k ON "FOO" (id);\nCREATE INDEX l ON FOO (id);\nCREATE INDEX m ON "foo" (id);\n'
+     'CREATE INDEX n ON "user" (id);\n', [2, 6, 7], "quoted names keep their case, unquoted ones fold to lower case"),
+    ("temp.sql", "CREATE TEMP TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n", [2], "a temporary table is new"),
+    ("ctas.sql", "CREATE TABLE t AS SELECT * FROM big;\nCREATE INDEX i ON t (b);\nCREATE TABLE IF NOT EXISTS u AS SELECT 1 AS b;\n"
+     "CREATE INDEX j ON u (b);\nCREATE MATERIALIZED VIEW v AS SELECT 1 AS b;\nCREATE INDEX k ON v (b);\n",
+     [2, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too; a view is not"),
+    ("filled.sql", "CREATE TABLE t (id bigint, b bigint);\nINSERT INTO t SELECT id, b FROM big;\nCREATE INDEX i ON t (b);\n"
+     "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (b) REFERENCES big (id);\n", [3, 4],
+     "filled by INSERT ... SELECT before the index: still new, no live writer"),
+    ("parts.sql", "CREATE TABLE p (id bigint, b bigint) PARTITION BY RANGE (id);\n"
+     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10);\nCREATE INDEX i ON p (b);\nCREATE INDEX j ON p1 (b);\n"
+     "CREATE TABLE p2 PARTITION OF oldp FOR VALUES FROM (10) TO (20);\nCREATE INDEX k ON oldp (b);\n"
+     "ALTER TABLE p ATTACH PARTITION big FOR VALUES FROM (20) TO (30);\nCREATE INDEX l ON p (b);\n",
+     [3, 4], "new partitions and parents are new; an old parent is not, nor a new one an old table is attached to"),
+    ("one-line.sql", "CREATE TABLE t (id bigint); CREATE INDEX i ON t (id);\nCREATE INDEX j ON t (id); CREATE INDEX k ON big (id);\n"
+     "ALTER TABLE big ADD CONSTRAINT c CHECK (id > 0); ALTER TABLE t ADD CONSTRAINT d CHECK (id > 0);\nCREATE INDEX l ON t (id);\n",
+     [1, 4], "a line that also holds an index or a constraint on an old table is no span (Squawk's findings carry a line)"),
+]
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+for name, text, _, _ in NEW:
+    write(os.path.join(folder, name), text)
+write(os.path.join(folder, "strings.ts"), "const a = sql`CREATE TABLE t (id bigint)`;\nconst b = sql`CREATE INDEX i ON t (id)`;\n")
+write(os.path.join(folder, "broken.sql"), "CREATE TABLE :SCHEMA.t (id bigint);\nCREATE INDEX i ON :SCHEMA.t (id);\n")
+got, p = new_tables(folder, [n for n, _, _, _ in NEW] + ["strings.ts", "broken.sql", "../outside.sql", "missing.sql"])
+for name, _, want, why in NEW:
+    check("new tables: %s: %s" % (name, why), got is not None and got.get(name, []) == want, (got and got.get(name), p.stderr))
+check("new tables: a code file's SQL strings each stand alone (only .sql files are read)", got is not None and "strings.ts" not in got,
+      got)
+check("new tables: a file the parser cannot read, outside the folder or missing has no span",
+      got is not None and not any(k in got for k in ("broken.sql", "../outside.sql", "missing.sql")), got)
+p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables": ["basic.sql"], "folder": folder}),
+                   capture_output=True, text=True, env=ENV, timeout=300)
+check("new tables: a statement's span runs to its last line", json.loads(p.stdout or "{}").get("basic.sql", [None, None])[1] == [3, 4],
+      p.stdout)
+
 print()
 if failed:
     print("FAILED: " + ", ".join(failed))

@@ -400,6 +400,11 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
     lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped"),
              "unparsed": say("hook.pack_files_unparsed")}
     shown = [lines[n] for n in found.get("notes", []) if n in lines]
+    # a file a check could not lint (a parse error, one the type checker cannot find): named with ESLint's reason
+    unchecked = found.get("unchecked")
+    shown += ["%s: %s (%s)" % (say("hook.pack_file_unchecked"), printable(u["file"]), printable(u["reason"]))
+              for u in (unchecked if isinstance(unchecked, list) else [])
+              if isinstance(u, dict) and isinstance(u.get("file"), str) and isinstance(u.get("reason"), str)]
     results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
     answer = {}
     if (isinstance(results, list) and results) or exhausted:

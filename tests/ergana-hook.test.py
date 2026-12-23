@@ -896,5 +896,15 @@ for name, before, stub, lines_sent, reported in (
           and (got.get("changed_lines") is reported if reported is not None else "changed_lines" not in got)
           and "pack_lines" not in p.stdout and "pack_checks" not in p.stdout, (p.stdout, p.stderr, sent, rep))
 
+# O pack_gate: each file a check could not lint is named to the developer with its reason, on one line each
+p, sent, rep = gate({"pack_checks": [CHECK]}, {"results": RES, "unchecked": [
+    {"file": "web/test/b.test.ts", "reason": "Parsing error: web/test/b.test.ts was not found by the project service."},
+    {"file": "web/c.ts\x1b[31m", "reason": 3}]})
+shown = json.loads(p.stdout).get("systemMessage", "") if p.stdout.strip() else ""
+check("pack-unchecked-lines", p.returncode == 0 and len(rep) == 1 and "unchecked" not in json.dumps(rep)
+      and "Ergana › a rule pack check could not read this file, so it is not checked: web/test/b.test.ts (Parsing error:"
+      " web/test/b.test.ts was not found by the project service.)" in shown.split("\n")
+      and "\x1b" not in shown and "web/c.ts" not in shown, (p.stdout, p.stderr, rep))
+
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
