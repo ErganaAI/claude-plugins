@@ -9,12 +9,15 @@ const NO_JSX = /\.(ts|mjs|cjs)$/;
 const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
   "innerComments", "range", "comments", "tokens", "errors"]);
 
-// The syntax tree (a Babel File) of a JS/TS file's text, or null when it cannot be parsed.
+// The syntax tree (a Babel File) of a JS/TS file's text, or null when it cannot be parsed. `program.partial`: Babel read
+// past a syntax error.
 export function parse(text, file) {
   try {
     const plugins = NO_JSX.test(file) ? ["typescript", "decorators-legacy"] : ["jsx", "typescript", "decorators-legacy"];
-    return babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
+    const ast = babel.parse(text, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
       allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins });
+    ast.program.partial = ast.errors.length > 0;
+    return ast;
   } catch {
     return null;
   }

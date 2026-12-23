@@ -1399,14 +1399,16 @@ CHECKED = re.compile(r"^checked: (\[[\d, ]*\])$", re.M)
 SILENCED = re.compile(rb"eslint|noqa|ruff|squawk", re.I)
 MAX_CHECKED = 100
 MAX_CHECKED_PATH = 300
-#: Seconds Ruff may take to show which files it lints with every rule: past them the other files are not named.
-RUFF_PROOF = 2
+#: Seconds a push's proofs may take, after its checks (Ruff showing which files it lints with every rule) and before them
+#: (git naming the files not as pushed): past them the other files are not named.
+PROOF = 2
 
 
 def ruff_checked(check, tool, folder, files, deadline):
     """The files Ruff lints with every rule of the filter: none the project excludes, each folder's settings (those of
     one of its files) enabling them all and no per-file ignore naming one."""
-    deadline = min(deadline, time.monotonic() + RUFF_PROOF)
+    if deadline - time.monotonic() <= 0:
+        return []
     code, out, _err, timed_out, cut = run([tool, "check", "--show-files", "--force-exclude", "--"] + files, folder,
                                           deadline - time.monotonic())
     if code != 0 or timed_out or cut:
@@ -1433,7 +1435,9 @@ def ruff_checked(check, tool, folder, files, deadline):
 def judged_files(check, out, err, tool, folder, files, deadline):
     """The files of a finished check that every rule of it read: named by our own engines (CHECKED), proven for Ruff and
     Squawk. Nothing for a tool run with no rule_filter, ESLint's command line or a Squawk configuration, which may
-    turn a rule or a file off."""
+    turn a rule or a file off, nor for a rule split by message: its being on does not say each message still is."""
+    if check["by_message"]:
+        return []
     if check["kind"] != "tool" or check["tool"] == "eslint":
         said = CHECKED.search(err)
         return [files[i] for i in json.loads(said.group(1)) if i < len(files)] if said else []
@@ -1780,7 +1784,8 @@ def run_all(payload):
         lines = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
     # the files a result may name as checked: what the push holds, so none whose text on disk is not the pushed one, and
     # none when the base is unknown (every tracked file is then checked, pushed or not)
-    dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"], deadline) if base and files else None
+    dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"],
+                       min(deadline, time.monotonic() + PROOF)) if base and files else None
     pushed = set(files) - set(dirty[1].split("\0")) if dirty and dirty[0] == 0 else set()
     patterns, valid_checks = 0, []
     for raw in checks:
@@ -1825,6 +1830,7 @@ def run_all(payload):
 
     sql_done = False
     unchecked = []  # the files ESLint could not lint, across the checks
+    finished = []  # the results whose checked files are named after every check, so a proof takes no check's time
     # each check is planned as it comes, so a slow plan does not eat the first check's time; the sql checks all run in
     # one engine process, at the place of the first
     for check in valid_checks:
@@ -1906,13 +1912,16 @@ def run_all(payload):
                 if code is not None:
                     result["exit_code"] = code
                 if not unrun and pushed and result["outcome"] in ("passed", "failed"):
-                    add_checked(result, check, judged_files(check, out, err, tool, folder, mine, deadline), top, folder, pushed)
+                    finished.append((result, check, out, err, tool, folder, mine))
             results.append(result)
             results += more
             if exhausted:
                 break
         if exhausted:
             break
+    ends = min(deadline, time.monotonic() + PROOF)
+    for result, check, out, err, tool, folder, mine in finished:
+        add_checked(result, check, judged_files(check, out, err, tool, folder, mine, ends), top, folder, pushed)
     answer = {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
     if unchecked:
         answer["unchecked"] = unchecked

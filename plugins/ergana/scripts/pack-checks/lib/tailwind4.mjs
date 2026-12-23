@@ -166,12 +166,21 @@ function styleBlocks(text) {
   return out;
 }
 
+/** The files not read whole (a syntax error, a block in another language or file), by real path: judged as far as they
+ * read, never named as checked. */
+const broken = new Set();
+
 /** The stylesheets of a file: {root, text, line, lang, isolated, tailwind, prefix}. */
 function sheetsOf(file, text) {
   let blocks = [];
   if (STYLE_EXT.test(file)) blocks = [{ text, line: 1, lang: "css", isolated: /\.module\.[a-z]+$/i.test(file) }];
   else if (PRE_EXT.test(file)) blocks = [{ text, line: 1, lang: file.split(".").pop().toLowerCase(), isolated: false }];
-  else if (SFC_EXT.test(file)) blocks = styleBlocks(text);
+  else if (SFC_EXT.test(file)) {
+    blocks = styleBlocks(text);
+    if ((text.match(/<style\b/gi) || []).length > blocks.length || /<style\b[^>]*\ssrc\s*=/i.test(text)) broken.add(file);
+  }
+  // an indented syntax, which the reader finds no block in
+  if (blocks.some((b) => /^(sass|styl|stylus)$/.test(b.lang))) broken.add(file);
   return blocks.map((b) => {
     const root = parseCss(b.text, b.line);
     let tailwind = false;
@@ -236,9 +245,6 @@ function jsStrings(node, source, out) {
 function tokens(strings) {
   return strings.flatMap((s) => s.text.split(/\s+/).filter(Boolean));
 }
-
-/** The files with a syntax error, by real path: judged as far as they read, never named as checked. */
-const broken = new Set();
 
 /** Elements and class strings of a JS-family file, with the folder's typescript. */
 function readJs(file, text) {
@@ -306,6 +312,7 @@ function lineAt(text, index) {
 
 /** Elements and class strings of an .html, .vue, .svelte or .astro template, read by a tag scanner. */
 function readTemplate(file, text) {
+  if (/<template\b[^>]*\s(lang\s*=\s*["']?(?!html\b)|src\s*=)/i.test(text)) broken.add(file);
   let src = text.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, (m) => m.replace(/[^\n]/g, " "));
   src = src.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, " "));
   if (/\.astro$/i.test(file)) src = src.replace(/^---[\s\S]*?\n---/, (m) => m.replace(/[^\n]/g, " "));

@@ -214,8 +214,9 @@ function info(real) {
 // The statements of every SQL string of a code file, each node on its line of the file; null when the file's own
 // parser cannot read it.
 function codeFacts(text, real) {
-  const { literals, failed } = sqlStrings(text, real, spend);
+  const { literals, failed, partial: unreadPart } = sqlStrings(text, real, spend);
   if (failed) return null;
+  partial ||= Boolean(unreadPart);
   const found = { roots: [], lines: new Map(), ends: new Map(), starts: new Map() };
   for (const parts of literals) {
     const one = literal(parts);

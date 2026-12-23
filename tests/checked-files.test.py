@@ -124,12 +124,44 @@ VUE = rule("vue", 8, [".vue"], {"call": {"callee": {"equals": "bad"}}})
 r = run(repo({"web/a.vue": "<template><p :title=\"a b c\" /></template>\n", "web/b.vue": "<template><p :title=\"a\" /></template>\n"}), VUE)
 check("vue: an expression that does not parse leaves its file out", r.get("outcome") == "passed" and named(r, "web/b.vue"), r)
 
+OK = "<template><p /></template>\n"
+for what, text in (("a template in another language", "<template lang=\"pug\">\np(@click='bad()')\n</template>\n"),
+                   ("a template in another file", "<template src=\"./a.html\"></template>\n"),
+                   ("a script in another language", OK + "<script lang=\"coffee\">\nbad()\n</script>\n"),
+                   ("a script Babel reads past an error", OK + "<script>\nconst a = 1; const a = 2;\n</script>\n")):
+    r = run(repo({"web/a.vue": text, "web/b.vue": OK}), VUE)
+    check("vue: %s leaves its file out" % what, r.get("outcome") == "passed" and named(r, "web/b.vue"), r)
+r = run(repo({"web/a.ts": "const a = 1; const a = 2;\n", "web/b.ts": "ok()\n"}), JS)
+check("js: a syntax error Babel reads past leaves its file out", r.get("outcome") == "passed" and named(r, "web/b.ts"), r)
+
+# -- what a rule could not tell -------------------------------------------------------------------------------------
+JSX = rule("js", 4, [".tsx"], {"jsx": {"tag": {"equals": "Card"}, "attrs": [{"name": {"equals": "user"}, "client_prop": "unread"}]}})
+PAGE = "import { Card } from './card'\nexport default () => <Card user=\"a\" />\n"
+CARD = "'use client'\nexport function Card(%s) { return <X %s /> }\n"
+for what, params, use, outcome, names in (
+        ("the component never reads it: found", "{ user }", "", "failed", ("web/page.tsx",)),
+        ("the component reads it: fixed", "{ user }", "u={user}", "passed", ("web/page.tsx",)),
+        ("the component passes all its props on: not known", "props", "{...props}", "passed", ()),
+        ("the component's file does not parse: not known", "{ user", "", "passed", ())):
+    r = run(repo({"web/page.tsx": PAGE}, base={"web/card.tsx": CARD % (params, use)}), JSX)
+    check("a prop passed to a component, %s" % what, r.get("outcome") == outcome and named(r, *names), r)
+
 r = run(repo({"web/a.html": "<p class=\"x\"></p>\n"}), CODED)
 check("a coded check names the files it read", r.get("outcome") == "passed" and named(r, "web/a.html"), r)
 
 CSS = rule("css", 6, [".css"], {"at": {"name": ["bad"]}})
 r = run(repo({"web/a.css": "@bad x;\n", "web/b.css": "a { color: red\n"}), CSS)
 check("css: a stylesheet that does not parse is not named", named(r, "web/a.css"), r)
+VUE_CSS = rule("css", 6, [".vue"], {"at": {"name": ["bad"]}})
+GOOD = "<style>a { color: red }</style>\n"
+TOP_LEVEL = dict(CODED, name="tailwind-theme-top-level")
+for what, text in (("in another language", "<style lang=\"sass\">\n@bad x\n</style>\n"), ("never closed", "<style>\n@bad x;\n"),
+                   ("in another file", "<style src=\"./a.css\"></style>\n")):
+    top = repo({"web/a.vue": text, "web/b.vue": GOOD})
+    r = run(top, VUE_CSS)
+    check("css: a style block %s leaves its file out" % what, r.get("outcome") == "passed" and named(r, "web/b.vue"), r)
+    r = run(top, TOP_LEVEL)
+    check("a coded check: a style block %s leaves its file out" % what, r.get("outcome") == "passed" and named(r, "web/b.vue"), r)
 
 # -- which files: pushed, still there, as pushed, a path the server takes -------------------------------------------
 top = repo({"web/new.ts": "ok()\n", "web/kept.ts": "ok(2)\n"},
@@ -209,6 +241,25 @@ r = squawk(dict(TWO, **{".squawk.toml": "excluded_rules = []\n"}))
 check("Squawk: with a .squawk.toml no file is named", r.get("outcome") == "passed" and "checked_files" not in r, r)
 r = squawk(TWO, rule_filter=[])
 check("a tool with no rule_filter names nothing", r.get("outcome") == "passed" and "checked_files" not in r, r)
+
+# -- the proof takes no check's time ----------------------------------------------------------------------------------
+RUFF = {"pack": "py", "check_id": "ru", "kind": "tool", "tool": "ruff", "result": "ruff_json", "folders": ["web", "api"],
+        "rule_filter": ["E711"]}
+top = repo({"web/a.py": "ok()\n", "api/a.py": "ok()\n", ".gitignore": ".venv\n"}, base={"api/pyproject.toml": "", "web/pyproject.toml": ""})
+LOG = os.path.join(TMP, "ruff.log")
+for folder in ("web", "api"):
+    tool(os.path.join(top, folder, ".venv", "bin", "ruff"), "case \"$*\" in *--show-files*) echo proof >>%s; sleep 20;; *--show-settings*)\n"
+         "printf 'linter.rules.enabled = [\\n\\tnone-comparison (E711),\\n]\\n';; *) echo check >>%s; echo '[]';; esac\n" % (LOG, LOG))
+p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps({"top": top, "session_top": top, "budget": 60, "checks": [
+    RUFF, {"pack": "pk", "check_id": "c", "kind": "pattern", "engine": 1, "rule": PY, "result": "exit_code", "folders": ["web"]}]}),
+    capture_output=True, text=True, env=ENV, cwd=top)
+answer = json.loads(p.stdout)
+with open(LOG) as f:
+    calls = f.read().split()
+check("a Ruff slow to show its files: asked after every check, once in all, its files are not named",
+      [r["outcome"] for r in answer["results"]] == ["passed"] * 3 and not answer["time_budget_exhausted"]
+      and calls == ["check", "check", "proof"]
+      and [bool(r.get("checked_files")) for r in answer["results"]] == [False, False, True], (calls, answer))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

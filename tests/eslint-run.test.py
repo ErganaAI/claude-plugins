@@ -80,10 +80,10 @@ def change(top, rel, text):
     git(top, "commit", "-q", "-m", "change")
 
 
-def run_answer(top, rules, env=None):
+def run_answer(top, rules, env=None, **more):
     """pack-checks.py's whole answer for one ESLint check of `rules` on web/."""
     check_ = {"pack": "react", "check_id": "eslint-react", "kind": "tool", "tool": "eslint", "result": "eslint_json",
-              "folders": ["web"], "rule_filter": rules}
+              "folders": ["web"], "rule_filter": rules, **more}
     payload = {"top": top, "session_top": top, "checks": [check_], "budget": 120}
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=env or ENV, cwd=top, timeout=300)
@@ -412,6 +412,9 @@ check("checked files: a file ESLint cannot parse is left out, its own error resu
       and names(answer[1]), answer)
 r = run_rules(some, [])
 check("checked files: none when the check runs the whole config", names(r), r)
+r = (run_answer(some, ["eqeqeq"], by_message={"eqeqeq": ["item-a"]}).get("results") or [{}])[0]
+check("checked files: none for a rule split by message, whose config may no longer hold one of them",
+      r.get("outcome") == "passed" and names(r), r)
 change(some, "web/ok.tsx", "export const A = () => <p className=\"x\" />;\n")
 change(some, "web/broken.tsx", "export const A = () => <p className=\"x\" ;\n")
 coded = {"pack": "tw", "check_id": "tw", "kind": "coded", "name": "tailwind-transform-none-reset", "result": "exit_code",
