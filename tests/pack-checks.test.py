@@ -1171,8 +1171,8 @@ if TOOLS_OK:
     check("real Squawk: only statements on new tables: passed", r.get("outcome") == "passed", r)
     r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}),
                    rule_filter=BOTH)
-    check("real Squawk: CREATE TABLE IF NOT EXISTS keeps the alarm (the table may be live)",
-          r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [2], r)
+    check("real Squawk: a table CREATE TABLE IF NOT EXISTS made earlier in the file counts as new: passed",
+          r.get("outcome") == "passed", r)
     r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}), rule_filter=None)
     check("real Squawk: Squawk's other rules on a new table are untouched (prefer-robust-stmts stays)",
           "prefer-robust-stmts" in [f["rule_id"] for f in r.get("findings", [])]

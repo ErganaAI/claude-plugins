@@ -840,9 +840,11 @@ function check(input, files) {
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops Squawk's
 // require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after CREATE TABLE
-// (temporary, a partition, AS SELECT) without IF NOT EXISTS, which may meet a live one; DROP, a RENAME onto its name,
-// ATTACH PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as
-// PostgreSQL folds them: schema-qualified on one side only is not the same table.
+// (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH PARTITION of
+// another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL folds them:
+// schema-qualified on one side only is not the same table.
+// ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
+// existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
 function newTableSpans(f) {
   const made = new Set();
   const key = (schema, name) => JSON.stringify([schema || "", name]);
@@ -850,8 +852,8 @@ function newTableSpans(f) {
   const spans = [];
   for (const raw of f.roots) {
     const [type, s] = Object.entries(raw.stmt || {})[0] || [];
-    if (type === "CreateStmt" && !s.if_not_exists) made.add(of(s.relation));
-    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE" && !s.if_not_exists) made.add(of(s.into && s.into.rel));
+    if (type === "CreateStmt") made.add(of(s.relation));
+    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.add(of(s.into && s.into.rel));
     else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
       for (const o of s.objects || []) {
         const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);

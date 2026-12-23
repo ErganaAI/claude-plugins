@@ -798,7 +798,18 @@ NEW = [
      "CREATE INDEX j ON old (b);\nALTER TABLE ONLY t ADD CONSTRAINT d CHECK (b < 9);\nALTER TABLE IF EXISTS t VALIDATE CONSTRAINT c;\n",
      [2, 3, 6, 7], "an index and constraints on the table created above; another table's stays"),
     ("ifne.sql", "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"
-     "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", [], "IF NOT EXISTS: the table may already exist, live and full"),
+     "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", [2, 3],
+     "IF NOT EXISTS earlier in the file counts as new (bench: 15 false alarms to 1 true; a live table's is lost)"),
+    ("ifne-later.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n"
+     "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\n", [], "IF NOT EXISTS later in the file"),
+    ("ifne-other.sql", "CREATE TABLE IF NOT EXISTS t (id bigint);\nCREATE INDEX i ON u (id);\n"
+     "ALTER TABLE u ADD CONSTRAINT c CHECK (id > 0);\n", [], "IF NOT EXISTS of another table"),
+    ("ifne-schema.sql", "CREATE TABLE IF NOT EXISTS app.t (id bigint);\nCREATE INDEX i ON t (id);\n"
+     "CREATE INDEX j ON other.t (id);\nCREATE INDEX k ON app.t (id);\nCREATE TABLE IF NOT EXISTS u (id bigint);\n"
+     "CREATE INDEX l ON app.u (id);\n", [4], "IF NOT EXISTS: another schema, or one on one side only, is not the same table"),
+    ("ifne-quoted.sql", 'CREATE TABLE IF NOT EXISTS "Job" (id bigint);\nCREATE INDEX i ON "Job" (id);\nCREATE INDEX j ON Job (id);\n'
+     'CREATE TABLE IF NOT EXISTS run (id bigint);\nCREATE INDEX k ON "RUN" (id);\nCREATE INDEX l ON RUN (id);\n', [2, 6],
+     "IF NOT EXISTS: quoted names keep their case, unquoted ones fold to lower case"),
     ("ifne-again.sql", "CREATE TABLE t (id bigint);\nCREATE TABLE IF NOT EXISTS t (id bigint);\nCREATE INDEX i ON t (id);\n",
      [3], "IF NOT EXISTS after the file's own CREATE: still the new table"),
     ("after.sql", "CREATE INDEX i ON t (b);\nALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\nCREATE TABLE t (id bigint, b bigint);\n",
@@ -821,7 +832,7 @@ NEW = [
     ("temp.sql", "CREATE TEMP TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n", [2], "a temporary table is new"),
     ("ctas.sql", "CREATE TABLE t AS SELECT * FROM big;\nCREATE INDEX i ON t (b);\nCREATE TABLE IF NOT EXISTS u AS SELECT 1 AS b;\n"
      "CREATE INDEX j ON u (b);\nCREATE MATERIALIZED VIEW v AS SELECT 1 AS b;\nCREATE INDEX k ON v (b);\n",
-     [2], "CREATE TABLE AS: new though filled (no live writer); IF NOT EXISTS and a view are not"),
+     [2, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too; a view is not"),
     ("filled.sql", "CREATE TABLE t (id bigint, b bigint);\nINSERT INTO t SELECT id, b FROM big;\nCREATE INDEX i ON t (b);\n"
      "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (b) REFERENCES big (id);\n", [3, 4],
      "filled by INSERT ... SELECT before the index: still new, no live writer"),

@@ -64,8 +64,9 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
 `unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
-on a statement of a table the same .sql file created before it (no IF NOT EXISTS; sql-engine.mjs's new_tables) are
-dropped: that table is empty and nobody else writes to it yet.
+on a statement of a table the same .sql file created before it (IF NOT EXISTS too; sql-engine.mjs's new_tables) are
+dropped: that table is empty and nobody else writes to it yet. Limit: a table CREATE TABLE IF NOT EXISTS met already
+there, live and full, loses its real finding.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
@@ -1446,8 +1447,9 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
 #: else yet): the PostgreSQL pack's idx-create-concurrently-production and alter-add-constraint-not-valid rule on a
-#: large live table. Squawk's own --assume-in-transaction exempts such tables too, but also one made by CREATE TABLE IF
-#: NOT EXISTS (which may be live) and it silences prefer-robust-stmts in every file.
+#: large live table. A table made by CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1
+#: true), so one that already existed, live and full, loses its real finding. Squawk's own --assume-in-transaction is
+#: not used: it silences prefer-robust-stmts in every file.
 NEW_TABLE_RULES = ("require-concurrent-index-creation", "constraint-missing-not-valid")
 CREATES_TABLE = re.compile(r"\bcreate\b[^;]*?\btable\b", re.I)
 
