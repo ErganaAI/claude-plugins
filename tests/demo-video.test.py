@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """plugins/ergana/scripts/demo-video/demo-video.py, the real program with a throwaway home folder, and a PATH holding
 a fake python3 (its pip) and a fake uv, which makes an environment whose python holds a fake Playwright: each writes
-down its calls. The last group installs for real, once, from PyPI.
+down its calls. The last groups install for real, once, from PyPI, and draw the film (render.py, film/) in a real
+browser: the machine's, ERGANA_DEMO_BROWSER, or the tool's own.
 
     python3 tests/demo-video.test.py [group…]
 """
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import urllib.parse
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -25,8 +27,9 @@ TOOL = os.path.join(ROOT, "plugins", "ergana", "scripts", "demo-video")
 ENTRY = os.path.join(TOOL, "demo-video.py")
 REQUIREMENTS = os.path.join(TOOL, "requirements.txt")
 UVTXT = os.path.join(TOOL, "uv.txt")
+BOARD = os.path.join(ROOT, "tests", "fixtures", "demo-video", "board.json")
 TMP = os.path.realpath(tempfile.mkdtemp())
-failed, groups = [], []
+failed, groups, installed = [], [], []
 
 # The fake python3: `-m pip` is the fake pip (it installs the fake uv), anything else is the real Python.
 PYTHON3 = r'''#!@PYTHON@
@@ -464,6 +467,7 @@ def test_7_pins():
 def test_8_real_install():
     """A failed install fails the suite in CI, and here too: there is no skip."""
     home = tempfile.mkdtemp(dir=TMP)
+    installed.append(home)
     # A browser that cannot start stands for the machine's: none is downloaded, whatever this machine has.
     env = dict(os.environ, HOME=home, ERGANA_DEMO_BROWSER=shutil.which("false"))
     env.pop("XDG_DATA_HOME", None)
@@ -483,6 +487,254 @@ def test_8_real_install():
     r = subprocess.run([sys.executable, "-I", ENTRY, "check"], env=env, capture_output=True, text=True, timeout=120)
     check("8 check says packages and ffmpeg are there", "packages: found" in r.stdout and "ffmpeg: found" in r.stdout,
           r.stdout + r.stderr)
+
+
+# Run by the environment's python: opens films and says what it saw, as JSON.
+DRIVER = r"""
+import hashlib, json, os, sys
+
+tool, work, films = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3], encoding="utf-8"))
+
+def load(name):
+    path = os.path.join(tool, name)
+    scope = {"__name__": name, "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+programs, render = load("programs.py"), load("render.py")
+browser = programs["find_browser"](programs["environment"]())
+seen = {"browser": str(browser)}
+asked = []
+Film = render["Film"]
+serve = Film.serve
+
+async def recorded(self, route):
+    asked.append(route.request.url)
+    await serve(self, route)
+
+Film.serve = recorded
+
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+def opened(name):
+    film = render["open_film"](films[name], browser)
+    if isinstance(film, render["Failure"]):
+        seen[name] = {"failure": film.message}
+        return None
+    seen[name] = {"total": film.total, "problems": film.problems, "warnings": film.warnings,
+                  "refused": film.refused}
+    return film
+
+def page(film, script):
+    return film.loop.run_until_complete(film.pages[0].evaluate(script))
+
+def draw(film, frame, name, kind="png"):
+    path = os.path.join(work, "%s.%s" % (name, kind))
+    result = film.draw(frame, path)
+    return result.message if result else digest(path)
+
+TITLE = ("(() => { const t = document.querySelector('.hero-title'), s = getComputedStyle(t.closest('.scene'));"
+         " return {text: t.textContent, visible: s.visibility, opacity: s.opacity}; })()")
+
+for name in ("en", "fr"):
+    film = opened(name)
+    if not film:
+        continue
+    out = seen[name]
+    out["first"], out["still"] = draw(film, 0, name + "0"), draw(film, 26, name + "26")
+    out["title"] = page(film, TITLE)
+    out["after"] = draw(film, 30, name + "30")
+    frames = [0, film.total - 1]
+    for scene in films[name]["scenes"]:
+        frames += [scene["start"] - 3, scene["start"] + 21, scene["start"] + scene["len"] // 2]
+    frames += [films[name]["scenes"][0]["start"] + n for n in (68, 83, 95, 153, 157)]
+    out["frames"] = frames
+    out["forwards"] = [draw(film, f, "a%d" % f) for f in sorted(frames)]
+    out["backwards"] = [draw(film, f, "b%d" % f) for f in sorted(frames, reverse=True)][::-1]
+    if name == "en":
+        folder = os.path.join(work, "range")
+        os.mkdir(folder)
+        some = list(range(100, 112)) + [5]
+        result = film.draw_range(some, folder)
+        out["range"] = result.message if result else sorted(os.listdir(folder))
+        out["pages"] = len(film.pages)
+        out["range_same"] = [digest(os.path.join(folder, "%06d.jpg" % (f + 1))) == draw(film, f, "one%d" % f, "jpg")
+                             for f in (111, 5, 100)]
+    film.close()
+
+del asked[:]
+film = opened("hostile")
+if film:
+    out = seen["hostile"]
+    out["texts"] = page(film, "Array.from(document.querySelectorAll('.fit'), (n) => n.textContent)")
+    out["said"] = page(film, "Array.from(document.querySelectorAll('.word'), (n) => n.textContent)")
+    for f in range(0, film.total, 25):
+        draw(film, f, "h%d" % f)
+    out["ran"] = page(film, "window.pwned || 0")
+    out["elements"] = page(film, "[document.querySelectorAll('img[src=x], b, iframe').length, "
+                                 "document.querySelectorAll('script').length, "
+                                 "document.querySelectorAll('[onerror], [onload], [onclick]').length]")
+    out["fetch"] = page(film, "fetch('https://example.com/').then(() => 'reached', () => 'refused')")
+    out["asked"] = list(asked)
+    # What the page's own policy lets through is still refused by the routing.
+    out["goto"] = page(film, "new Promise((done) => { const l = document.createElement('link'); "
+                             "l.rel = 'stylesheet'; l.href = 'other.css'; l.onload = () => done('reached'); "
+                             "l.onerror = () => done('refused'); document.head.appendChild(l); })")
+    out["refused_after"] = list(film.refused)
+    film.close()
+
+film = opened("broken")
+if film:
+    film.close()
+
+nowhere = programs["Browser"]("none", "path", os.path.join(work, "no-browser"), True)
+result = render["open_film"](films["en"], nowhere)
+seen["nowhere"] = result.message if isinstance(result, render["Failure"]) else "opened"
+print(json.dumps(seen))
+"""
+
+
+def film_of(board, language):
+    """window.FILM for a language of the fixture: a voice says about 17 characters a second."""
+    pictures = {name: "data:image/svg+xml;charset=utf-8," + urllib.parse.quote(svg)
+                for name, svg in board["pictures"][language].items()}
+    data = json.loads(json.dumps(board[language]))
+    start = 36
+    for scene in data["scenes"]:
+        at, phrases = start + 8, []
+        for text in scene.pop("lines"):
+            frames = round(len(text) * 30 / 17)
+            phrases.append({"from": at, "to": at + frames, "text": text})
+            at += frames + 12
+        length = max(at - start + 6, {"screen": 200, "terminal": 200, "chat": 165}.get(scene["kind"], 0))
+        for picture in scene.get("pictures", []):
+            picture["src"] = pictures[picture["src"][1:]]
+        scene.update(start=start, len=length, phrases=phrases)
+        start += length
+    data["total"] = start
+    return data
+
+
+HOSTILE = '<img src=x onerror="window.pwned=1"><b>'
+
+
+def hostile(data):
+    """The same film with markup and an event handler in every text."""
+    keys = {"title", "subtitle", "text", "note", "before", "after", "beforeLabel", "afterLabel", "from", "button",
+            "heading", "label", "suffix", "command", "tag", "link"}
+
+    def walk(value, key):
+        if isinstance(value, dict):
+            return {k: walk(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v, key) for v in value]
+        return HOSTILE if isinstance(value, str) and key in keys | {"side", "output"} else value
+
+    return walk(data, "")
+
+
+def broken():
+    """A film with what cannot be drawn: each is a problem that names its scene."""
+    def scene(start, kind, **fields):
+        return dict(fields, kind=kind, start=start, len=60, phrases=[])
+
+    scenes = [scene(36, "steps", steps=[{"title": "A very long title " * 8}]),
+              scene(96, "flow", boxes=[{"title": "x"}] * 6),
+              scene(156, "hologram"),
+              scene(216, "screen", pictures=[{"src": "https://example.com/a.png", "at": 0}]),
+              scene(276, "numbers", figures=[{"value": "many", "label": "\u4e2d"}]),
+              scene(336, "window")]
+    return {"lang": "en", "title": "Supercalifragilisticexpialidocious" * 3, "total": 396, "scenes": scenes}
+
+
+def real_environment():
+    """The environment installed from PyPI, once, with a browser that starts: (folder, variables)."""
+    home = installed[0] if installed else tempfile.mkdtemp(dir=TMP)
+    if not installed:
+        installed.append(home)
+    env = dict(os.environ, HOME=home)
+    env.pop("XDG_DATA_HOME", None)
+    r = subprocess.run([sys.executable, "-I", ENTRY, "install", "--yes"], env=env, capture_output=True, text=True,
+                       timeout=900)
+    check("9 an environment and a browser that starts", r.returncode == 0, (r.returncode, r.stdout, r.stderr))
+    folder = glob.glob(home + "/.local/share/ergana/demo-video/????????????")[0]
+    env.update(PLAYWRIGHT_BROWSERS_PATH=folder + "/browsers", XDG_CACHE_HOME=folder + "/cache")
+    return folder, env
+
+
+@group
+def test_9_film():
+    for name in ("Inter", "JetBrainsMono"):
+        check("9 %s.woff2 is under 120 KB, with its licence" % name,
+              os.path.getsize(os.path.join(TOOL, "film", name + ".woff2")) < 120000
+              and "SIL OPEN FONT LICENSE" in open(os.path.join(TOOL, "film", name + "-LICENSE.txt"),
+                                                  encoding="utf-8").read().upper())
+    with open(BOARD, encoding="utf-8") as f:
+        board = json.load(f)
+    films = {"en": film_of(board, "en"), "fr": film_of(board, "fr"), "broken": broken()}
+    films["hostile"] = hostile(films["en"])
+    folder, env = real_environment()
+    work = tempfile.mkdtemp(dir=TMP)
+    write(work + "/driver.py", DRIVER)
+    write(work + "/films.json", json.dumps(films))
+    r = subprocess.run([folder + "/bin/python", "-I", work + "/driver.py", TOOL, work, work + "/films.json"], env=env,
+                       capture_output=True, text=True, timeout=600)
+    check("9 the films are drawn", r.returncode == 0, (r.stdout, r.stderr))
+    if r.returncode:
+        return
+    seen = json.loads(r.stdout.strip().splitlines()[-1])
+    kinds = {"screen", "before-after", "steps", "flow", "window", "chat", "terminal", "numbers", "closing"}
+    for language in ("en", "fr"):
+        check("9 %s: the board holds every piece" % language,
+              {s["kind"] for s in films[language]["scenes"]} == kinds)
+        out = seen[language]
+        check("9 %s: no problem, no warning, nothing refused" % language,
+              "failure" not in out and not out["problems"] and not out["warnings"] and not out["refused"]
+              and out["total"] == films[language]["total"], out)
+        if "failure" in out:
+            continue
+        check("9 %s: the first frame is the title's still picture" % language,
+              out["first"] == out["still"] and len(out["first"]) == 64 and out["after"] != out["first"],
+              (out["first"], out["still"], out["after"]))
+        check("9 %s: the title is on the page, fully drawn" % language,
+              out["title"] == {"text": films[language]["title"], "visible": "visible", "opacity": "1"}, out["title"])
+        differ = [f for f, a, b in zip(sorted(out["frames"]), out["forwards"], out["backwards"])
+                  if a != b or len(a) != 64]
+        check("9 %s: the same moment twice, in any order, is the same picture" % language, not differ, differ)
+        check("9 %s: the moments differ from one another" % language,
+              len(set(out["forwards"])) == len(set(out["frames"])), len(set(out["forwards"])))
+    out = seen["en"]
+    check("9 a range is drawn by four pages, each frame as alone",
+          out["range"] == sorted("%06d.jpg" % (f + 1) for f in list(range(100, 112)) + [5]) and out["pages"] == 4
+          and out["range_same"] == [True, True, True], (out["range"], out["pages"], out["range_same"]))
+
+    out = seen["hostile"]
+    check("9 markup is shown as typed", "failure" not in out and out["texts"].count(HOSTILE) > 30
+          and "".join(films["hostile"]["scenes"][0]["phrases"][0]["text"].split()) in "".join(out["said"]), out)
+    check("9 nothing of it is run or made into an element",
+          out["ran"] == 0 and out["elements"] == [0, 1, 0], (out["ran"], out["elements"]))
+    check("9 the film asks only for its own files", out["asked"]
+          and all(url.startswith("http://film.invalid/") for url in out["asked"]), out["asked"])
+    check("9 the page reaches no network", out["fetch"] == "refused" and out["goto"] == "refused"
+          and out["refused_after"] == ["http://film.invalid/other.css"],
+          (out["fetch"], out["goto"], out["refused_after"]))
+
+    out = seen["broken"]
+    problems = "\n".join(out.get("problems", []))
+    for what in ("title: the title does not fit", "scene 1 (steps): the step 1 title does not fit",
+                 "scene 2 (flow): \"boxes\" holds 6 items", "scene 3 (hologram): unknown kind",
+                 "scene 4 (screen): picture 1 is not a data:image", "scene 5 (numbers): \"figures 1 value\"",
+                 "scene 6 (window): \"title\" is missing"):
+        check("9 a problem: " + what, what in problems, problems)
+    check("9 a character the typefaces lack is a warning, and printed",
+          len(out.get("warnings", [])) == 1 and "U+4E2D" in out["warnings"][0] and "U+4E2D" in r.stderr,
+          (out.get("warnings"), r.stderr))
+    check("9 the picture's address is never asked for", not out.get("refused"), out)
+    check("9 a browser that does not start is a returned failure", "cannot be opened" in seen["nowhere"],
+          seen["nowhere"])
 
 
 def main():
