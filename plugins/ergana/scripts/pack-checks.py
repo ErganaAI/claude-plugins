@@ -11,7 +11,7 @@ stdin:  {"top": the checkout the push is in, "session_top": the checkout of the 
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true}
-        (unparsed: an SQL check skipped pushed files its parser cannot read, such as another dialect's)
+        (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
@@ -56,7 +56,10 @@ runs out of the time left is `timed_out`; Squawk
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
-check `failed`.
+check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
+`unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
+on a statement of a table the same .sql file created before it (no IF NOT EXISTS; sql-engine.mjs's new_tables) are
+dropped: that table is empty and nobody else writes to it yet.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
@@ -1216,7 +1219,8 @@ def ruff_entries(data):
 
 def squawk_entries(data):
     """(entries, False) of Squawk's JSON list: (file, rule_name, line + 1, message, fatal, None) per entry (Squawk counts lines
-    from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing. None when the data
+    from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing: "file" for a
+    syntax error that names its file, which Squawk then left unread (it reports nothing else of it). None when the data
     is not that JSON."""
     if not isinstance(data, list):
         return None
@@ -1226,6 +1230,8 @@ def squawk_entries(data):
             continue
         rule = entry.get("rule_name")
         fatal = not isinstance(rule, str) or not rule or rule == "syntax-error"
+        if rule == "syntax-error" and isinstance(entry.get("file"), str) and entry["file"]:
+            fatal = "file"  # that file alone is unread
         line = entry.get("line")
         entries.append((entry.get("file"), None if fatal else rule,
                         line + 1 if isinstance(line, int) and not isinstance(line, bool) else None, entry.get("message"), fatal,
@@ -1243,7 +1249,8 @@ def names(item_id, message):
 
 
 def findings_of(kind, text, top, folder, rules, by_message=None):
-    """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
+    """(findings, fatal, not_linted, unread) of a tool's JSON output, or None when the output is not that kind's JSON;
+    unread holds the files a parse error of their own left unread, fatal is any other parse error. A finding is
     an entry with a rule id the filter keeps (judge caps them); one of a `by_message` rule (a rule several pack items
     share, which the project's own config may use too) only when its message names one of the rule's items, as the
     server files it. The file is repo-relative, and only when its real path is inside the checkout. Nothing else of the
@@ -1255,9 +1262,12 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
     if read is None:
         return None
     entries, not_linted = read
-    found, fatal = [], False
+    found, fatal, unread = [], False, set()
     for path, rule, line, message, is_fatal, end in entries:
-        fatal = fatal or is_fatal
+        if is_fatal == "file":
+            unread.add(path)
+        else:
+            fatal = fatal or is_fatal
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
@@ -1273,7 +1283,7 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
             if isinstance(end, int) and not isinstance(end, bool) and line < end <= 10000000:
                 item["_end"] = end  # for judge's split by changed lines: never leaves the script
         found.append(item)
-    return found, fatal, not_linted
+    return found, fatal, not_linted, unread
 
 
 def run_eslint(check, folder, top, files, deadline):
@@ -1320,10 +1330,13 @@ def ruff_unrun(check, tool, folder, files, deadline):
     return unrun, False
 
 
-def judge(check, code, out, err, top, folder, lines=None):
+def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, deadline=None):
     """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
     the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
-    count are those on changed lines, older and older_count the others; older is None when the lines are not known."""
+    count are those on changed lines, older and older_count the others; older is None when the lines are not known.
+    Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
+    judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
+    a table the same file created before it are dropped (new_table_spans, before `deadline`)."""
     def failed(found):
         found = found[:MAX_COUNT]
         if lines is None:
@@ -1348,12 +1361,59 @@ def judge(check, code, out, err, top, folder, lines=None):
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
     read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
-        found, fatal, not_linted = read
+        found, fatal, not_linted, unread = read
+        if unread and len(unread) < len(files) and notes is not None:  # some files read: they stand, the others are a note
+            notes.append("unparsed")
+        elif unread:
+            fatal = True
+        if found and check["tool"] == "squawk":
+            spans = new_table_spans(found, top, deadline)
+            found = [f for f in found if not on_new_table(f, spans)]
         if code == 1 and found:
             return failed(found)
         # a parse error is no pass; nothing linted is no tool
         return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0, None, 0
     return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0, None, 0
+
+
+#: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
+#: else yet): the PostgreSQL pack's idx-create-concurrently-production and alter-add-constraint-not-valid rule on a
+#: large live table. Squawk's own --assume-in-transaction exempts such tables too, but also one made by CREATE TABLE IF
+#: NOT EXISTS (which may be live) and it silences prefer-robust-stmts in every file.
+NEW_TABLE_RULES = ("require-concurrent-index-creation", "constraint-missing-not-valid")
+CREATES_TABLE = re.compile(r"\bcreate\b[^;]*?\btable\b", re.I)
+
+
+def new_table_spans(found, top, deadline):
+    """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
+    (sql-engine.mjs's new_tables), asked only for the files of NEW_TABLE_RULES findings that hold a CREATE ... TABLE.
+    Empty when the engine fails or runs out of time: every finding then stays."""
+    files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
+    wanted = []
+    for f in files:
+        try:
+            with open(os.path.join(top, f), "rb") as handle:
+                if CREATES_TABLE.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
+                    wanted.append(f)
+        except OSError:
+            pass
+    left = (deadline - time.monotonic()) if deadline is not None else 10.0
+    if not wanted or left < 0.05:
+        return {}
+    code, out, _err, timed_out, _cut = run(["node", ENGINE_SQL], top, min(left, 30.0),
+                                           json.dumps({"new_tables": wanted, "folder": top}).encode())
+    try:
+        spans = json.loads(out) if code == 0 and not timed_out else {}
+    except ValueError:
+        spans = {}
+    return spans if isinstance(spans, dict) else {}
+
+
+def on_new_table(finding, spans):
+    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new-table statements."""
+    line, mine = finding.get("line"), spans.get(finding.get("file"))
+    return finding.get("rule_id") in NEW_TABLE_RULES and isinstance(line, int) and isinstance(mine, list) and any(
+        isinstance(s, list) and len(s) == 2 and all(isinstance(n, int) for n in s) and s[0] <= line <= s[1] for s in mine)
 
 
 def clean(findings):
@@ -1627,7 +1687,7 @@ def run_all(payload):
                 exhausted = True
             else:
                 result["outcome"], result["findings"], result["finding_count"], older, older_count = judge(
-                    check, code, out, err, top, folder, lines)
+                    check, code, out, err, top, folder, lines, mine, notes, deadline)
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
                 if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":

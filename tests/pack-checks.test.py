@@ -1062,7 +1062,8 @@ for name, extra in {"args": {"args": ["--fix"]}, "path": {"path": "/tmp/squawk"}
     p, out = run_checks(tops, [squawk_check(**extra)])
     check("squawk: unknown fields run nothing: " + name, calls() == [] and out.get("results") == [] and "not_run" in out.get("notes", []),
           (calls(), out))
-for label, bad in {"a syntax-error entry": squawk_json(("syntax-error", "m.sql", 0, "missing select clause")),
+for label, bad in {"a syntax-error entry in every file": squawk_json(("syntax-error", "m.sql", 0, "missing select clause"),
+                                                                  ("syntax-error", "dir[1]/o*.sql", 0, "missing select clause")),
                    "an entry with no rule_name": json.dumps([{"file": "m.sql", "line": 0, "message": "x"}]),
                    "not JSON": "not json", "a JSON object": "{}"}.items():
     reset()
@@ -1074,6 +1075,23 @@ p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_jso
 r = (out.get("results") or [{}])[0]
 check("squawk: a finding beside a syntax error is failed, the syntax error not a finding",
       r.get("outcome") == "failed" and [f["rule_id"] for f in r["findings"]] == ["require-concurrent-index-creation"], r)
+# a file Squawk cannot parse (psql's :VAR) is skipped with the note `unparsed`; the push's other files stand
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("syntax-error", "m.sql", 0, "bad"))),
+                                                 "FAKE_RC": "0"})
+check("squawk: a syntax error in one of two files passes the other with the note unparsed, never a pass of that file alone",
+      [r["outcome"] for r in out.get("results", [])] == ["passed"] and "unparsed" in out.get("notes", []), out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("syntax-error", "m.sql", 0, "bad"),
+                    ("require-concurrent-index-creation", "dir[1]/o*.sql", 1, "blocks"))), "FAKE_RC": "1"})
+r = (out.get("results") or [{}])[0]
+check("squawk: a syntax error in one file keeps the other file's finding, with the note unparsed",
+      r.get("outcome") == "failed" and [f["file"] for f in r["findings"]] == ["web/dir[1]/o*.sql"] and "unparsed" in out.get("notes", []),
+      out)
+reset()
+p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(squawk_json(("require-concurrent-index-creation", "m.sql", 0, "b"))),
+                                                 "FAKE_RC": "1"})
+check("squawk: no note unparsed when every file parsed", "unparsed" not in out.get("notes", []), out)
 body = squawk_json(*[("require-concurrent-index-creation", f, 4, f) for f in ("sub/a.sql", os.path.join(tops, "web", "x.sql"),
                                                                            "/elsewhere/q.sql", "../../x.sql")])
 reset()
@@ -1118,8 +1136,47 @@ if TOOLS_OK:
     f = (r.get("findings") or [{}])[0]
     check("real Squawk: a file named a[1].sql is linted", r.get("outcome") == "failed" and f.get("file") == "web/a[1].sql", r)
     commit(tops2, {"web/a[1].sql": "select 1;\n", "web/m.sql": "selec 1 from;;\n"})
-    r = squawk_run(tops2)
-    check("real Squawk: SQL it cannot parse is error", r.get("outcome") == "error", r)
+    p, out = run_checks(tops2, [squawk_check()], path=REAL_PATH, budget=120)
+    check("real Squawk: SQL it cannot parse beside a file it can is the note unparsed, the other file passed",
+          [r["outcome"] for r in out.get("results", [])] == ["passed"] and "unparsed" in out.get("notes", []), out)
+
+    def squawk_repo(files):
+        top = new_repo()
+        os.symlink(os.path.join(TOOLS, "node_modules"), os.path.join(top, "web", "node_modules"))
+        write(os.path.join(top, ".gitignore"), "node_modules\n")
+        commit(top, {"web/" + k: v for k, v in files.items()})
+        return top
+
+    BOTH = ("require-concurrent-index-creation", "constraint-missing-not-valid")
+    r = squawk_run(squawk_repo({"m.sql": "selec 1 from;;\n"}))
+    check("real Squawk: SQL it cannot parse, alone in the push, is error", r.get("outcome") == "error", r)
+    GW = "CREATE TABLE :GRAPHILE_WORKER_SCHEMA.jobs (id bigint);\nCREATE INDEX i ON :GRAPHILE_WORKER_SCHEMA.jobs (id);\n"
+    p, out = run_checks(squawk_repo({"gw.sql": GW, "m.sql": "CREATE INDEX j ON old (b);\n"}), [squawk_check(rule_filter=BOTH)],
+                        path=REAL_PATH, budget=120)
+    r = (out.get("results") or [{}])[0]
+    check("real Squawk: psql placeholders in one file: that file unparsed, the other's true alarm kept",
+          r.get("outcome") == "failed" and [(f["file"], f["line"]) for f in r["findings"]] == [("web/m.sql", 1)]
+          and "unparsed" in out.get("notes", []), out)
+    NEW_TABLE = ("CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\nALTER TABLE t\n"
+                 "  ADD CONSTRAINT c FOREIGN KEY (b) REFERENCES u (id);\nCREATE INDEX j ON old (b);\n"
+                 "ALTER TABLE old ADD CONSTRAINT d CHECK (b > 0);\n")
+    r = squawk_run(squawk_repo({"m.sql": NEW_TABLE, "n.sql": "CREATE INDEX k ON t (b);\n"}), rule_filter=BOTH)
+    check("real Squawk: an index or a constraint on a table the same file created before is no finding; on an old "
+          "table, or one another file created, it stays",
+          r.get("outcome") == "failed" and sorted((f["file"], f["line"], f["rule_id"]) for f in r["findings"])
+          == [("web/m.sql", 5, "require-concurrent-index-creation"), ("web/m.sql", 6, "constraint-missing-not-valid"),
+              ("web/n.sql", 1, "require-concurrent-index-creation")], r)
+    r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}),
+                   rule_filter=BOTH)
+    check("real Squawk: only statements on new tables: passed", r.get("outcome") == "passed", r)
+    r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE IF NOT EXISTS t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}),
+                   rule_filter=BOTH)
+    check("real Squawk: CREATE TABLE IF NOT EXISTS keeps the alarm (the table may be live)",
+          r.get("outcome") == "failed" and [f["line"] for f in r["findings"]] == [2], r)
+    r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}), rule_filter=None)
+    check("real Squawk: Squawk's other rules on a new table are untouched (prefer-robust-stmts stays)",
+          "prefer-robust-stmts" in [f["rule_id"] for f in r.get("findings", [])]
+          and "require-concurrent-index-creation" not in [f["rule_id"] for f in r.get("findings", [])], r)
 
 # -- `folders` finds each pack's applies_to file: pyproject.toml for a Python pack, with and without tomllib ------------
 PY_PACK = {"pack": "fastapi", "applies_to": {"file": "pyproject.toml", "json_has_any": ["project.dependencies"],
