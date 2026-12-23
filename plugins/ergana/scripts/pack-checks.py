@@ -10,8 +10,9 @@
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
          "checks": the server's pack_checks, "budget": seconds the checks may take in all}
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
-         "changed_lines": bool, only when stdin has "lines": true}
-        (unparsed: an SQL check skipped pushed files its parser cannot read, such as another dialect's)
+         "changed_lines": bool, only when stdin has "lines": true,
+         "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
+        (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
@@ -44,7 +45,12 @@ the config's when it is empty), and the React, TypeScript and RGAA packs' `ergan
 (one that reads types only on files with a typed config); with an ESLint it cannot drive (no flat config, no ruleFilter, none in node_modules) the folder's package manager runs the command line
 and the `ergana/*` rules are not run. A rule that runs on no changed file (unknown, its plugin absent, never turned on)
 is `tool_missing`, unless the project's config turns it on only for files the push does not change (with a TypeScript
-config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; Ruff
+config, which the runner cannot read, a rule the config defines counts as run) or a parse error makes it `error`; beside
+findings it adds a `tool_missing` result for the same check and folder. A file ESLint cannot lint (a parse error, a file
+a typed config's type checker cannot find) is not checked, alone: when another file was linted, the check's outcome is
+the other files' and an `error` result for the same check and folder stands for the file, which `unchecked` names with
+ESLint's message (its absolute path made repo-relative), never a pass. Those two added results are dropped first when a
+report would pass the server's 200 results (fit_results); Ruff
 (ruff_json; `check --output-format json --no-fix --force-exclude`) from the project's own `.venv/bin/ruff`; when a Ruff check
 with a rule_filter passes, `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the changed files,
 the next file of the folder when Ruff excludes one, until every rule is found) lists the rules the project's configuration
@@ -56,7 +62,11 @@ runs out of the time left is `timed_out`; Squawk
 folder or a parent up to the checkout. Ruff and Squawk are never downloaded or installed: when the file is not there
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
-check `failed`.
+check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
+`unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
+on a statement of a table the same .sql file created before it (IF NOT EXISTS too; sql-engine.mjs's new_tables) are
+dropped: that table is empty and nobody else writes to it yet. Limit: a table CREATE TABLE IF NOT EXISTS met already
+there, live and full, loses its real finding.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
@@ -1216,7 +1226,8 @@ def ruff_entries(data):
 
 def squawk_entries(data):
     """(entries, False) of Squawk's JSON list: (file, rule_name, line + 1, message, fatal, None) per entry (Squawk counts lines
-    from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing. None when the data
+    from 0), fatal (and with no rule id, so never a finding) when the rule is syntax-error or missing: "file" for a
+    syntax error that names its file, which Squawk then left unread (it reports nothing else of it). None when the data
     is not that JSON."""
     if not isinstance(data, list):
         return None
@@ -1226,6 +1237,8 @@ def squawk_entries(data):
             continue
         rule = entry.get("rule_name")
         fatal = not isinstance(rule, str) or not rule or rule == "syntax-error"
+        if rule == "syntax-error" and isinstance(entry.get("file"), str) and entry["file"]:
+            fatal = "file"  # that file alone is unread
         line = entry.get("line")
         entries.append((entry.get("file"), None if fatal else rule,
                         line + 1 if isinstance(line, int) and not isinstance(line, bool) else None, entry.get("message"), fatal,
@@ -1243,7 +1256,8 @@ def names(item_id, message):
 
 
 def findings_of(kind, text, top, folder, rules, by_message=None):
-    """(findings, fatal, not_linted) of a tool's JSON output, or None when the output is not that kind's JSON. A finding is
+    """(findings, fatal, not_linted, unread) of a tool's JSON output, or None when the output is not that kind's JSON;
+    unread holds the files a parse error of their own left unread, fatal is any other parse error. A finding is
     an entry with a rule id the filter keeps (judge caps them); one of a `by_message` rule (a rule several pack items
     share, which the project's own config may use too) only when its message names one of the rule's items, as the
     server files it. The file is repo-relative, and only when its real path is inside the checkout. Nothing else of the
@@ -1255,9 +1269,12 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
     if read is None:
         return None
     entries, not_linted = read
-    found, fatal = [], False
+    found, fatal, unread = [], False, set()
     for path, rule, line, message, is_fatal, end in entries:
-        fatal = fatal or is_fatal
+        if is_fatal == "file":
+            unread.add(path)
+        else:
+            fatal = fatal or is_fatal
         if not isinstance(rule, str) or not rule or (rules and rule not in rules):
             continue
         item = {"rule_id": rule[:80], "message": (message if isinstance(message, str) else "")[:200]}
@@ -1273,14 +1290,75 @@ def findings_of(kind, text, top, folder, rules, by_message=None):
             if isinstance(end, int) and not isinstance(end, bool) and line < end <= 10000000:
                 item["_end"] = end  # for judge's split by changed lines: never leaves the script
         found.append(item)
-    return found, fatal, not_linted
+    return found, fatal, not_linted, unread
+
+
+NOT_ENABLED = re.compile(r"^rule not found or not enabled: (.+)$", re.M)
+#: The server's bound on one report's results (_RESULTS_MAX): a longer report is refused whole.
+MAX_RESULTS = 200
+
+
+def fit_results(results, notes):
+    """results within MAX_RESULTS, by dropping the extra ones (an error for a file not checked, a rule not run beside
+    findings), last first, never a judged one. An extra result carries "_of", the judged result it stands beside, and
+    for an error "_flipped", whether that result was an error before. Nothing dropped goes unseen: a result passed only
+    beside its dropped error is an error again, a dropped rule not run adds the not_run note. The marks are removed."""
+    for i in range(len(results) - 1, -1, -1):
+        if len(results) <= MAX_RESULTS:
+            break
+        extra = results[i]
+        if "_of" not in extra:
+            continue
+        del results[i]
+        if extra["outcome"] != "error":
+            notes.append("not_run")
+        elif extra["_flipped"]:
+            extra["_of"]["outcome"] = "error"
+    for result in results:
+        result.pop("_of", None)
+        result.pop("_flipped", None)
+    return results
+
+
+def eslint_unchecked(text, top, folder):
+    """(not checked, any checked) of ESLint's JSON: not checked lists {"file", "reason"} of each linted file with a fatal
+    message (a parse error, a file the type checker cannot find), the file repo-relative and its absolute path left out of
+    the reason; any checked is whether another linted file had none. ([], False) when the text is not that JSON."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [], False
+    unchecked, checked = [], False
+    for entry in data if isinstance(data, list) else []:
+        messages = entry.get("messages") if isinstance(entry, dict) else None
+        if not isinstance(messages, list):
+            continue
+        messages = [m for m in messages if isinstance(m, dict)]
+        if len(messages) == 1 and UNCONFIGURED in str(messages[0].get("message")):
+            continue  # not linted: eslint_entries leaves it out
+        fatal = next((m for m in messages if m.get("fatal") is True), None)
+        path = entry.get("filePath")
+        if fatal is None:
+            checked = True
+            continue
+        if not isinstance(path, str) or not path:
+            continue
+        real = os.path.realpath(path if os.path.isabs(path) else os.path.join(folder, path))
+        if not inside(real, top):
+            continue
+        rel = os.path.relpath(real, top).replace(os.sep, "/")
+        reason = str(fatal.get("message") or "").replace(path, rel).replace(real, rel)
+        unchecked.append({"file": rel, "reason": " ".join(reason.split())[:200]})
+    return unchecked, checked
 
 
 def run_eslint(check, folder, top, files, deadline):
     """(exit code, stdout, stderr, timed out, rules not run) of an ESLint check. With the project's ESLint installed
     (node_modules/.bin/eslint in the folder or a parent, or Yarn PnP's .pnp.cjs), pack-checks/eslint-run.mjs runs only
     the check's rules with it; it answers exit 3 when that ESLint has no flat config or ruleFilter, and the command line
-    runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run."""
+    runs instead, with the whole config, where the `ergana/*` rules (eslint-ergana.mjs) do not exist: they are not run.
+    Rules eslint-run.mjs ran on no file are not run too when its run has problems (exit 1); without (exit 2) judge
+    reads its stderr."""
     manager = manager_of(folder, top)
     pnp = manager == "yarn" and find_tool(top, folder, ".pnp.cjs", executable=False)
     lead = ["yarn", "node"] if pnp else ["node"] if find_tool(top, folder, os.path.join("node_modules", ".bin", "eslint")) \
@@ -1289,7 +1367,8 @@ def run_eslint(check, folder, top, files, deadline):
         code, out, err, timed_out, _cut = run(lead + [ESLINT_RUN, "--"] + files, folder, deadline - time.monotonic(),
                                         json.dumps({"rules": check["rules"]}).encode())
         if code != 3 or timed_out:
-            return code, out, err, timed_out, []
+            unrun = NOT_ENABLED.search(err) if code == 1 else None  # beside findings: exit 1, the rules on stderr
+            return code, out, err, timed_out, unrun.group(1).split() if unrun else []
     code, out, err, timed_out, _cut = run(command(check, manager, files), folder, deadline - time.monotonic())
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
@@ -1320,10 +1399,13 @@ def ruff_unrun(check, tool, folder, files, deadline):
     return unrun, False
 
 
-def judge(check, code, out, err, top, folder, lines=None):
+def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, deadline=None):
     """(outcome, findings, finding_count, older, older_count) of a finished run. The count is after the rule filter, before
     the cap. With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
-    count are those on changed lines, older and older_count the others; older is None when the lines are not known."""
+    count are those on changed lines, older and older_count the others; older is None when the lines are not known.
+    Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
+    judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
+    a table the same file created before it are dropped (new_table_spans, before `deadline`)."""
     def failed(found):
         found = found[:MAX_COUNT]
         if lines is None:
@@ -1348,12 +1430,60 @@ def judge(check, code, out, err, top, folder, lines=None):
         return ("tool_missing" if code == 2 and "tool_missing" in err else "error"), [], 0, None, 0
     read = findings_of(check["result"], out, top, folder, check["rules"], check["by_message"]) if code in (0, 1) else None
     if read is not None:
-        found, fatal, not_linted = read
+        found, fatal, not_linted, unread = read
+        if unread and len(unread) < len(files) and notes is not None:  # some files read: they stand, the others are a note
+            notes.append("unparsed")
+        elif unread:
+            fatal = True
+        if found and check["tool"] == "squawk":
+            spans = new_table_spans(found, top, deadline)
+            found = [f for f in found if not on_new_table(f, spans)]
         if code == 1 and found:
             return failed(found)
         # a parse error is no pass; nothing linted is no tool
         return ("error" if fatal else "tool_missing" if not_linted else "passed"), [], 0, None, 0
     return ("tool_missing" if MISSING.search(out + "\n" + err) else "error"), [], 0, None, 0
+
+
+#: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
+#: else yet): the PostgreSQL pack's idx-create-concurrently-production and alter-add-constraint-not-valid rule on a
+#: large live table. A table made by CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1
+#: true), so one that already existed, live and full, loses its real finding. Squawk's own --assume-in-transaction is
+#: not used: it silences prefer-robust-stmts in every file.
+NEW_TABLE_RULES = ("require-concurrent-index-creation", "constraint-missing-not-valid")
+CREATES_TABLE = re.compile(r"\bcreate\b[^;]*?\btable\b", re.I)
+
+
+def new_table_spans(found, top, deadline):
+    """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
+    (sql-engine.mjs's new_tables), asked only for the files of NEW_TABLE_RULES findings that hold a CREATE ... TABLE.
+    Empty when the engine fails or runs out of time: every finding then stays."""
+    files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
+    wanted = []
+    for f in files:
+        try:
+            with open(os.path.join(top, f), "rb") as handle:
+                if CREATES_TABLE.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
+                    wanted.append(f)
+        except OSError:
+            pass
+    left = (deadline - time.monotonic()) if deadline is not None else 10.0
+    if not wanted or left < 0.05:
+        return {}
+    code, out, _err, timed_out, _cut = run(["node", ENGINE_SQL], top, min(left, 30.0),
+                                           json.dumps({"new_tables": wanted, "folder": top}).encode())
+    try:
+        spans = json.loads(out) if code == 0 and not timed_out else {}
+    except ValueError:
+        spans = {}
+    return spans if isinstance(spans, dict) else {}
+
+
+def on_new_table(finding, spans):
+    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new-table statements."""
+    line, mine = finding.get("line"), spans.get(finding.get("file"))
+    return finding.get("rule_id") in NEW_TABLE_RULES and isinstance(line, int) and isinstance(mine, list) and any(
+        isinstance(s, list) and len(s) == 2 and all(isinstance(n, int) for n in s) and s[0] <= line <= s[1] for s in mine)
 
 
 def clean(findings):
@@ -1585,6 +1715,7 @@ def run_all(payload):
         return units
 
     sql_done = False
+    unchecked = []  # the files ESLint could not lint, across the checks
     # each check is planned as it comes, so a slow plan does not eat the first check's time; the sql checks all run in
     # one engine process, at the place of the first
     for check in valid_checks:
@@ -1617,7 +1748,7 @@ def run_all(payload):
                 continue
             pattern = check["kind"] == "pattern"
             given = json.dumps({"check_id": check["check_id"], "rule": check["rule"]}).encode() if pattern else None
-            unrun = []
+            unrun, more = [], []
             if check["tool"] == "eslint" and check["kind"] == "tool":
                 code, out, err, timed_out, unrun = run_eslint(check, folder, top, mine, deadline)
             else:
@@ -1627,7 +1758,7 @@ def run_all(payload):
                 exhausted = True
             else:
                 result["outcome"], result["findings"], result["finding_count"], older, older_count = judge(
-                    check, code, out, err, top, folder, lines)
+                    check, code, out, err, top, folder, lines, mine, notes, deadline)
                 if older is not None:
                     result["older"], result["older_count"] = older, older_count
                 if check["tool"] == "ruff" and check["rules"] and result["outcome"] == "passed":
@@ -1638,16 +1769,32 @@ def run_all(payload):
                         result.pop("older", None)
                         result.pop("older_count", None)
                         exhausted = True
+                if check["result"] == "eslint_json" and code in (0, 1):
+                    # a file ESLint could not lint is not checked, alone: the other files' outcome stands, and the
+                    # file's own result is an error, never a pass
+                    bad, checked = eslint_unchecked(out, top, folder)
+                    if bad and checked:
+                        flipped = result["outcome"] == "error"
+                        if flipped:
+                            result["outcome"] = "passed"
+                        more.append(dict(unit_result(check, name), outcome="error", _of=result, _flipped=flipped))
+                    unchecked += [u for u in bad if u not in unchecked]
                 if unrun and result["outcome"] == "passed":  # a rule that did not run never passes
                     result["outcome"] = "tool_missing"
+                elif unrun and result["outcome"] == "failed":  # nor goes unseen beside findings
+                    more.insert(0, dict(unit_result(check, name), outcome="tool_missing", _of=result))
                 if code is not None:
                     result["exit_code"] = code
             results.append(result)
+            results += more
             if exhausted:
                 break
         if exhausted:
             break
+    results = fit_results(results, notes)
     answer = {"results": results, "time_budget_exhausted": exhausted, "notes": list(dict.fromkeys(notes))}
+    if unchecked:
+        answer["unchecked"] = unchecked
     if payload.get("lines") is True:
         answer["changed_lines"] = lines is not None
     return answer

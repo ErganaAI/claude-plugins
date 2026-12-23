@@ -7,7 +7,7 @@ tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
 Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
 warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
 (pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript and RGAA packs' on their bench cases
-(unbound-method's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
+(the TypeScript pack's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
 import json
@@ -79,16 +79,21 @@ def change(top, rel, text):
     git(top, "commit", "-q", "-m", "change")
 
 
-def run_rules(top, rules, env=None):
+def run_answer(top, rules, env=None):
+    """pack-checks.py's whole answer for one ESLint check of `rules` on web/."""
     check_ = {"pack": "react", "check_id": "eslint-react", "kind": "tool", "tool": "eslint", "result": "eslint_json",
               "folders": ["web"], "rule_filter": rules}
     payload = {"top": top, "session_top": top, "checks": [check_], "budget": 120}
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=env or ENV, cwd=top, timeout=300)
     try:
-        return (json.loads(p.stdout).get("results") or [{}])[0]
+        return json.loads(p.stdout)
     except ValueError:
-        return {"error": p.stdout + p.stderr}
+        return {"results": [{"error": p.stdout + p.stderr}]}
+
+
+def run_rules(top, rules, env=None):
+    return (run_answer(top, rules, env).get("results") or [{}])[0]
 
 
 def found(r):
@@ -183,6 +188,11 @@ TS = ("import tseslint from 'typescript-eslint';\n"
       "export default tseslint.config(tseslint.configs.base, {files: ['**/*.ts', '**/*.tsx']%s});\n")
 TYPED = TS % ", languageOptions: {parserOptions: {projectService: true, tsconfigRootDir: import.meta.dirname}}"
 NON_NULL, UNBOUND = "ergana/no-non-null-assertion-on-values", "ergana/unbound-method-outside-expect"
+UNBOUND_FOUND = [("web/unbound-bad-class-expression.ts", 8), ("web/unbound-bad-component.tsx", 10),
+                 ("web/unbound-bad-generic.ts", 10), ("web/unbound-bad-generic.ts", 11), ("web/unbound-bad.ts", 10)]
+# React's types, as @types/react declares a ref: a field null until set that the project's code cannot remodel
+write(os.path.join(MODULES, "@types", "react", "index.d.ts"),
+      "export interface RefObject<T> {\n  current: T | null;\n}\nexport declare function useRef<T>(initial: null): RefObject<T>;\n")
 
 
 def ts_repo(config):
@@ -201,23 +211,27 @@ def found_in(r):
 
 typed = ts_repo(TYPED)
 r = run_rules(typed, [NON_NULL])
-check("no-non-null-assertion-on-values: a field read through names fails (.ts, .tsx), its 6 edge cases and good pass",
-      r.get("outcome") == "failed" and found_in(r) == [("web/non-null-bad-component.tsx", 7), ("web/non-null-bad.ts", 9),
-                                                        ("web/non-null-bad.ts", 11)], r)
+check("no-non-null-assertion-on-values: a field a variant may lack fails (optional, | undefined, the project's own"
+      " | null, a constrained type parameter, .tsx), its 8 edge cases (a React ref's current, DOM values) and good pass",
+      r.get("outcome") == "failed" and found_in(r) == [
+          ("web/non-null-bad-component.tsx", 7), ("web/non-null-bad-null.ts", 5), ("web/non-null-bad-null.ts", 10),
+          ("web/non-null-bad-null.ts", 13), ("web/non-null-bad-undefined.ts", 8), ("web/non-null-bad.ts", 9),
+          ("web/non-null-bad.ts", 11)], r)
 r = run_rules(typed, [UNBOUND])
-check("unbound-method-outside-expect: a detached method fails (.ts, .tsx), expect() and reattached cases and good pass",
-      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+check("unbound-method-outside-expect: a detached class method fails (.ts, .tsx, generic, class expression, destructured), expect(),"
+      " reattached, props and object-literal methods and good pass",
+      r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
 r = run_rules(typed, [NON_NULL, UNBOUND, "@typescript-eslint/no-explicit-any"])
 check("both wrappers in one check beside an upstream rule: both findings",
-      r.get("outcome") == "failed" and len(found_in(r)) == 5, r)
+      r.get("outcome") == "failed" and len(found_in(r)) == 12, r)
 
 untyped = ts_repo(TS % "")
 r = run_rules(untyped, [UNBOUND])
 check("unbound-method-outside-expect without a typed config is not run (tool_missing), never passed nor a crash",
       r.get("outcome") == "tool_missing", r)
 r = run_rules(untyped, [NON_NULL])
-check("no-non-null-assertion-on-values reads no types: it runs without a typed config",
-      r.get("outcome") == "failed" and len(found_in(r)) == 3, r)
+check("no-non-null-assertion-on-values without a typed config is not run (tool_missing): names alone cannot tell a"
+      " ref's current or a DOM value from a variant's field", r.get("outcome") == "tool_missing", r)
 
 
 # typescript-eslint scoped to TypeScript files, its parserOptions on every file: a .js file (espree) gets no types
@@ -227,7 +241,35 @@ mixed = ts_repo("import tseslint from 'typescript-eslint';\n"
 change(mixed, "web/a.js", "const o = {m() { return this; }};\nexport const f = o.m;\n")
 r = run_rules(mixed, [UNBOUND])
 check("unbound-method-outside-expect runs on the typed .ts files only: a .js file under typed parserOptions is no crash",
-      r.get("outcome") == "failed" and found_in(r) == [("web/unbound-bad-component.tsx", 10), ("web/unbound-bad.ts", 10)], r)
+      r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
+
+# A typed config whose tsconfig leaves the tests out: the type checker cannot find the test file. Only that file is not
+# checked (an error result beside the others', never passed, its reason in `unchecked`); the other files get every rule.
+TESTS_OUT = TSCONFIG.replace('"include": ["**/*.ts", "**/*.tsx"]', '"include": ["**/*.ts", "**/*.tsx"], "exclude": ["test"]')
+outside = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": TYPED, "web/tsconfig.json": TESTS_OUT})
+change(outside, "web/test/b.test.ts", "class D {\n  m() { return this; }\n}\nexport const g = new D().m;\n")
+change(outside, "web/a.ts", "export const a = 1;\n")
+answer = run_answer(outside, [UNBOUND])
+outcomes = [r.get("outcome") for r in answer.get("results", [])]
+unchecked = answer.get("unchecked") or []
+check("a file the type checker cannot find is not checked (error, never passed), the other files pass",
+      outcomes == ["passed", "error"] and [u.get("file") for u in unchecked] == ["web/test/b.test.ts"]
+      and "not found by the project service" in unchecked[0].get("reason", "") and TMP not in json.dumps(unchecked), answer)
+change(outside, "web/a.ts", "class C {\n  m() { return this; }\n}\nexport const f = new C().m;\n")
+answer = run_answer(outside, [UNBOUND])
+results = answer.get("results", [])
+check("beside it, the other files' findings still fail the check, and the file is still not checked",
+      [r.get("outcome") for r in results] == ["failed", "error"] and found_in(results[0]) == [("web/a.ts", 4)]
+      and [u.get("file") for u in answer.get("unchecked") or []] == ["web/test/b.test.ts"], answer)
+
+# A typed rule skipped for want of type information is not run, beside another rule's findings as when the run passes
+any_rule = ts_repo(TS % ", rules: {'@typescript-eslint/no-explicit-any': 'error'}")
+change(any_rule, "web/z.ts", "export const z: any = 1;\n")
+results = run_answer(any_rule, [UNBOUND, "@typescript-eslint/no-explicit-any"]).get("results", [])
+check("unbound-method-outside-expect without a typed config is not run (tool_missing) beside another rule's findings",
+      [r.get("outcome") for r in results] == ["failed", "tool_missing"]
+      and ("web/z.ts", 1) in found_in(results[0]), results)
+
 
 def without(*left_out):
     def node_modules(nm):

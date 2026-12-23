@@ -837,11 +837,71 @@ function check(input, files) {
   return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err };
 }
 
+// The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
+// written by anyone but this file: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops Squawk's
+// require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after CREATE TABLE
+// (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH PARTITION of
+// another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL folds them:
+// schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that shares a line
+// with an index or ALTER TABLE on another table is left out: that statement's finding stays.
+// ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
+// existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
+function newTableSpans(f) {
+  const made = new Set();
+  const key = (schema, name) => JSON.stringify([schema || "", name]);
+  const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
+  const spans = [];
+  const others = [];
+  for (const raw of f.roots) {
+    const [type, s] = Object.entries(raw.stmt || {})[0] || [];
+    if (type === "CreateStmt") made.add(of(s.relation));
+    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.add(of(s.into && s.into.rel));
+    else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
+      for (const o of s.objects || []) {
+        const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);
+        made.delete(key(parts.length > 1 ? parts[parts.length - 2] : "", parts[parts.length - 1]));
+      }
+    } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
+      const was = of(s.relation);
+      const now = key(s.relation && s.relation.schemaname, s.newname);
+      if (made.delete(was)) made.add(now);
+      else made.delete(now);
+    } else if (type === "VariableSetStmt" && s.name === "search_path") {
+      for (const k of [...made]) if (JSON.parse(k)[0] === "") made.delete(k);
+    } else if ((type === "IndexStmt" || type === "AlterTableStmt") && made.has(of(s.relation))) {
+      const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
+        && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
+      if (attach) made.delete(of(s.relation));
+      (attach ? others : spans).push([f.lines.get(raw), f.ends.get(raw)]);
+    } else if (type === "IndexStmt" || type === "AlterTableStmt") others.push([f.lines.get(raw), f.ends.get(raw)]);
+  }
+  return spans.filter(([a, b]) => !others.some(([c, d]) => c <= b && a <= d));
+}
+
 let input;
 try {
   input = JSON.parse(fs.readFileSync(0, "utf8"));
 } catch {
   fail("error: no rule on stdin");
+}
+if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
+  // stdin {"new_tables": [file...], "folder": <absolute>}: stdout {file: [[first line, last line]...]} for each .sql
+  // file of the folder that parses and has statements on its own new tables (newTableSpans). Exit 0.
+  let spans = {};
+  try {
+    enter(input.folder);
+    for (const file of input.new_tables) {
+      const real = typeof file === "string" ? realOrNull(path.resolve(input.folder, file)) : null;
+      if (!real || dotted(real) || !real.endsWith(".sql")) continue;
+      const f = info(real);
+      const found = f ? newTableSpans(f) : [];
+      if (found.length) spans[file] = found;
+    }
+  } catch {
+    spans = {}; // a limit or a parser failure: no span, so every finding stays
+  }
+  fs.writeSync(1, JSON.stringify(spans) + "\n");
+  process.exit(0);
 }
 if (input && Array.isArray(input.jobs)) {
   // A push's SQL checks, one process for all (the parser starts once): stdin {"jobs": [{check_id, rule, folder,

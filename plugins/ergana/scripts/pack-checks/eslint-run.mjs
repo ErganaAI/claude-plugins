@@ -4,10 +4,10 @@
 //
 // stdin:  {"rules": the check's rule_filter}. An empty list runs the whole config, as the command line did.
 // stdout: ESLint's JSON (`--format json`), without the files' sources.
-// exit:   0 no problem; 1 an error or a warning (the command line's --max-warnings 0); 2 a failure, or "rule not
-//         found or not enabled: <ids>" on stderr when no rule of the list reported anything and some of them ran on
-//         no file (pack-checks.py reads it as a rule that did not run); 3 this ESLint has no flat config or no
-//         ruleFilter: pack-checks.py runs the command line instead.
+// exit:   0 no problem; 1 an error or a warning (the command line's --max-warnings 0); 2 a failure; 3 this ESLint has
+//         no flat config or no ruleFilter: pack-checks.py runs the command line instead. When rules of the list ran
+//         on no file, "rule not found or not enabled: <ids>" goes to stderr (pack-checks.py reads it as rules that did
+//         not run), with exit 1 when the run has problems (another rule's findings, a file that failed to parse), else 2.
 //
 // A listed rule that ran on no file (ESLint calls ruleFilter only for the rules a file's config turns on) is not run,
 // unless every linted file failed to parse (that stays an error), the rule is on for a linted file that failed to parse,
@@ -21,8 +21,9 @@
 // from stdin. When the list names `ergana/*` rules, the wrappers of eslint-ergana.mjs are added on top of the project's
 // config, built from the react-hooks, @eslint-react, @typescript-eslint and jsx-a11y plugins the config registers (else
 // the folder's own), and ESLint's builtin rules; a wrapper whose upstream rule is absent is not built, and so is reported
-// not found. A wrapper that reads types (ergana/unbound-method-outside-expect) is built only when a changed file's
-// config is typed (parserOptions.projectService or project), and turned on for those files only.
+// not found. A wrapper that reads types (ergana/unbound-method-outside-expect, ergana/no-non-null-assertion-on-values) is
+// built only when a changed file's config is typed (parserOptions.projectService or project), and turned on for those
+// files only.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -138,15 +139,13 @@ async function main() {
   }
   const results = await eslint.lintFiles(files);
   let problems = 0;
-  let kept = 0;
   for (const r of results) {
     delete r.source;
     problems += r.errorCount + r.warningCount;
-    kept += r.messages.filter((m) => want.has(m.ruleId)).length;
   }
   process.stdout.write(JSON.stringify(results));
   // with no changed JavaScript file the config lints (a .vue or .css push), no ergana/* rule had a file in its scope
-  let missing = want.size && !kept ? wanted.filter((id) => !seen.has(id) && (targets.size || !id.startsWith("ergana/"))) : [];
+  let missing = want.size ? wanted.filter((id) => !seen.has(id) && (targets.size || !id.startsWith("ergana/"))) : [];
   const linted = [];
   for (const r of missing.length ? results : []) {
     const config = await eslint.calculateConfigForFile(r.filePath);
@@ -160,7 +159,7 @@ async function main() {
       : missing.filter((id) => !linted.some((l) => defined(l.config, id)));
     if (missing.length) {
       process.stderr.write(`rule not found or not enabled: ${missing.join(" ")}\n`);
-      return 2;
+      return problems ? 1 : 2;
     }
   }
   return problems ? 1 : 0;
