@@ -7,6 +7,7 @@ HOME:
 """
 import atexit
 import importlib.util
+import hashlib
 import json
 import os
 import shutil
@@ -1018,6 +1019,26 @@ if RUFF_OK:
     check("real Ruff, rule_filter: an excluded file first in its folder does not hide the folder's next file: passed",
           r.get("outcome") == "passed", r)
 
+    # the files a result names as checked: those Ruff lints with every rule of the filter (server#3792)
+    def names(r, *paths):
+        return r.get("checked_files", []) == sorted(hashlib.sha256(p.encode()).hexdigest() for p in paths)
+
+    config = {"api/pyproject.toml": lint('select = ["FAST"]', 'per-file-ignores = {"x/*" = ["S101"]}').replace(
+        "[tool.ruff.lint]", '[tool.ruff]\nextend-exclude = ["gen"]\n\n[tool.ruff.lint]'),
+        "api/sub/ruff.toml": '[lint]\nselect = ["E"]\n',
+        "api/ign/ruff.toml": '[lint]\nselect = ["FAST"]\nper-file-ignores = {"i.py" = ["FAST002"]}\n',
+        "api/lintex/ruff.toml": '[lint]\nselect = ["FAST"]\nexclude = ["l.py"]\n'}
+    files = {"api/ok.py": ANNOTATED, "api/gen/g.py": "g = 1\n", "api/sub/s.py": "s = 1\n", "api/ign/i.py": FASTIC,
+             "api/lintex/l.py": FASTIC, "api/quiet.py": "import os  # noqa\n"}
+    topc = ruff_repo(config, files)
+    r = filtered_run(topc)
+    check("real Ruff, checked files: none excluded, without the rule, ignored per file or with a noqa",
+          r.get("outcome") == "passed" and names(r, "api/ok.py"), r)
+    commit(topc, {"api/routes.py": FASTIC, "api/broken.py": "def broken(:\n"})
+    r = filtered_run(topc)
+    check("real Ruff, checked files: on a failure too, a file with a syntax error left out", r.get("outcome") == "failed"
+          and r["findings"][0]["file"] == "api/routes.py" and names(r, "api/ok.py", "api/routes.py"), r)
+
 # -- Squawk: runs only when the project has node_modules/.bin/squawk ----------------------------------------------------
 def squawk_check(folders=("web",), rule_filter=("require-concurrent-index-creation",), **extra):
     c = {"pack": "postgres", "check_id": "squawk", "kind": "tool", "tool": "squawk", "result": "squawk_json",
@@ -1734,8 +1755,6 @@ check("the same advisory line from two reports is shown once, both contexts reac
       and out.get("hookSpecificOutput", {}).get("additionalContext") == "- x\n\n- x", p.stdout)
 
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
-import hashlib  # noqa: E402
-
 with open(os.path.join(SCRIPTS, "pack-checks", "vendor", "babel-parser.cjs"), "rb") as f:
     check("vendored parser: babel-parser.cjs is @babel/parser 7.29.19's lib/index.js", hashlib.sha256(f.read()).hexdigest()
           == "3a241d43b5ab6f6a4a1cba77e79ffc47f579184b18f8c8fe41457cbd0fd1d796")

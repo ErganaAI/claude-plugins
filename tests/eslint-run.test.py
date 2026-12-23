@@ -10,6 +10,7 @@ warning fails; an eslint-disable comment for a rule that does not run is no find
 (the TypeScript pack's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -79,10 +80,10 @@ def change(top, rel, text):
     git(top, "commit", "-q", "-m", "change")
 
 
-def run_answer(top, rules, env=None):
+def run_answer(top, rules, env=None, **more):
     """pack-checks.py's whole answer for one ESLint check of `rules` on web/."""
     check_ = {"pack": "react", "check_id": "eslint-react", "kind": "tool", "tool": "eslint", "result": "eslint_json",
-              "folders": ["web"], "rule_filter": rules}
+              "folders": ["web"], "rule_filter": rules, **more}
     payload = {"top": top, "session_top": top, "checks": [check_], "budget": 120}
     p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(payload), capture_output=True, text=True,
                        env=env or ENV, cwd=top, timeout=300)
@@ -384,11 +385,51 @@ def old_eslint(nm):
     os.symlink(os.path.join(MODULES, ".bin", "eslint"), os.path.join(nm, ".bin", "eslint"))
 
 
+# -- the files a result names as checked (tests/checked-files.test.py has the other engines) ---------------------------
+def names(r, *paths):
+    return r.get("checked_files", []) == sorted(hashlib.sha256(p.encode()).hexdigest() for p in paths)
+
+
+some = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": (
+    "export default [{ignores: ['ignored.js']}, {files: ['**/*.js'], rules: {eqeqeq: 'error'}},\n"
+    "  {files: ['off.js'], rules: {eqeqeq: 'off'}}, {files: ['a.js'], rules: {'no-console': 'warn'}}]\n")})
+for rel in ("a", "b", "off", "ignored"):
+    write(os.path.join(some, "web", rel + ".js"), "export const x = 1;\n")
+write(os.path.join(some, "web", "says.js"), "/* eslint eqeqeq: 0 */\nexport const x = 1;\n")
+change(some, "web/bad.js", "export const x = 1 == 2;\n")
+r = run_rules(some, ["eqeqeq"])
+check("checked files: those with the rule on, not one that turns it off, in the config or a comment, nor an ignored one",
+      r.get("outcome") == "failed" and r["findings"][0].get("file") == "web/bad.js"
+      and names(r, "web/a.js", "web/b.js", "web/bad.js"), r)
+r = run_rules(some, ["eqeqeq", "no-console"])
+check("checked files: only those with every rule of the check on", names(r, "web/a.js"), r)
+r = run_rules(some, ["eqeqeq", "no-such-rule"])
+check("checked files: none, on the failure either, when a rule did not run", r.get("outcome") == "failed" and names(r), r)
+change(some, "web/b.js", "const = ;\n")
+answer = run_answer(some, ["eqeqeq"])["results"]
+check("checked files: a file ESLint cannot parse is left out, its own error result names none",
+      [x["outcome"] for x in answer] == ["failed", "error"] and names(answer[0], "web/a.js", "web/bad.js")
+      and names(answer[1]), answer)
+r = run_rules(some, [])
+check("checked files: none when the check runs the whole config", names(r), r)
+r = (run_answer(some, ["eqeqeq"], by_message={"eqeqeq": ["item-a"]}).get("results") or [{}])[0]
+check("checked files: none for a rule split by message, whose config may no longer hold one of them",
+      r.get("outcome") == "passed" and names(r), r)
+change(some, "web/ok.tsx", "export const A = () => <p className=\"x\" />;\n")
+change(some, "web/broken.tsx", "export const A = () => <p className=\"x\" ;\n")
+coded = {"pack": "tw", "check_id": "tw", "kind": "coded", "name": "tailwind-transform-none-reset", "result": "exit_code",
+         "folders": ["web"]}
+p = subprocess.run([sys.executable, "-I", CHECKS], input=json.dumps(
+    {"top": some, "session_top": some, "checks": [coded], "budget": 120}), capture_output=True, text=True, env=ENV, cwd=some)
+r = json.loads(p.stdout)["results"][0]
+read = [hashlib.sha256(("web/%s.tsx" % n).encode()).hexdigest() in r.get("checked_files", []) for n in ("ok", "broken")]
+check("checked files: a coded check leaves out a file TypeScript finds a syntax error in", read == [True, False], r)
+
 old = repo(old_eslint)
 change(old, "web/a.js", "const unused = 1;\nconsole.log(1 == 2);\n")
 r = run_rules(old, ["eqeqeq"])
 check("an ESLint without flat config falls back to the CLI call, same findings",
-      r.get("outcome") == "failed" and found(r) == [("eqeqeq", 2)], r)
+      r.get("outcome") == "failed" and found(r) == [("eqeqeq", 2)] and names(r), r)
 change(old, "web/a.js", "export const a = 1;\n")
 r = run_rules(old, ["eqeqeq", "ergana/array-callback-return-map"])
 check("on the CLI fallback an ergana/* rule is not run, never passed", r.get("outcome") == "tool_missing", r)

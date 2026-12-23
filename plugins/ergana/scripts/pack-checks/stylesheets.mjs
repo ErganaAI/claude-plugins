@@ -64,10 +64,17 @@ function styleBlocks(text, tick) {
       continue;
     }
     const end = lower.indexOf(">", open);
-    if (end === -1) break;
+    if (end === -1) {
+      out.partial = true;
+      break;
+    }
     let close = lower.indexOf("</style", end);
     while (close !== -1 && lower.charAt(close + 7) !== ">" && !blank(lower.charAt(close + 7))) close = lower.indexOf("</style", close + 7);
-    if (close === -1) break;
+    if (close === -1) {
+      out.partial = true;
+      break;
+    }
+    out.partial ||= /\ssrc\s*=/.test(lower.slice(open + 6, end));
     for (let i = counted; i < end; i++) if (text.charCodeAt(i) === 10) line += 1;
     counted = end;
     out.push({ text: text.slice(end + 1, close), line, lang: langOf(lower.slice(open + 6, end)) });
@@ -99,15 +106,20 @@ function langOf(attrs) {
   return lang;
 }
 
-// The stylesheets of a file: [{root, lang, offset}] (offset: the lines before its first), or null when one the
+// The stylesheets of a file: [{root, lang, offset}] (offset: the lines before its first; `partial` on the list when a
+// style block was not read: another language, a src, no closing tag), or null when one the
 // engine reads cannot be parsed (the parser's error, which quotes the stylesheet, is dropped here).
 export function sheets(file, text, tick) {
   const ext = path.extname(file).slice(1);
   const blocks = ext === "vue" ? styleBlocks(text, tick) : [{ text, line: 1, lang: ext }];
   const out = [];
+  out.partial = Boolean(blocks.partial);
   for (const b of blocks) {
     const parser = Object.hasOwn(PARSER, b.lang) ? PARSER[b.lang] : null;
-    if (!parser) continue;
+    if (!parser) {
+      out.partial = true;
+      continue;
+    }
     if (parser === "scss" && b.text.length > MAX_SCSS) return null;
     tick();
     try {
@@ -363,6 +375,7 @@ export function run(rule, files, env) {
   const where = (rule.where || []).map((p) => predicate(p, env));
   const match = query(rule.report.node, env.tick);
   const results = [];
+  const judged = new Set();
   let unparsed = 0;
   for (const real of files) {
     const text = env.read(real, READ);
@@ -371,6 +384,7 @@ export function run(rule, files, env) {
       unparsed += 1;
       continue;
     }
+    if (!list.partial) judged.add(real);
     const lines = [];
     for (const s of list) {
       if (!where.every((p) => p(real, s))) continue;
@@ -382,5 +396,5 @@ export function run(rule, files, env) {
     }
     if (lines.length) results.push({ filePath: real, messages: lines.map((line) => ({ ruleId: null, severity: 2, line })) });
   }
-  return { results, unparsed };
+  return { results, unparsed, judged };
 }

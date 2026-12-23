@@ -228,7 +228,7 @@ function pyLiterals(root, text, tick) {
   return found;
 }
 
-// The SQL literals of a file's text, as { literals } in source order, or { literals: [], failed: true } when its JS,
+// The SQL literals of a file's text, as { literals } in source order (`partial`: some of a JS, TS or Vue file was not read), or { literals: [], failed: true } when its JS,
 // TS, Vue or Python cannot be parsed, or a lexed language's file has a string or comment never closed. `tick` counts the nodes visited (it throws the run's Limit).
 export function sqlStrings(text, file, tick = () => {}) {
   const js = JS_FILE.test(file);
@@ -245,7 +245,7 @@ export function sqlStrings(text, file, tick = () => {}) {
     if (js || vue) {
       // a .vue file: its script blocks and template expressions, at their lines in the file
       const ast = vue ? { program: vueProgram(text, file, babel) } : parseJs(text, file);
-      return ast ? { literals: jsLiterals(ast, tick) } : { literals: [], failed: true };
+      return ast ? { literals: jsLiterals(ast, tick), partial: ast.program.partial } : { literals: [], failed: true };
     }
     const tree = python.parse(text, tick, (reason) => {
       throw new Limit(reason);

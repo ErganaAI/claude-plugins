@@ -18,6 +18,10 @@ export const finish = (text, code) => {
   process.stdout.write(text, () => process.exit(code));
 };
 
+// The line pack-checks.py reads the judged files from (its CHECKED): their places in the file arguments. A file the
+// engine could not read whole is left out.
+export const checkedLine = (indexes) => "checked: " + JSON.stringify(indexes) + "\n";
+
 // Folders a folder walk never enters.
 export const SKIP = new Set(["node_modules", ".next", ".git", "dist", "build", "out", "coverage", ".vercel", ".turbo"]);
 // The node budget; ERGANA_PATTERN_LIMITS may only lower it (the tests do: pack-checks.py passes no ERGANA_* variable).

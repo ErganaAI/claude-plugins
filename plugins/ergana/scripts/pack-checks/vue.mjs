@@ -52,17 +52,19 @@ function decode(text) {
 
 export function vueProgram(text, file, babel) {
   const html = file.endsWith(".html");
+  let partial = false; // whether some of the file was not read: a syntax error, a block in another language or file
   const root = parseTemplate(text, { parseMode: html ? "html" : "sfc", decodeEntities: (s) => s, comments: false,
-    onError: () => {}, onWarn: () => {} });
+    onError: () => (partial = true), onWarn: () => {} });
   const scripts = [];
   const styles = [];
 
   // Babel at the block's own place in the file, so lines are the file's; its directives are the program's.
   const directives = [];
   const parseScript = (node, plugins) => {
-    const program = babel.parse(node.content, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
+    const { program, errors } = babel.parse(node.content, { sourceType: "module", errorRecovery: true, allowReturnOutsideFunction: true,
       allowImportExportEverywhere: true, allowUndeclaredExports: true, plugins, startLine: node.loc.start.line,
-      startColumn: node.loc.start.column - 1 }).program;
+      startColumn: node.loc.start.column - 1 });
+    partial ||= errors.length > 0;
     directives.push(...program.directives);
     return program.body;
   };
@@ -85,6 +87,7 @@ export function vueProgram(text, file, babel) {
         if (error instanceof RangeError) throw error;
       }
     }
+    partial = true;
     return empty(line);
   };
   const container = (exp, line, handler = false) => ({ type: "JSXExpressionContainer", loc: loc(line),
@@ -113,6 +116,8 @@ export function vueProgram(text, file, babel) {
     const inner = el.children[0];
     if (STYLE_LANGS.has(lang) && !attrOf(el, "src") && inner && inner.type === TEXT) {
       cssElements(inner.content, inner.loc.start.line, scoped, lang, styles);
+    } else if (attrOf(el, "src") || inner) {
+      partial = true;
     }
   };
 
@@ -121,11 +126,15 @@ export function vueProgram(text, file, babel) {
     const inner = el.children[0];
     const type = attrOf(el, "type");
     if (attrOf(el, "src") || !HTML_SCRIPT_TYPES.has(type && type.value ? type.value.content.toLowerCase() : undefined)
-        || !inner || inner.type !== TEXT) return;
+        || !inner || inner.type !== TEXT) {
+      partial ||= Boolean(inner) && !/json$/i.test(type?.value?.content || ""); // JSON is data
+      return;
+    }
     try {
       scripts.push(...parseScript(inner, WITH_JSX));
     } catch (error) {
       if (error instanceof RangeError) throw error;
+      partial = true;
     }
   };
 
@@ -142,6 +151,7 @@ export function vueProgram(text, file, babel) {
         open = mark[0][0] === "{";
         skip = true;
       }
+      partial ||= skip;
       if (skip) continue;
       const a = attribute(p);
       if (a) kept.push(a);
@@ -172,18 +182,22 @@ export function vueProgram(text, file, babel) {
     for (const block of root.children) {
       if (block.type !== ELEMENT) continue;
       const lang = langOf(block);
+      const src = Boolean(attrOf(block, "src"));
       if (block.tag === "template" && (lang === undefined || lang === "html")) {
         templates.push({ type: "VueTemplate", children: children(block.children), loc: loc(block.loc.start.line) });
-      } else if (block.tag === "script" && SCRIPT_LANGS.has(lang) && !attrOf(block, "src") && block.children[0]) {
+        partial ||= src;
+      } else if (block.tag === "script" && SCRIPT_LANGS.has(lang) && !src && block.children[0]) {
         scripts.push(...parseScript(block.children[0], SCRIPT_LANGS.get(lang)));
       } else if (block.tag === "style") {
         style(block, Boolean(attrOf(block, "scoped")));
+      } else if ((block.tag === "template" || block.tag === "script") && (src || block.children.length)) {
+        partial = true;
       }
     }
   }
   // In the file's order, so `once` reports the first match and findings come by line.
   const body = [...scripts, ...templates, ...styles].sort((a, b) => a.loc.start.line - b.loc.start.line);
-  return { type: "Program", body, directives, sourceType: "module", loc: loc(1) };
+  return { type: "Program", body, directives, partial, sourceType: "module", loc: loc(1) };
 }
 
 // ---- style blocks: element selectors, on lib/tailwind4.mjs's stylesheet reader ----
