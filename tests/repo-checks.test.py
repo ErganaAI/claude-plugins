@@ -1042,7 +1042,9 @@ class Commit(unittest.TestCase):
                 "cd - && git commit -m x", "sudo git commit -m x", "sudo -u bob git -C /tmp commit -m x",
                 "echo a | xargs -I {} git commit -m {}", 'timeout "$T" git commit -m x', "env -C sub git commit -m x",
                 "git --git-dir=.git commit -m x", "git --work-tree . commit -m x", "git $OPTIONS commit -m x",
-                "sudo bash -c 'git commit -m x'", "bash -c 'cd $X && git commit -m x'")
+                "sudo bash -c 'git commit -m x'", "bash -c 'cd $X && git commit -m x'", "uv run git commit -m x",
+                "npx foo git commit -m x", "find . -exec git commit -m x \\;", 'eval "cd $X && git commit -m x"',
+                'cd "$X" && OUT=$(git commit -m x)')
     #: Texts that only mention one.
     MENTIONS = ("echo git commit", "echo sudo git commit", "echo 'cd $X && git commit'", "sudo echo git commit",
                 "grep -r git commit .", "xargs grep git commit", "cat > run.sh <<'EOF'\ncd $X && git commit -m x\nEOF",
@@ -1145,6 +1147,140 @@ class Commit(unittest.TestCase):
                         "cat <<-EOF\n\tgit commit -m x\n\tEOF"):
             with self.subTest(command):
                 self.assertFalse(self.commit(top, command)["denied"], command)
+
+    def test_30_an_add_whose_folder_is_not_read(self):
+        top = self.repo()
+        write(top, "b.py", "changed\n")
+        commands = ("git diff --name-only | xargs git add && git commit -m x", "sudo git add b.py && git commit -m x",
+                    'git -C "$R" add b.py; git commit -m x',
+                    'cd "$R" && git add b.py && cd %s && git commit -m x' % top,
+                    "find . -name '*.py' -exec git add {} \\; && git commit -m x",
+                    "uv run git add b.py && git commit -m x", "git add --pathspec-from-file=l && git commit -m x")
+        for command in commands:
+            with self.subTest(command):
+                self.forget()
+                result = self.commit(top, command)
+                self.assert_passes(result)
+                self.assertEqual(result["message"].count("lint (the files could not be listed)"), 1, result)
+        self.assertEqual(self.runs(), [])
+        # what the index tells is checked; a pass on it alone is neither remembered nor the end of a refusal
+        self.stage(top, text="fine\n")
+        result = self.commit(top, commands[0])
+        self.assert_passes(result)
+        self.assertIn("could not be listed", result["message"])
+        self.assertEqual(self.runs(), ["./a.py"])
+        self.stage(top)
+        result = self.commit(top, commands[0])
+        self.assertTrue(result["denied"], result)
+        self.assertEqual(result["context"].count("check lint, command"), 1)
+        self.assertNotIn('{"questions"', result["context"])
+        self.stage(top, text="fine again\n")
+        for command in commands:
+            with self.subTest("standing: " + command):
+                result = self.commit(top, command)
+                self.assertTrue(result["denied"], result)
+                self.assertIn("lint", result["line"])
+        self.assert_passes(self.commit(top))
+        self.assertEqual(self.commit(top)["message"], "")
+        # a state that passed whole does not vouch for files nobody listed
+        self.assertIn("could not be listed", self.commit(top, commands[0])["message"])
+
+    def test_30_a_check_that_reads_no_file_list_is_complete(self):
+        top = self.repo(check_lines(command="%s check.py a.py" % sys.executable))
+        self.stage(top)
+        self.assertTrue(self.commit(top)["denied"])
+        self.stage(top, text="fine\n")
+        result = self.commit(top, "sudo git add b.py && git commit -m x")
+        self.assert_passes(result)
+        self.assertEqual(result["message"], "")
+
+    def test_30_a_yes_does_not_cover_files_nobody_listed(self):
+        top = self.repo()
+        self.stage(top)
+        self.answer(top, [self.question(self.commit(top))])
+        self.assertTrue(self.commit(top, "sudo git add b.py && git commit -m x")["denied"])
+        self.assert_passes(self.commit(top))
+
+    #: The command lines agents write, and what is read of each: per commit, its folder from the session's (None: seen,
+    #: not placed) and, where they matter, the words added before it ("?": files the text does not tell).
+    LINES = (
+        # placed
+        ("git commit -m x", ["."]),
+        ("git add -A && git commit -m 'a; b' && git push", [(".", ["-A"])]),
+        ("git add a.py b.py\ngit commit -m \"$(cat <<'EOF'\nfix: don't (git commit)\n\nCo-Authored-By: x\nEOF\n)\"",
+         [(".", ["a.py", "b.py"])]),
+        ("git commit -F - <<'EOF'\nit's: git commit\nEOF", ["."]),
+        ("cd W && git commit -am x 2>&1 | tail -5", ["W"]),
+        ("cd W || exit 1; git status --short; git commit -m x", ["W"]),
+        ("(cd W && git commit -m x) && git commit -m y", ["W", "."]),
+        ("git -C W add a.py && git -C W commit -m x", [("W", ["a.py"])]),
+        ("git -c user.name=x --no-pager commit -m x", ["."]),
+        ("cd W && OUT=$(git commit -m x 2>&1); echo \"$OUT\"", ["W"]),
+        ("cd W && OUT=`git commit -m x 2>&1`; echo \"$OUT\"", ["W"]),
+        ("cd W && echo \"done: $(git commit -m x | tail -1)\"", ["W"]),
+        ("git add a.py && OUT=$(git commit -m x)", [(".", ["a.py"])]),
+        ("OUT=$(cd W && git commit -m x) && git commit -m y", ["W", "."]),
+        ("X=$(echo \"$(echo \")\")\" # it's\n) && git commit -m x", ["."]),
+        ("bash -lc 'cd W && git commit -m x'", ["W"]),
+        ("git add a.py && bash -c 'git commit -m x'", [(".", ["a.py"])]),
+        ("eval 'cd W && git commit -m x'", ["W"]),
+        ("eval git commit -m x", ["."]),
+        ("eval \"$(ssh-agent -s)\" && git commit -m x", ["."]),
+        ("printf $'it\\'s\\n'; git commit -am x", ["."]),
+        ("X=$(printf $'it\\'s )'); git commit -m x", ["."]),
+        ("echo $'it\\'s << b'\ngit commit -m x", ["."]),
+        ("git add $'caf\\303\\251.py' $\"b.py\" && git commit -m $'a\\n\\nb'", [(".", ["caf\u00e9.py", "b.py"])]),
+        ("for f in git commit; do git commit -m $f; done", ["."]),
+        ("until git commit -m x; do sleep 1; done", ["."]),
+        ("builtin cd W && git commit -m x", ["W"]),
+        ("git stage a.py && git commit -m x", [(".", ["a.py"])]),
+        # files the text does not tell
+        ("git diff --name-only | xargs git add && git commit -m x", [(".", "?")]),
+        ("git -C \"$R\" add a.py && git commit -m x", [(".", "?")]),
+        ("git add $(git ls-files -m) && git commit -m x", [(".", "?")]),
+        ("git add -p && git commit -m x", [(".", "?")]),
+        ("git commit -m x --pathspec-from-file=list", [(".", "?")]),
+        ("git commit --pathspec-from-file list -m x", [(".", "?")]),
+        # seen, not placed
+        ("cd \"$W\" && git commit -m x", [None]),
+        ("cd \"$W\" && OUT=$(git commit -m x)", [None]),
+        ("uv run git commit -m x", [None]),
+        ("poetry run git -c a.b=c commit -m x", [None]),
+        ("npx foo /usr/bin/git commit -m x", [None]),
+        ("find . -name git -exec git commit -m x \\;", [None]),
+        ("docker compose exec app bash -c 'git commit -m x'", [None]),
+        ("sudo -u claude git commit -m x", [None]),
+        ("eval \"cd $W && git -C /tmp commit -m x\"", [None]),
+        ("GIT_DIR=/tmp/x/.git git commit -m x", [None]),
+        # nothing
+        ("echo git commit; printf '%s' git commit", []),
+        ("claude -p git commit; claude -p 'run git commit -m x'", []),
+        ("gh pr create --title 'git commit' --body \"Run git commit, then git add .\"", []),
+        ("npx codex exec 'cd W && git commit -m x'", []),
+        ("rg git commit; ag git commit; man git commit; tldr git commit; type git commit", []),
+        ("git log --grep git commit; git help commit; git show commit", []),
+        ("uv run git log --grep commit; uv run git status", []),
+        ("for w in git commit; do echo $w; done", []),
+        ("echo $'\\'; git commit -m x'", []),
+        ("python - <<'EOF'\ngit commit -m x\nEOF", []),
+        ("npm run commit; brew install git; uv run pytest -k commit", []),
+    )
+
+    def test_31_the_command_lines_agents_write(self):
+        read = load()["commits"]
+        for command, expected in self.LINES:
+            with self.subTest(command):
+                got, wanted = [], []
+                for one, want in zip(read(command, "/r"), expected + [()] * 9):
+                    told = [(folder, words) for folder, words in one["adds"]]
+                    unknown = one["unknown"] or any(None in add for add in told)
+                    got.append((one["folder"], "?" if unknown else [w for _, words in told for w in words])
+                               if isinstance(want, tuple) else one["folder"])
+                for want in expected:
+                    folder, words = want if isinstance(want, tuple) else (want, None)
+                    folder = folder and os.path.normpath(os.path.join("/r", folder))
+                    wanted.append((folder, words) if isinstance(want, tuple) else folder)
+                self.assertEqual(got, wanted)
 
     def test_18_the_check_agent_triggers_nothing(self):
         top = self.repo()

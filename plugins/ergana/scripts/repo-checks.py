@@ -340,20 +340,27 @@ LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
 #: attached or the next word, whether a duration comes before the command). Any other form is not read through.
 WRAPPERS = {"time": ({"-p"}, {"-f", "-o", "--format", "--output"}, False),
             "env": ({"-", "-i", "--ignore-environment"}, {"-u", "--unset"}, False),
-            "command": ({"-p"}, set(), False), "nohup": (set(), set(), False), "exec": ({"-c", "-l"}, {"-a"}, False),
+            "command": ({"-p"}, set(), False), "builtin": (set(), set(), False),
+            "nohup": (set(), set(), False), "exec": ({"-c", "-l"}, {"-a"}, False),
             "nice": (set("-%d" % n for n in range(1, 20)), {"-n", "--adjustment"}, False),
             "stdbuf": (set(), {"-i", "-o", "-e", "--input", "--output", "--error"}, False),
             "timeout": ({"--foreground", "--preserve-status", "-v", "--verbose"},
                         {"-k", "--kill-after", "-s", "--signal"}, True)}
 WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
+#: The commands `commits` reads itself, and the verbs that add to the index.
+READ = {"git", "cd", "pushd", "popd", "eval"}
+ADDS = ("add", "stage")
 DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
-#: Programs that run a command in a way the text does not tell (another person, folder or moment): a `git commit`
-#: behind them is seen, never placed. The value: how many words stand before the command, options left out.
-UNREAD = {"sudo": 0, "doas": 0, "xargs": 0, "parallel": 0, "setsid": 0, "ionice": 0, "caffeinate": 0, "flock": 1,
-          "timeout": 1, "gtimeout": 1}
-#: Programs that only print or search the words they are given.
-PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "man", "which"}
-SHELLS = ("sh", "bash", "zsh")
+#: Programs that only print or search the words they are given, and those of which it is only sure when they come
+#: first: elsewhere such a word may be another program's value (`sudo -u claude git commit`).
+PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "man", "which", "whereis", "tldr",
+          "gh"}
+PRINTS_FIRST = PRINTS | {"claude", "codex", "gemini", "say", "print", "type", "help", "info", "apropos", "whatis",
+                         "logger", "notify-send", "osascript", "glab", "for", "select", "case", "test", "[", "[[",
+                         "export", "declare", "typeset", "local", "readonly", "set", "unset", "alias", "unalias",
+                         "read", "return", "exit", ":", "true", "false", "ls", "cat", "head", "tail", "wc", "sed",
+                         "awk", "jq", "basename", "dirname", "touch", "mkdir", "rm", "cp", "mv"}
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 #: git's global options whose value is the next word.
 GLOBAL_VALUES = {"-C", "-c"}
 GLOBAL_FLAGS = {"--no-pager", "--paginate", "-p", "-P", "--no-optional-locks", "--no-advice"}
@@ -369,8 +376,46 @@ MAX_WORDS = 1000
 MAX_DEPTH = 40
 #: `git commit`'s options whose value is the next word when it is not attached.
 COMMIT_VALUES = {"--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--author",
-                 "--date", "--template", "--cleanup", "--trailer"}
+                 "--date", "--template", "--cleanup", "--trailer", "--pathspec-from-file"}
 SHORT_VALUES = "mFCct"
+#: An escape of `$'...'`: octal, \\x, \\u, \\U, \\c, or one character.
+ESCAPE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.)|(.))",
+                    re.DOTALL)
+ESCAPED = dict(zip("abeEfnrtv\\'\"?", "\a\b\x1b\x1b\f\n\r\t\v\\'\"?"))
+
+
+def ansi(text, i):
+    """(the value, the index of its closing quote or the text's end) of the `$'...'` whose content starts at `i`."""
+    out = bytearray()
+    while i < len(text) and text[i] != "'":
+        found = ESCAPE.match(text, i)
+        if not found:
+            out += text[i].encode("utf-8", "surrogatepass")
+            i += 1
+            continue
+        octal, byte, short, long, control, one = found.groups()
+        if octal or byte:
+            out += bytes([(int(octal, 8) if octal else int(byte, 16)) & 255])
+        elif short or long:
+            out += chr(min(int(short or long, 16), 0x10FFFF)).encode("utf-8", "surrogatepass")
+        elif control:
+            out += bytes([ord(control) & 31])
+        else:
+            out += ESCAPED.get(one, "\\" + one).encode("utf-8", "surrogatepass")
+        i = found.end()
+    return bytes(out).split(b"\0")[0].decode("utf-8", "surrogateescape"), i  # a shell stops at a NUL
+
+
+def backquoted(text, i):
+    """(the command, the index of its closing backquote or the text's end) of the backquotes opened before `i`."""
+    start = i
+    while i < len(text) and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return re.sub(r"\\([\\`$])", r"\1", text[start:i]), min(i, len(text))
+
+
+#: Options of `git commit` and `git add` that take the files from a list or a prompt.
+CHOSEN_ELSEWHERE = {"--pathspec-from-file", "--patch", "--interactive"}
 
 
 def heredoc_word(text, i):
@@ -419,6 +464,8 @@ def without_heredocs(command):
             now[1] += (c == "(") - (c == ")")
             if not now[1]:
                 opened.pop()
+        elif command.startswith("$'", i):
+            i = ansi(command, i + 2)[1]
         elif c == "'":
             end = command.find("'", i + 1)
             i = len(command) if end == -1 else end
@@ -467,21 +514,29 @@ def without_heredocs(command):
 
 def closing(text, start):
     """The index of the `)` that closes the `$(` whose content starts at `start`, or the end of the text."""
-    depth, quote, i = 1, "", start
+    opened, i = ["("], start
     while i < len(text):
         c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote:
-            quote = "" if c == quote else quote
-        elif c in "'\"":
-            quote = c
-        elif c == "(":
-            depth += 1
+        if c == "\\":
+            i += 1
+        elif text.startswith("$(", i):
+            opened.append("(")
+            i += 1
+        elif c == "`":
+            i = backquoted(text, i + 1)[1]
+        elif opened[-1] == '"':
+            if c == '"':
+                opened.pop()
+        elif text.startswith("$'", i):
+            i = ansi(text, i + 2)[1]
+        elif c == "'" or (c == "#" and text[i - 1] in " \t\n;&|("):
+            end = text.find("'" if c == "'" else "\n", i + 1)
+            i = len(text) if end == -1 else end
+        elif c in '("':
+            opened.append(c)
         elif c == ")":
-            depth -= 1
-            if not depth:
+            opened.pop()
+            if not opened:
                 return i
         i += 1
     return len(text)
@@ -530,11 +585,12 @@ def braces(word, live, depth=0):
     return [word]
 
 
-def tokens(text, inner):
-    """The command's words and operators: ("word", value, literal, words) and ("op", one of ; & | ( )). Redirections
-    and comments are left out. A word is not literal when a shell would change it (a variable, a substitution, a glob);
-    `words` is what the shell makes of it, globs left to git, or None when the text does not tell (a variable, a
-    substitution, too many braces). What a `$(...)` holds is added to `inner`."""
+def tokens(text):
+    """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )) and ("inner", what
+    a `$(...)` or backquotes hold), which comes before the word it is in. Redirections and comments are left out. A
+    word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
+    makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
+    braces)."""
     out, word, live, literal, known, redirect, quote, i = [], None, [], True, True, False, "", 0
 
     def add(more, unquoted=False):
@@ -570,15 +626,25 @@ def tokens(text, inner):
             i += 1
         elif text.startswith("$(", i):
             stop = closing(text, i + 2)
-            inner.append(text[i + 2:stop])
+            out.append(("inner", text[i + 2:stop]))
+            add(text[i:stop + 1])
+            literal, known, i = False, False, stop
+        elif c == "`":
+            held, stop = backquoted(text, i + 1)
+            out.append(("inner", held))
             add(text[i:stop + 1])
             literal, known, i = False, False, stop
         elif quote:
             if c == '"':
                 quote = ""
             else:
-                literal, known = literal and c not in "$`", known and c not in "$`"
+                literal, known = literal and c != "$", known and c != "$"
                 add(c)
+        elif text.startswith("$'", i):
+            value, i = ansi(text, i + 2)
+            add(value)
+        elif text.startswith('$"', i):
+            quote, word, i = '"', word or [], i + 1
         elif c in "'\"":
             quote, word = c, word or []
         elif c in " \t":
@@ -599,7 +665,7 @@ def tokens(text, inner):
             redirect = False
             out.append(("op", ";" if c == "\n" else c))
         else:
-            literal, known = literal and c not in "$`*?[{", known and c not in "$`"
+            literal, known = literal and c not in "$*?[{", known and c != "$"
             add(c, True)
         i += 1
     end()
@@ -659,6 +725,7 @@ def commit_options(words):
         if word.startswith("--"):
             taken["all"] = taken["all"] or word == "--all"
             taken["include"] = taken["include"] or word == "--include"
+            taken["unknown"] = taken["unknown"] or word.partition("=")[0] in CHOSEN_ELSEWHERE
             i += 1 if word in COMMIT_VALUES else 0
         elif word.startswith("-") and len(word) > 1:
             for position, letter in enumerate(word[1:], 1):
@@ -669,6 +736,7 @@ def commit_options(words):
                     break
                 taken["all"] = taken["all"] or letter == "a"
                 taken["include"] = taken["include"] or letter == "i"
+                taken["unknown"] = taken["unknown"] or letter == "p"
         else:
             path(word, told)
         i += 1
@@ -681,20 +749,28 @@ def add_words(words):
     for word, told in words:
         if not told and (paths_only or not word.startswith("-")):
             return None
+        if not paths_only and (word.partition("=")[0] in CHOSEN_ELSEWHERE
+                               or re.fullmatch(r"-[A-Za-z]*[pi][A-Za-z]*", word)):
+            return None
         paths_only = paths_only or word == "--"
     return [word for word, _ in words]
 
 
 def unwrapped(values):
     """(the words of the command itself, whether it is read): what stands before it (assignments, `then`, `timeout
-    60`) taken off. A command that is not read is one behind a program or an option this does not follow."""
+    60`) taken off. A command that is not read is one behind a program or an option this does not follow, or one
+    whose git is pointed elsewhere."""
+    followed = True
     while values:
         name = os.path.basename(values[0][0])
         if values[0][0] in LEADING or ASSIGNMENT.match(values[0][0]):
+            followed = followed and values[0][0].partition("=")[0] not in REDIRECTS
             values = values[1:]
             continue
         if name not in WRAPPERS:
-            return (behind(values, UNREAD[name]), False) if name in UNREAD else (values, True)
+            if name in READ or name in SHELLS or name in PRINTS_FIRST:
+                return values, followed
+            return behind(values), False
         flags, valued, duration = WRAPPERS[name]
         i = 1
         while i < len(values) and values[i][0].startswith("-"):
@@ -709,50 +785,63 @@ def unwrapped(values):
             elif name == "command":  # `command -v git`: it only says where the program is
                 return [], True
             else:
-                return behind(values, UNREAD.get(name, 0)), False
+                return behind(values), False
         if duration:
             if i < len(values) and not DURATION.fullmatch(values[i][0]):
-                return behind(values, 1), False
+                return behind(values), False
             i += 1
         values = values[i:]
     return [], True
 
 
-def behind(values, before):
-    """The words from the `git` or the shell that this program runs, or none: only options, their values,
-    assignments, other such programs and `before` words may stand between."""
-    value = False
+def verb_at(values):
+    """The index of git's verb in the words that start with `git`, its global options passed over."""
+    i = 1
+    while i < len(values) and (values[i][0].startswith("-") or values[i][2] is None):
+        i += 2 if values[i][0] in GLOBAL_VALUES or values[i][0] in GLOBAL_ELSEWHERE else 1
+    return i
+
+
+def behind(values):
+    """The words from the `git commit`, the `git add` or the shell's text that a program this does not know is given
+    as words of their own, or none. Such a program is taken to run them, unless one that only prints comes before."""
     for i, (word, *_) in enumerate(values[1:], 1):
         name = os.path.basename(word)
-        if name == "git" or name in SHELLS:
-            return values[i:]
         if name in PRINTS:
             return []
-        if word.startswith("-"):
-            value = True
-            continue
-        if name in WRAPPERS or name in UNREAD:
-            before += UNREAD.get(name, 0)
-        elif not value and not ASSIGNMENT.match(word):
-            if not before:
-                return []
-            before -= 1
-        value = False
+        if name == "git":
+            verb = verb_at(values[i:]) + i
+            if verb < len(values) and values[verb][0] in ("commit",) + ADDS:
+                return values[i:]
+            if not values[i - 1][0].startswith("-") or values[i - 1][0] == "--":
+                return []  # git with another verb; after an option it may be that option's value
+        if name in SHELLS and script_of(values[i:]):
+            return values[i:]
     return []
+
+
+def script_of(values):
+    """The word a shell started with these words reads as its commands (`bash -c`), or None."""
+    for i, (value, *_) in enumerate(values[1:-1], 1):
+        if value.startswith("-") and not value.startswith("--") and "c" in value:
+            return values[i + 1]
+    return None
 
 
 def commits(command, base):
     """The `git commit`s of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
-    `adds` being the `git add`s before it, each (folder, words after `add`, None when the text does not tell them).
+    `adds` being the `git add`s before it, each (folder, words after `add`), None for what the text does not tell.
     `folder` is None for a commit the text shows without telling its folder."""
     return [dict(one, base=base) for one in commits_in(command, base)] if isinstance(command, str) else []
 
 
-def commits_in(command, base, depth=0, read=True):
-    """`commits`, without `base`. `read` is False behind a program that is not read through: none is placed."""
+def commits_in(command, base, depth=0, read=True, adds=None):
+    """`commits`, without `base`. `read` is False behind a program that is not read through: none is placed. `adds`:
+    the `git add`s already seen, to which this command's are added."""
+    adds = [] if adds is None else adds
     if depth > 3:
         return []
-    found, adds, here, outer, words, inner = [], [], base, [], [], []
+    found, here, outer, words = [], base, [], []
 
     def segment():
         nonlocal here
@@ -768,10 +857,13 @@ def commits_in(command, base, depth=0, read=True):
         elif name in ("pushd", "popd"):
             here = None
         elif name in SHELLS:
-            for i, (value, *_) in enumerate(values[1:-1], 1):
-                if value.startswith("-") and not value.startswith("--") and "c" in value:
-                    found.extend(commits_in(values[i + 1][0], here, depth + 1, followed))
-                    break
+            script = script_of(values)
+            if script:
+                found.extend(commits_in(script[0], here, depth + 1, followed, adds))
+        elif name == "eval":
+            told = followed and all(v[2] is not None for v in values)
+            text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
+            found.extend(commits_in(text, here, depth + 1, told, adds))
         elif name == "git":
             git_words(values, followed)
 
@@ -792,14 +884,17 @@ def commits_in(command, base, depth=0, read=True):
                 i += 2 if option in GLOBAL_ELSEWHERE else 1
         verb = values[i][0] if i < len(values) else None
         where = where if followed else None
-        if verb == "add" and where is not None:
+        if verb in ADDS:
             adds.append((where, add_words(expanded(values[i + 1:]))))
         elif verb == "commit":
             found.append(dict(commit_options(expanded(values[i + 1:])), folder=where, adds=list(adds)))
 
-    for token in tokens(without_heredocs(command), inner):
+    for token in tokens(without_heredocs(command)):
         if token[0] == "word":
             words.append(token[1:])
+            continue
+        if token[0] == "inner":  # it runs first, from the folder reached so far
+            found.extend(commits_in(token[1], here, depth + 1, read, adds))
             continue
         segment()
         if token[1] == "(":
@@ -807,8 +902,6 @@ def commits_in(command, base, depth=0, read=True):
         elif token[1] == ")" and outer:
             here = outer.pop()
     segment()
-    for text in inner:
-        found.extend(commits_in(text, base, depth + 1, read))
     return found
 
 
@@ -905,14 +998,18 @@ def added(folder, words, ends):
 
 
 def taken(top, commit, ends):
-    """The files the commit takes, from the root, deleted ones included. Raises Failed."""
+    """(the files the commit takes, from the root, deleted ones included; whether those are all of them: not when a
+    `git add` before it does not tell its folder or its files). Raises Failed."""
     base = head_of(top, ends) or EMPTY_TREE
-    tracked, untracked = set(), set()
+    tracked, untracked, whole = set(), set(), True
     for folder, words in commit["adds"]:
-        if checkout(folder) is None or checkout(folder)[0] != top:
+        if folder is not None:
+            there = checkout(folder)
+            if there is None or there[0] != top:
+                continue
+        if folder is None or words is None:
+            whole = False
             continue
-        if words is None:
-            raise Failed("git add: a word the text does not tell")
         more, new = added(folder, words, ends)
         tracked.update(more)
         untracked.update(new)
@@ -921,13 +1018,13 @@ def taken(top, commit, ends):
     paths, folder = commit["paths"], commit["folder"]
     if paths and not commit["include"]:  # only those, as git does
         matched = set(names(folder, ends, "ls-files", "-z", "--others", "--full-name", "--", *paths))
-        return set(names(folder, ends, *DIFF, base, "--", *paths)) | (untracked & matched)
+        return set(names(folder, ends, *DIFF, base, "--", *paths)) | (untracked & matched), whole
     files = set(names(top, ends, *DIFF, "--cached")) | tracked | untracked
     if commit["all"]:
         files.update(names(top, ends, *DIFF))
     if paths:
         files.update(names(folder, ends, *DIFF, "--", *paths))
-    return files
+    return files, whole
 
 
 def state_of(top, files, checks, ends):
@@ -1428,17 +1525,19 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
     memory = recall(path)
     standing = memory["standing"]
     try:
-        files = set()
+        files, whole = set(), True
         for one in group:
-            files |= taken(top, one, ends)
+            more, all_told = taken(top, one, ends)
+            files, whole = files | more, whole and all_told
     except Failed as error:
         print("repo-checks: %s" % error, file=sys.stderr)
-        files = None
-    plans, unrun = {}, []
+        files, whole = None, False
+    # `unlisted`: the checks that may concern files nobody listed; on the others, only their failure counts
+    plans, unrun, unlisted = {}, [], []
     for check in repository_checks:
         name = check["name"]
         if files is None:  # not listed: only a standing refusal holds
-            unrun.append((name, "unlisted"))
+            unlisted.append(name)
             continue
         planned = plan(top, check, sorted(files))
         if planned["argv"]:
@@ -1446,11 +1545,13 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
         elif planned["line"]:
             unrun.append((name, "files"))
             out["lines"].append(planned["line"])
-    if not plans and not unrun:
+        if not whole and not planned["line"] and (not planned["argv"] or FILES in check["command"]):
+            unlisted.append(name)
+    if not plans and not unrun and not unlisted:
         if memory.pop("question", None):  # it was about other files
             keep(path, memory)
         return
-    state = None if files is None else state_of(top, files, repository_checks, ends)
+    state = state_of(top, files, repository_checks, ends) if whole else None
     if state is not None and memory.get("question", {}).get("state") != state:
         memory.pop("question", None)  # what it asked about is gone
 
@@ -1478,16 +1579,19 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
     results = run(plans, ends, parent, spent)
     ran = [{"name": name, "result": RESULTS[results[name][0]], "duration_ms": spent.get(name, 0)}
            for name in plans]
-    ran += [{"name": name, "result": "error", "duration_ms": 0} for name, _ in unrun]  # never planned
+    ran += [{"name": name, "result": "error", "duration_ms": 0} for name in [n for n, _ in unrun] + unlisted
+            if name not in plans]
     failing, warned = [], []
     for name, (result, output) in results.items():
         if result == "pass":
-            standing.pop(name, None)
+            if name not in unlisted:
+                standing.pop(name, None)
         elif result == "fail":
             standing[name] = {"command": plans[name]["command"], "output": output[-SHOWN_OUTPUT:]}
             failing.append((name, False))
         else:
             unrun.append((name, result))
+    unrun += [(name, "unlisted") for name in unlisted if name not in results or results[name][0] == "pass"]
     for name, why in unrun:
         if name in standing:
             failing.append((name, True))
@@ -1505,7 +1609,7 @@ def gate_checkout(folder, top, repository_checks, group, session, lines_in_call,
         return
 
     # the state as the run left it, which is what the next commit will see
-    state = None if files is None else state_of(top, files, repository_checks, max(ends, time.monotonic() + 2))
+    state = state_of(top, files, repository_checks, max(ends, time.monotonic() + 2)) if whole else None
     failed = [name for name, _ in failing]
     question = memory.get("question")
     if state is None or not path:
