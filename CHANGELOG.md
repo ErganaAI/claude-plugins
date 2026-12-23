@@ -5,8 +5,12 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.39.0 (2026-12-23)
 
 - Ask for a demo video, or use /ergana:demo-video: made on your computer from your app's real screens, or animated drawings. A missing program is downloaded only after your yes.
-- The end-of-task check judges only what your own session changed: a pull, or another session's work in the same folder, no longer counts as yours.
-- Rule pack checks raise fewer false alarms on TypeScript and SQL, and one file they cannot read no longer stops the others from being checked.
+
+## 0.38.1 (2026-12-23)
+
+- Fewer false alarms from rule pack checks, on two TypeScript rules and on tables a SQL file just created. One file ESLint cannot read no longer stops the others.
+- Ergana knows when a session has really ended: your computer keeps a private record of Claude's process and sends only a hash. When it is not sure, it says nothing.
+- Ergana holds a session only for the checkouts it changed itself, shell commands included. Before you approve a command, no program set in a repository's git config runs.
 
 ## 0.38.0 (2026-12-22)
 
