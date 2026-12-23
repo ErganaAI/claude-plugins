@@ -101,6 +101,9 @@ const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
 // Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
+// The imports SPECIFIER leaves out: the folder itself, and a call (`import('./a')`, `require('./a')`), read by parsing.
+const ITSELF = /\b(?:from|import)\s*["']\.["']/;
+const CALL = /\b(?:import|require)\s*\(/;
 
 let visited = 0;
 
@@ -635,7 +638,7 @@ function clientProp(opening, attr, f) {
   const where = resolve(i.from, path.dirname(f.file));
   const real = where.local && where.file ? realOrNull(where.file) : null;
   if (!real) {
-    doubt ||= where.local || !packaged(i.from, path.dirname(f.file));
+    doubt ||= where.local || packaged(i.from, path.dirname(f.file)) !== true;
     return null;
   }
   const id = real + "\0" + i.imported + "\0" + prop;
@@ -759,17 +762,28 @@ function resolve(spec, dir) {
 }
 
 // Whether a specifier `resolve` does not follow is a package: a Node module, one Next.js holds itself, or one installed
-// at or above `dir`. Any other may be an alias to a file of the folder (a tsconfig's `extends`, a bare baseUrl, `#name`).
+// (or its types) at or above `dir`. Any other may name a file of the folder: a bare baseUrl, a tsconfig's `extends`,
+// `#name`, a workspace package linked to a folder in it. "linked": a workspace package outside the folder, not read.
 const packages = new Map();
 function packaged(spec, dir) {
+  if (existing(path.resolve(aliasesFor(dir).base, spec))) return false;
   const name = spec.split("/", spec.startsWith("@") ? 2 : 1).join("/");
-  if (isBuiltin(spec) || name === "server-only" || name === "client-only") return true;
+  if (isBuiltin(spec) || /^[a-z][\w+.-]*:/i.test(spec) || name === "server-only" || name === "client-only") return true;
   const id = dir + "\0" + name;
-  if (!packages.has(id)) {
-    const up = path.dirname(dir);
-    packages.set(id, fs.existsSync(path.join(dir, "node_modules", name)) || (up !== dir && packaged(name, up)));
-  }
+  if (!packages.has(id)) packages.set(id, installed(name, dir));
   return packages.get(id);
+}
+
+function installed(name, dir) {
+  for (let at = dir; ; at = path.dirname(at)) {
+    for (const entry of [name, "@types/" + name.replace(/^@/, "").replace("/", "__")]) {
+      const full = path.join(at, "node_modules", entry);
+      if (!fs.existsSync(full)) continue;
+      if (fs.realpathSync(full).split(path.sep).includes("node_modules")) return true;
+      return realOrNull(full) ? false : "linked";
+    }
+    if (at === path.dirname(at)) return false;
+  }
 }
 
 // ---- file predicates: a compiled predicate is (file) -> true, false or null (unknown) ----
@@ -877,10 +891,69 @@ function modules(arg) {
   };
 }
 
-// Who imports whom among the folder's source files: real path -> importing paths, read once. `unfollowed`: an import
-// may name a file of the folder that is not found (an alias, `./a.js` for a.ts), or a source file was not read.
+// Who imports whom among the folder's source files: real path -> importing paths, read once. What it does not
+// hold: `unlisted`, the files an import it does not follow names (a call, `./a.js` for a.ts); `computed`, the starts of
+// the paths a computed import may name; `unfollowed`, whether an import may name any file of the folder (an alias), or a
+// source file was not read.
+// ponytail: one such import leaves out every file with no certain importer; keep the names it may match if that costs.
 let index = null;
+const unlisted = new Set();
+const computed = new Set();
 let unfollowed = false;
+const missed = (file) => unfollowed || unlisted.has(file) || [...computed].some((start) => file.startsWith(start));
+
+function astray(spec, dir, code) {
+  const plain = spec.replace(/\?.*$/, "");
+  const where = resolve(plain, dir);
+  const found = where.file || resolve(plain.replace(/\.[cm]?jsx?$/, ""), dir).file;
+  if (found) unlisted.add(realOrNull(found));
+  if (found || plain.startsWith(".") || unfollowed) return;
+  // an alias to no source file of the folder, unless another of the aliases may be the one that applies
+  if (where.local ? aliased(plain, dir) === 1 : packaged(plain, dir)) return;
+  unfollowed = code().partial || code().specs.has(spec);
+}
+
+const aliased = (spec, dir) => Object.keys(aliasesFor(dir).paths).filter((p) => spec.startsWith(p.split("*")[0])).length;
+
+// What a file's code really imports, for what the index's text search cannot tell: a string or a comment can look like
+// an import, and a call's path can be computed.
+function imported(text, file) {
+  const out = { partial: false, specs: new Set(), calls: [] };
+  const read = (n) => {
+    if (n.source) out.specs.add(n.source.value);
+    if (n.type === "CallExpression" && n.arguments[0] && (n.callee.type === "Import" || n.callee.name === "require")) {
+      const spec = ends(n.arguments[0]);
+      out.calls.push(spec);
+      if (spec.whole) out.specs.add(spec.start);
+    }
+    for (const [c] of children(n)) read(c);
+  };
+  try {
+    const { program } = parse(text, file);
+    out.partial = Boolean(program.partial);
+    read(program);
+  } catch {
+    out.partial = true;
+  }
+  return out;
+}
+
+// The fixed start and end of a string expression, and whether they are all of it.
+function ends(n) {
+  if (n.type === "StringLiteral") return { start: n.value, end: n.value, whole: true };
+  if (n.type === "TemplateLiteral")
+    return { start: n.quasis[0].value.cooked, end: n.quasis.at(-1).value.cooked, whole: n.quasis.length === 1 };
+  if (n.type === "BinaryExpression" && n.operator === "+") return { start: ends(n.left).start, end: ends(n.right).end, whole: false };
+  return { start: "", end: "", whole: false };
+}
+
+function called({ start, end, whole }, dir, code) {
+  if (whole) return astray(start, dir, code);
+  if (/\.\w+$/.test(end) && !SCAN.test(end)) return; // ./messages/${locale}.json
+  if (/^\.\.?\//.test(start)) computed.add(path.join(dir, start));
+  else unfollowed = true;
+}
+
 function importersIndex() {
   if (index) return index;
   index = new Map();
@@ -902,10 +975,12 @@ function importersIndex() {
           unfollowed = true;
           continue;
         }
+        let read = null;
+        const code = () => (read ||= imported(text, full));
         for (const m of text.matchAll(SPECIFIER)) {
           const where = resolve(m[1], dir);
           if (!where.local || !where.file) {
-            unfollowed ||= m[1].startsWith(".") ? /\.[cm]?jsx?$/.test(m[1]) : where.local || !packaged(m[1], dir);
+            astray(m[1], dir, code);
             continue;
           }
           const target = realOrNull(where.file);
@@ -913,6 +988,8 @@ function importersIndex() {
           if (!index.has(target)) index.set(target, new Set());
           index.get(target).add(full);
         }
+        if (ITSELF.test(text)) astray(".", dir, code);
+        if (CALL.test(text)) for (const call of code().calls) called(call, dir, code);
       }
     }
   };
@@ -958,7 +1035,8 @@ function importers(arg) {
       }
       level = next;
     }
-    if (unfollowed || (arg.depth > 0 && level.length)) doubt = true; // nor is a longer chain
+    // nor is a longer chain followed
+    if ([...certain.keys()].some(missed) || (arg.depth > 0 && level.length)) doubt = true;
     return unknown ? null : false;
   };
 }
