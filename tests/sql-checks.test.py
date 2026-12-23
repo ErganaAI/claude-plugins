@@ -841,6 +841,9 @@ NEW = [
      "CREATE TABLE p2 PARTITION OF oldp FOR VALUES FROM (10) TO (20);\nCREATE INDEX k ON oldp (b);\n"
      "ALTER TABLE p ATTACH PARTITION big FOR VALUES FROM (20) TO (30);\nCREATE INDEX l ON p (b);\n",
      [3, 4], "new partitions and parents are new; an old parent is not, nor a new one an old table is attached to"),
+    ("one-line.sql", "CREATE TABLE t (id bigint); CREATE INDEX i ON t (id);\nCREATE INDEX j ON t (id); CREATE INDEX k ON big (id);\n"
+     "ALTER TABLE big ADD CONSTRAINT c CHECK (id > 0); ALTER TABLE t ADD CONSTRAINT d CHECK (id > 0);\nCREATE INDEX l ON t (id);\n",
+     [1, 4], "a line that also holds an index or a constraint on an old table is no span (Squawk's findings carry a line)"),
 ]
 folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
 for name, text, _, _ in NEW:

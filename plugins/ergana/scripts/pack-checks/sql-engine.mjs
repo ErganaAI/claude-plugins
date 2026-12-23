@@ -842,7 +842,8 @@ function check(input, files) {
 // require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after CREATE TABLE
 // (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH PARTITION of
 // another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL folds them:
-// schema-qualified on one side only is not the same table.
+// schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that shares a line
+// with an index or ALTER TABLE on another table is left out: that statement's finding stays.
 // ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
 // existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
 function newTableSpans(f) {
@@ -850,6 +851,7 @@ function newTableSpans(f) {
   const key = (schema, name) => JSON.stringify([schema || "", name]);
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
   const spans = [];
+  const others = [];
   for (const raw of f.roots) {
     const [type, s] = Object.entries(raw.stmt || {})[0] || [];
     if (type === "CreateStmt") made.add(of(s.relation));
@@ -870,10 +872,10 @@ function newTableSpans(f) {
       const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
         && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
       if (attach) made.delete(of(s.relation));
-      else spans.push([f.lines.get(raw), f.ends.get(raw)]);
-    }
+      (attach ? others : spans).push([f.lines.get(raw), f.ends.get(raw)]);
+    } else if (type === "IndexStmt" || type === "AlterTableStmt") others.push([f.lines.get(raw), f.ends.get(raw)]);
   }
-  return spans;
+  return spans.filter(([a, b]) => !others.some(([c, d]) => c <= b && a <= d));
 }
 
 let input;
