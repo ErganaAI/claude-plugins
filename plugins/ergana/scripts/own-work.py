@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""The checkouts this session's own tool calls changed, for the done gate's `checkouts` list (L2, DR-0319.D1).
+
+    own-work.py start | pre | post                      (hooks, run as python3 -I, the hook input on stdin)
+    own-work.py list <tool> <session id> <cwd> [fingerprint]          prints the list, or nothing
+
+`start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
+record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
+`changed`, which Ergana counts as changed. `pre` (PreToolUse Bash) keeps the state of each checkout the command
+names (its cwd, a plain `cd X` or `-C X`) in data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and
+PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in the background
+(or a Monitor),
+a state lost, a git error, or a pre whose post never came with the checkout changed since: changed (Q256: silence
+never proves nothing changed). An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
+The check agent's own calls (agent_type ergana:check) are never recorded.
+
+A checkout's state is the sha256 of its `git status --porcelain=v2` (untracked files included), each listed path's
+size and modification time, and the commits of HEAD not on origin/HEAD (HEAD itself without one): a fetch or a pull of
+the default branch leaves it as it was, a write, a commit or a merge on the branch does not. Each half of a Bash call
+runs three git commands at once: 64 ms at the 95th percentile on a checkout of 3,713 files (Mac, 23 Dec 2026).
+
+`list` prints check_done's, begin_check's or record_check's `checkouts` only when the kept answer of Ergana's tool list
+(server-fields.py) says the tool takes it: an older Ergana, or none known yet, gets none and judges the session's
+checkout by its start, as before (none known: the list is asked in the background, for the next call; `start` asks it
+too). The cwd's checkout comes first, then the others the record names.
+Each says its branch and origin (never a path), `changed`, and, unless the record says unchanged and no fingerprint
+is given for the cwd's, its fingerprint (fingerprint.sh, the given one for the cwd's) and whether it has nothing to
+check; once the time given is spent, "unknown" and not empty. Python 3.9, standard library only.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+#: A folder a command moves to or names for git: `cd X` or `-C X`, X plain (no quote, variable or glob).
+DIRS = re.compile(r"(?:^|[\s;&|(])(?:cd|-C)\s+([A-Za-z0-9_./~+@:-]+)")
+#: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
+FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
+GIT_SECONDS = 3
+KEEP_RECORDS = 30 * 86400
+KEEP_CALLS = 86400
+
+
+def load(name):
+    """The names of the script `name` beside this one, loaded by its path (as ergana-hook.py's load)."""
+    path = os.path.join(HERE, name)
+    scope = {"__name__": "ergana_" + name.partition(".")[0].replace("-", "_"), "__file__": path}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), scope)
+    return scope
+
+
+def data():
+    return os.environ.get("CLAUDE_PLUGIN_DATA") or None
+
+
+def record_path(sid):
+    return os.path.join(data(), "own", sid)
+
+
+def state(folder):
+    """(top level, state) of the checkout holding `folder`, or None: outside one, or a git error."""
+    base = ["git", "-C", folder]
+    run = [base + ["rev-parse", "--show-toplevel", "HEAD"],
+           ["git", "--no-optional-locks", "-C", folder, "status", "--porcelain=v2", "-z", "--untracked-files=all",
+            "--no-renames"],
+           base + ["rev-list", "HEAD", "--not", "origin/HEAD"]]
+    procs = []
+    try:
+        for c in run:
+            procs.append(subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        until = time.monotonic() + GIT_SECONDS
+        outs = [p.communicate(timeout=max(until - time.monotonic(), 0.1))[0] for p in procs]
+    except (OSError, subprocess.SubprocessError):
+        for p in procs:
+            p.kill()
+        return None
+    if procs[0].returncode not in (0, 128) or procs[1].returncode != 0:
+        return None
+    lines = outs[0].decode("utf-8", "surrogateescape").split("\n")
+    if not lines[0] or not os.path.isabs(lines[0]):
+        return None
+    top = lines[0]
+    ahead = outs[2] if procs[2].returncode == 0 else ("\n".join(lines[1:])).encode()  # no origin/HEAD: HEAD
+    digest = hashlib.sha256(outs[1] + b"\0\0" + ahead)
+    for entry in outs[1].split(b"\0"):
+        path = entry.split(b" ", FIELDS.get(entry[:1].decode("latin-1"), 0))[-1] if entry[:1] != b"#" else b""
+        if not path:
+            continue
+        try:
+            st = os.lstat(os.path.join(top.encode("utf-8", "surrogateescape"), path))
+            digest.update(b"%d %d\0" % (st.st_size, st.st_mtime_ns))
+        except OSError:
+            digest.update(b"-\0")
+    return top, digest.hexdigest()
+
+
+def top_of(path):
+    """The top level of the checkout holding `path` (a file that may not exist), or None."""
+    folder = os.path.realpath(path)
+    while not os.path.isdir(folder):
+        if os.path.dirname(folder) == folder:
+            return None
+        folder = os.path.dirname(folder)
+    try:
+        r = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           timeout=GIT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def mark(sid, tops):
+    """Appends each checkout to the session's record (one write, O_APPEND: concurrent hooks never mix lines)."""
+    tops = [t for t in tops if t and "\n" not in t]
+    if not tops:
+        return
+    try:
+        os.makedirs(os.path.dirname(record_path(sid)), mode=0o700, exist_ok=True)
+        fd = os.open(record_path(sid), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("".join(t + "\n" for t in tops))
+    except OSError:
+        pass
+
+
+def recorded(sid):
+    """(whether the record began at the session's start, the checkouts it names)."""
+    try:
+        with open(record_path(sid), encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return False, set()
+    return lines[0] == "complete", {t for t in lines[1:] if t}
+
+
+def folders(cwd, command):
+    found = [cwd]
+    for d in DIRS.findall(command if isinstance(command, str) else ""):
+        d = os.path.expanduser(d)
+        found.append(d if os.path.isabs(d) else os.path.join(cwd, d))
+    # a folder that does not exist (`cd -`, one the command makes) is no other checkout: its cwd's is listed
+    return list(dict.fromkeys(os.path.realpath(f) for f in found if os.path.isdir(f)))
+
+
+def calls(sid):
+    return os.path.join(data(), "own", sid + ".calls")
+
+
+def pre(hook, sid):
+    tool_use = hook.get("tool_use_id")
+    cwd = hook.get("cwd")
+    tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
+    if not (isinstance(cwd, str) and os.path.isabs(cwd)):
+        return
+    _, done = recorded(sid)
+    states = {}
+    for folder in folders(cwd, tool_input.get("command")):
+        if folder in done:
+            continue
+        found = state(folder)
+        if found is None:
+            mark(sid, [top_of(folder)])  # a git error in a checkout: changed (none outside one)
+            continue
+        if found[0] not in done:
+            states[found[0]] = found[1]
+    if tool_input.get("run_in_background") is True or hook.get("tool_name") == "Monitor":
+        # it goes on after the call: whatever it touches is changed
+        mark(sid, list(states))
+        states = {}
+    if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
+        mark(sid, list(states))
+        return
+    try:
+        os.makedirs(calls(sid), mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(calls(sid), tool_use), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            json.dump(states, f)
+    except OSError:
+        mark(sid, list(states))
+
+
+def settle(sid, path):
+    """Compares a call's kept states with now, appends what moved, and drops the kept states."""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            states = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(states, dict):
+        states = {}
+    mark(sid, [top for top, was in states.items() if (state(top) or (None, None))[1] != was])
+    return True
+
+
+def post(hook, sid):
+    tool = hook.get("tool_name")
+    tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
+    cwd = hook.get("cwd")
+    if tool in EDITS:
+        path = tool_input.get("file_path") or tool_input.get("notebook_path")
+        if isinstance(path, str) and path:
+            base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else "/"
+            mark(sid, [top_of(os.path.join(base, path))])
+        return
+    tool_use = hook.get("tool_use_id")
+    path = os.path.join(calls(sid), tool_use) if isinstance(tool_use, str) and ID.fullmatch(tool_use) else None
+    if path is None or not settle(sid, path):
+        if isinstance(cwd, str) and os.path.isabs(cwd):
+            mark(sid, [top_of(cwd)])  # its state from before is lost: changed
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def start(hook, sid):
+    if hook.get("source") not in ("startup", "clear"):
+        return  # a resumed session keeps its record, or has none from its start
+    own = os.path.join(data(), "own")
+    try:
+        os.makedirs(own, mode=0o700, exist_ok=True)
+        now = time.time()
+        for name in os.listdir(own):
+            full = os.path.join(own, name)
+            if name.endswith(".calls"):
+                for call in os.listdir(full):
+                    if now - os.lstat(os.path.join(full, call)).st_mtime > KEEP_CALLS:
+                        os.remove(os.path.join(full, call))
+                if now - os.lstat(full).st_mtime > KEEP_CALLS and not os.listdir(full):
+                    os.rmdir(full)
+            elif now - os.lstat(full).st_mtime > KEEP_RECORDS:
+                os.remove(full)
+        fd = os.open(record_path(sid), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("complete\n")
+    except OSError:
+        pass
+    cwd = hook.get("cwd")
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        ask_later(sid, cwd)
+
+
+def ask_later(sid, cwd):
+    """Asks Ergana's tool list in the background (server-fields.py keeps its answer), the hook never waiting."""
+    try:
+        subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "server-fields.py"), sid, cwd],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
+
+
+def takes(tool, sid, cwd):
+    """Whether the kept answer of Ergana's tool list says `tool` takes `checkouts`; none kept: ask it in the
+    background for the next call, and send none now."""
+    if not (data() and isinstance(sid, str) and ID.fullmatch(sid) and isinstance(cwd, str)):
+        return False
+    kept = load("server-fields.py")["read_cache"](os.path.join(data(), "server-fields.json"), time.time())
+    if kept is None:
+        ask_later(sid, cwd)
+    return "checkouts" in ((kept or {}).get(tool) or [])
+
+
+def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
+    """The list for Ergana (`checkout_of` and `fingerprints` are ergana-hook.py's), or None outside a checkout."""
+    own = checkout_of(cwd, max(until, time.monotonic() + 1))
+    if own is None:
+        return None
+    try:
+        pending = os.listdir(calls(sid))
+    except OSError:
+        pending = []
+    for name in pending:  # a call whose post has not come (yet): what moved since it began is changed
+        settle(sid, os.path.join(calls(sid), name))
+    complete, done = recorded(sid)
+    tops = [own[0]] + sorted(t for t in done if t != own[0])
+    listed = []
+    for top in tops:
+        found = own if top == own[0] else checkout_of(top, max(until, time.monotonic() + 1))
+        if found is None or found[0] != top:
+            continue
+        _, branch, origin, _ = found
+        entry = {}
+        if branch and re.fullmatch(r"[A-Za-z0-9._/+@-]{1,255}", branch):
+            entry["branch"] = branch
+        if origin and len(origin) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", origin):
+            entry["repo"] = origin
+        given = fingerprint if top == own[0] else None
+        if top in done or not complete or given:
+            entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
+        if top in done:
+            entry["changed"] = True
+        elif complete:
+            entry["changed"] = False
+        listed.append(entry)
+    return listed
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if not data():
+        return 0
+    if mode == "list":
+        tool, sid, cwd = (sys.argv[2:5] + ["", "", ""])[:3]
+        given = sys.argv[5] if len(sys.argv) > 5 and re.fullmatch(r"[0-9a-f]{64}", sys.argv[5]) else None
+        if not (ID.fullmatch(sid) and os.path.isabs(cwd) and takes(tool, sid, cwd)):
+            return 0
+        scope = load("ergana-hook.py")
+        found = checkouts(sid, cwd, time.monotonic() + 4, scope["checkout_of"], scope["fingerprints"], given)
+        if found is not None:
+            sys.stdout.write(json.dumps(found, separators=(",", ":")))
+        return 0
+    try:
+        hook = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    sid = hook.get("session_id") if isinstance(hook, dict) else None
+    if not (isinstance(sid, str) and ID.fullmatch(sid)) or hook.get("agent_type") == "ergana:check":
+        return 0
+    {"start": start, "pre": pre, "post": post}.get(mode, lambda *_: None)(hook, sid)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

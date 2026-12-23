@@ -176,6 +176,35 @@ check("feature-branch-through: fingerprint, origin and branch sent",
       and re.fullmatch(r"\d+\.\d+\.\d+", args.get("plugin_version", "")) is not None, args)
 check("feature-branch-through: no start fingerprint when the session has none", "start_fingerprint" not in args, args)
 check("feature-branch-through: no cwd nor checkout path sent", "cwd" not in args and (clone + os.sep) not in json.dumps(a) and ("\"" + clone + "\"") not in json.dumps(a), args)
+check("feature-branch-through: no checkouts to an Ergana not known to take them", "checkouts" not in args, args)
+
+def settled(cwd):
+    """Waits for the tool list a hook asked in the background (own-work.py, none kept) to be done."""
+    for _ in range(100):
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        if not any("server-fields.py" in line and cwd in line for line in ps.split("\n")):
+            return
+        time.sleep(0.1)
+
+
+# 1b. an Ergana whose tool list takes `checkouts`, and a session recorded from its start (own-work.py): the
+# checkout goes with its branch, origin, the stop's fingerprint and the record's word, never a path
+settled(clone)
+reset()
+srv.calls.clear()
+with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+    json.dump({"at": time.time(), "ok": True, "fields": {"check_done": ["checkouts"]}}, f)
+os.makedirs(os.path.join(DATA, "own"))
+with open(os.path.join(DATA, "own", "s1"), "w") as f:
+    f.write("complete\n")
+out = run(srv.origin, clone)
+a = asked(srv)
+args = a[0]["params"]["arguments"] if a else {}
+check("checkouts: the stop lists the session's checkout, unchanged",
+      args.get("checkouts") == [{"branch": "feature/x", "repo": args.get("repo"), "fingerprint": sum_, "empty": False,
+                                 "changed": False}], args)
+check("checkouts: no path of the checkout in them", ('"' + clone + '"') not in json.dumps(args.get("checkouts"))
+      and (clone + os.sep) not in json.dumps(args.get("checkouts")), args)
 
 # 2. a stop with a ready pull request: refused once, then the loop guard lets the continued stop through
 reset()
@@ -186,10 +215,10 @@ check("ready-pr: refused with today's line", out == json.dumps(EN, ensure_ascii=
       or json.loads(out or "{}") == EN, out)
 check("ready-pr: refused file holds the fingerprint", refused_file() == sum_, refused_file())
 check("ready-pr: nothing cleared", cleared_files() == [])
-n = len(srv.calls)
+n = len(asked(srv))
 out = run(srv.origin, clone, active=True)
 check("ready-pr: the continued stop passes", out == "", out)
-check("ready-pr: and asks nothing", len(srv.calls) == n, srv.calls[n:])
+check("ready-pr: and asks nothing", len(asked(srv)) == n, srv.calls)
 
 # 3. a stop on main with unchecked commits: refused (the server says so)
 main_clone = make_clone("onmain")

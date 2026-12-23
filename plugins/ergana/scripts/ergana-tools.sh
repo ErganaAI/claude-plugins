@@ -8,7 +8,8 @@
 #   the step or the change's event is the subagent's (the Sessions page folds a subagent and the
 #   plan it drives, even when it edits another repository or only through Bash), and a subagent
 #   driving a change is served the execute step it can run; the main conversation's carry none;
-# - check_done also carries its checkout's branch and origin (credentials dropped), plain values only;
+# - check_done also carries its checkout's branch and origin (credentials dropped), plain values only,
+#   and, for an Ergana that takes them, the checkouts this session's own calls changed (own-work.py);
 # - check_done is the Stop hook's, and the main agent's after a refused stop: the agent's call
 #   carries the repository's fingerprint (fingerprint.sh) and the one the session started with
 #   (session-context.sh), computed here; the server lets the next stop through when the
@@ -198,6 +199,13 @@ if [ "$tool" = check_done ] || [ "$tool" = record_check ]; then
   if [ ${#url} -le 500 ] && printf '%s' "$url" | LC_ALL=C grep -Eq '^[A-Za-z0-9._/:@+~%-]+$'; then
     new=$(printf '%s' "$new" | sed 's|^{|{"repo":"'"$url"'",|')
   fi
+fi
+if [ "$tool" = check_done ]; then
+  # The checkouts this session's own calls changed (own-work.py), only to an Ergana that takes them, added
+  # last (strip above would take their "repo" for the call's own): plain tokens only (no quote, backslash, |
+  # or &), so the list goes into the call as it is printed.
+  listed=$(python3 -I "$here/own-work.py" list check_done "$session" "$PWD" "$sum" 2>/dev/null)
+  case $listed in '['*']') new=$(printf '%s' "$new" | sed 's|^{|{"checkouts":'"$listed"',|') ;; esac
 fi
 if [ "$tool" = report_step ] || [ "$tool" = get_messages ]; then
   new=$(printf '%s' "$new" | strip relay_key)
