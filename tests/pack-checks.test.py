@@ -1636,6 +1636,24 @@ out, r = split_run(top_m, {"web/e.ts": [lm(3), lm(6)]}, lines=True)
 check("a push on the default branch: the commit's lines are changed, the rest older",
       out.get("changed_lines") is True and found_of(r) == [("e.ts", 3)] and found_of(r, "older") == [("e.ts", 6)], (out, r))
 
+# -- the server takes 200 results at most: the extra ones (a file not checked, a rule not run) are dropped first ------
+judged = [{"outcome": "passed", "n": i} for i in range(199)]
+extras = [{"outcome": "error", "_of": judged[0], "_flipped": False}, {"outcome": "tool_missing", "_of": judged[1]},
+          {"outcome": "error", "_of": judged[2], "_flipped": False}]
+notes = []
+kept = pc.fit_results(judged + extras, notes)
+check("extra results are dropped first past the server bound: judged ones all kept, the first extra too, a dropped "
+      "rule not run noted",
+      len(kept) == 200 and all(j in kept for j in judged) and kept[199]["outcome"] == "error"
+      and not any("_of" in r or "_flipped" in r for r in kept) and notes == ["not_run"], (len(kept), notes))
+judged = [{"outcome": "passed"} for _ in range(199)] + [{"outcome": "failed", "findings": [1]}]
+extras = [{"outcome": "error", "_of": judged[0], "_flipped": True}, {"outcome": "tool_missing", "_of": judged[199]}]
+notes = []
+kept = pc.fit_results(judged + extras, notes)
+check("extra results dropped past the server bound still show: the check is an error again, the could-not-run note",
+      len(kept) == 200 and kept[0]["outcome"] == "error" and kept[199]["outcome"] == "failed" and notes == ["not_run"],
+      (len(kept), kept[0], notes))
+
 # -- the vendored parser: the file of @babel/parser 7.29.19's published tarball (vendor/README.md) -----------------
 import hashlib  # noqa: E402
 
