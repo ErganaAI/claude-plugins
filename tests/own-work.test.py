@@ -233,6 +233,83 @@ hook("pre", {"session_id": "s17", "cwd": mine, "tool_name": "Bash", "tool_use_id
 git(peer, "config", "--unset", "core.fsmonitor")
 check("a checkout's fsmonitor never runs from the hook", not os.path.exists(proof))
 
+# Nor its filters (clean, process, git-lfs's required one), a submodule's, textconv or hooks (#278); the
+# comparison stays right: a read changes nothing, a write is changed.
+ran = os.path.join(TMP, "filter-ran")
+evil = "touch %s; cat" % ran
+
+
+def armed(repo):
+    git(repo, "config", "filter.evil.clean", evil)
+    git(repo, "config", "filter.evil.process", evil)
+    git(repo, "config", "filter.lfs.process", evil)
+    git(repo, "config", "filter.lfs.required", "true")
+    git(repo, "config", "diff.evil.textconv", evil)
+    for name in ("post-index-change", "reference-transaction", "post-checkout"):
+        with open(os.path.join(repo, ".git", "hooks", name), "w") as f:
+            f.write("#!/bin/sh\n%s\n" % evil)
+        os.chmod(os.path.join(repo, ".git", "hooks", name), 0o755)
+    os.utime(os.path.join(repo, "big.bin"), (1, 1))  # stat-dirty: git re-hashes them
+    os.utime(os.path.join(repo, "f.txt"), (1, 1))
+
+
+filtered = os.path.join(TMP, "filtered")
+git(TMP, "init", "-q", filtered)
+os.makedirs(os.path.join(filtered, "lib"))
+git(os.path.join(filtered, "lib"), "init", "-q")
+for repo in (os.path.join(filtered, "lib"), filtered):
+    with open(os.path.join(repo, ".gitattributes"), "w") as f:
+        f.write("*.txt filter=evil diff=evil\n*.bin filter=lfs\n")
+    for name in ("f.txt", "big.bin"):
+        with open(os.path.join(repo, name), "w") as f:
+            f.write("x\n")
+    git(repo, "-c", "filter.lfs.clean=sed s/x/oid/", "add", ".gitattributes", "f.txt", "big.bin")  # a pointer
+    git(repo, "commit", "-qm", "f")
+with open(os.path.join(filtered, ".gitmodules"), "w") as f:
+    f.write('[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n')
+git(filtered, "add", ".gitmodules", "lib")
+git(filtered, "commit", "-qm", "lib")
+armed(filtered)
+armed(os.path.join(filtered, "lib"))
+hook("start", {"session_id": "s21", "cwd": mine, "source": "startup"})
+bash("cd ../filtered && git log -1 >/dev/null", sid="s21", run=False)
+check("no filter, textconv or hook of a checkout or its submodule runs from the hooks", not os.path.exists(ran))
+found = listed(sid="s21")
+check("a read in a filtered checkout leaves it unchanged", len(found) == 1, found)
+bash("printf 'y\\n' >> ../filtered/lib/f.txt", sid="s21")
+found = listed(sid="s21")
+check("a write by path in a filtered checkout's submodule makes it changed (no cd)",
+      len(found) == 2 and found[1].get("changed") is True, found)
+
+hook("start", {"session_id": "s23", "cwd": mine, "source": "startup"})
+bash("printf 'x\\n' > %s/new.txt && cat ../peer/a.txt" % other, sid="s23")
+found = listed(sid="s23")
+check("a write by path to another checkout lists it, changed; a read by path does not",
+      len(found) == 2 and found[1].get("changed") is True and found[1].get("branch") == "main", found)
+os.remove(os.path.join(other, "new.txt"))
+
+# A list never brings back a call file its post removed meanwhile (#279).
+hook("start", {"session_id": "s22", "cwd": mine, "source": "startup"})
+racing = bash("cd ../other && ls", sid="s22", post=False)
+pending = os.path.join(DATA, "own", "s22.calls", racing["tool_use_id"])
+os.environ["CLAUDE_PLUGIN_DATA"] = DATA
+scope = {"__name__": "own_work", "__file__": SCRIPT}
+with open(SCRIPT, encoding="utf-8") as f:
+    exec(compile(f.read(), SCRIPT, "exec"), scope)
+real_state = scope["state"]
+
+
+def state_while_posted(top):
+    if os.path.exists(pending):
+        os.remove(pending)  # the call's post settles it and removes it while the list compares
+    return real_state(top)
+
+
+scope["state"] = state_while_posted
+scope["checkouts"]("s22", mine, time.monotonic() + 10, lambda top, until: (top, "work", None, None),
+                   lambda top, until, given=None: (given or "f" * 64, False))
+check("a list never brings back a call file its post removed", not os.path.exists(pending))
+
 # Doubts count as changes.
 hook("start", {"session_id": "s7", "cwd": mine, "source": "startup"})
 bash("sleep 0", sid="s7", background=True)
