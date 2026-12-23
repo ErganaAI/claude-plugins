@@ -72,12 +72,12 @@ printf '%s\n' "$sum" >"$tmp/data/sent/s1.$key.check_done"
 post check_done "{\"through\":true,$c}" "$tmp/nowhere"
 [ ! -e "$cleared" ] && echo "ok   no-cwd" || { echo "FAIL no-cwd"; failed=1; }
 
-# files older than 30 days are removed from the four folders
-rm -rf "$tmp/data"; mkdir -p "$tmp/data/start" "$tmp/data/sent" "$tmp/data/cleared" "$tmp/data/refused"
-for d in start sent cleared refused; do touch -t 202001010000 "$tmp/data/$d/old"; touch "$tmp/data/$d/new"; done
+# files older than 30 days are removed from the five folders
+rm -rf "$tmp/data"; mkdir -p "$tmp/data/start" "$tmp/data/sent" "$tmp/data/cleared" "$tmp/data/refused" "$tmp/data/due"
+for d in start sent cleared refused due; do touch -t 202001010000 "$tmp/data/$d/old"; touch "$tmp/data/$d/new"; done
 post check_done '{}'
 left=$(cd "$tmp/data" && ls */* | tr '\n' ' ')
-[ "$left" = "cleared/new refused/new sent/new start/new " ] && echo "ok   cleanup" || { echo "FAIL cleanup: $left"; failed=1; }
+[ "$left" = "cleared/new due/new refused/new sent/new start/new " ] && echo "ok   cleanup" || { echo "FAIL cleanup: $left"; failed=1; }
 
 # The check folder: deleted when record_check answers a recorded outcome (pass or fail, plain or JSON-escaped),
 # kept after a refusal, while pairs are left, after check_done, and for another checkout.

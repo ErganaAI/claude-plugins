@@ -17,6 +17,8 @@
 # - begin_check and record_check are for the ergana:check subagent only; each keeps the fingerprint
 #   it carries (sent/<session>.<checkout>.<tool>) for cleared.sh, and record_check is denied when
 #   the repository moved since begin_check; check_done also says whether the repository has an origin remote;
+# - begin_check and record_check judge the checkout the last refused check_done named, when it is another one that this
+#   session's own record lists as changed (due-checkout.sh), else the folder the agent stands in;
 # - cwd, the agent's own working folder, is removed from every call (the hook's own cwd, read from the
 #   hook input, stays here): the server never receives a local path from an agent's call, except what
 #   this script cannot read, which passes untouched and which the server then reduces;
@@ -140,8 +142,16 @@ untouched() {
 }
 untouched && exit 0
 hex64() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; }
+cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
+# The check judges the checkout Ergana named, when it is another one this session changed (server#4150).
+# A check records on the checkout it began on, whatever check_done named since.
+case $tool in begin_check | record_check)
+  judge=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
+  [ "$tool" = begin_check ] && mode=begin || mode=of
+  [ -z "$cwd" ] || cwd=$("$here/due-checkout.sh" "$mode" "$session" "$cwd" "$judge")
+  ;;
+esac
 if [ "$tool" = record_check ] || [ "$tool" = check_done ]; then
-  cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   [ -n "$cwd" ] && cd "$cwd" 2>/dev/null || fail "no working folder"
 fi
 # The fingerprint this call carries is kept per checkout (sent/<session>.<checkout>.<tool>, the
@@ -159,7 +169,6 @@ sent() {
 }
 sum=
 if [ "$tool" = begin_check ]; then
-  cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   if [ -n "$cwd" ] && cd "$cwd" 2>/dev/null; then
     sum=$("$here/fingerprint.sh" .) && hex64 "$sum" && sent "$sum"
   fi
@@ -220,7 +229,6 @@ case $tool in report_step | next_step | record_step | report | open_change | rep
 esac
 new=$(printf '%s' "$new" | sed 's/^{/{"session_id":"'"$session"'",/; s/,}$/}/')
 if [ "$tool" = begin_check ] || [ "$tool" = record_check ]; then
-  cwd=$(printf '%s' "$outer" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
   agent=$(printf '%s' "$outer" | sed -n 's/.*[{,]"agent_id":"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p')
   transcript=$(printf '%s' "$outer" | sed -n 's/.*[{,]"transcript_path":"\([^"\\]*\)".*/\1/p')
   command -v python3 >/dev/null 2>&1 || deny "Ergana's check needs python3 on this machine."

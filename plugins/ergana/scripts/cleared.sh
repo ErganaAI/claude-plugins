@@ -10,25 +10,38 @@
 # own field counts, never a "through" quoted in a verdict's free text (review R1). Claude Code's
 # tool_response shape for an MCP tool is undocumented: the field is matched plain and
 # JSON-escaped, with optional spaces after the colon. No jq.
-# Files of start/, sent/, cleared/ and refused/ older than 30 days are removed.
+# A check_done answer also says which other checkout is due ("due_fingerprint"), kept for the check (due-checkout.sh):
+# record_check's answer is then about that checkout, and a recorded outcome forgets it.
+# Files of start/, sent/, cleared/, refused/ and due/ older than 30 days are removed.
 # The check folders (check/<session>.<checkout>/, the code check-prepare.py prepared for the rules
 # check) are deleted after a record_check that answers a recorded outcome ("outcome": pass or fail),
 # never after a refusal or while pairs are left, and any older than a day is removed here too.
 input=$(cat)
 data=${CLAUDE_PLUGIN_DATA:-}
 [ -n "$data" ] || exit 0
-for d in start sent cleared refused; do
+for d in start sent cleared refused due; do
   find "$data/$d" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 done
 find "$data/check" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -exec rm -rf {} + 2>/dev/null
 session=$(printf '%s' "$input" | sed -n 's/.*[{,]"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p' | head -n 1)
 tool=$(printf '%s' "$input" | sed -nE 's/.*[{,]"tool_name"[[:space:]]*:[[:space:]]*"mcp__plugin_ergana_ergana__(check_done|record_check)".*/\1/p' | head -n 1)
 cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' | head -n 1)
-[ -n "$session" ] && [ -n "$tool" ] && [ -n "$cwd" ] && cd "$cwd" 2>/dev/null || exit 0
-checkout=$("$(cd "$(dirname "$0")" && pwd)/fingerprint.sh" --key .) && [ -n "$checkout" ] || exit 0
+[ -n "$session" ] && [ -n "$tool" ] && [ -n "$cwd" ] && [ -d "$cwd" ] || exit 0
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "$tool" = check_done ]; then
+  due=$(printf '%s' "$input" | sed -nE 's/.*[{,][[:space:]]*\\*"due_fingerprint\\*"[[:space:]]*:[[:space:]]*\\*"([0-9a-f]{64})\\*".*/\1/p' | head -n 1)
+  "$here/due-checkout.sh" name "$session" "$cwd" "$due"
+  judged=$cwd
+else
+  agent=$(printf '%s' "$input" | sed -n 's/.*[{,]"agent_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]\{1,128\}\)".*/\1/p' | head -n 1)
+  judged=$("$here/due-checkout.sh" of "$session" "$cwd" "$agent")
+fi
+cd "$judged" 2>/dev/null || exit 0
+checkout=$("$here/fingerprint.sh" --key .) && [ -n "$checkout" ] || exit 0
 if [ "$tool" = record_check ] &&
   printf '%s' "$input" | grep -Eq '\\*"outcome\\*"[[:space:]]*:[[:space:]]*\\*"(pass|fail)\\*"'; then
   rm -rf "$data/check/$session.$checkout"
+  "$here/due-checkout.sh" forget "$session" "$judged" "$agent"
 fi
 sent=$(cat "$data/sent/$session.$checkout.$tool" 2>/dev/null)
 printf '%s' "$sent" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || exit 0

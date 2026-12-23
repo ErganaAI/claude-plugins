@@ -1,0 +1,121 @@
+#!/bin/sh
+# plugins/ergana/scripts/due-checkout.sh, with ergana-tools.sh, check-work.py and cleared.sh (server#4150): the rules
+# check judges the checkout Ergana named, from where the agent stands and with no `cd`, only when the session's own
+# record lists it as changed; any other path is refused, never read:
+#   sh tests/due-checkout.test.sh
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+scripts="$here/plugins/ergana/scripts"
+fp="$scripts/fingerprint.sh"
+tmp=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+failed=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export CLAUDE_PLUGIN_DATA="$tmp/data"
+expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; failed=1; fi; }
+has() { case $2 in *"$3"*) echo "ok   $1" ;; *) echo "FAIL $1: '$2' lacks '$3'"; failed=1 ;; esac; }
+hasnt() { case $2 in *"$3"*) echo "FAIL $1: '$2' has '$3'"; failed=1 ;; *) echo "ok   $1" ;; esac; }
+absent() { if [ -e "$2" ]; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi; }
+stands="$tmp/stands" named="$tmp/the other" secret="$tmp/secret"
+for r in "$stands" "$named" "$secret"; do
+  git init -q "$r" && git -C "$r" commit -q --allow-empty -m init
+  echo 'x = 1' >"$r/$(basename "$r" | tr ' ' -).py"
+done
+key=$("$fp" --key "$stands")
+named_key=$("$fp" --key "$named")
+due="$tmp/data/due/s1.$key"
+own() { mkdir -p "$tmp/data/own"; { echo complete; printf '%s\n' "$@"; } >"$tmp/data/own/s1"; }
+# pre <tool> <tool_input JSON>: the check's call, from where the agent stands
+pre() {
+  printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","agent_type":"ergana:check","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":%s}' \
+    "${from:-$stands}" "$1" "$2" | sh "$scripts/ergana-tools.sh"
+}
+# post <tool> <tool_response JSON>: what Ergana answered, from where the agent stands
+post() {
+  printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","tool_name":"mcp__plugin_ergana_ergana__%s","tool_response":%s}' \
+    "${from:-$stands}" "$1" "$2" | sh "$scripts/cleared.sh"
+}
+refuse() { post check_done "{\"structuredContent\":{\"through\":false,\"due_fingerprint\":\"$1\"}}"; }
+
+own "$stands" "$named"
+has no-name-judges-the-agents-folder "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
+sum=$("$fp" "$named")
+refuse "$sum"
+out=$(pre begin_check '{"x":1}')
+has named-checkout-is-prepared "$out" '"path":"the-other.py"'
+hasnt named-checkout-only "$out" 'stands.py'
+hasnt no-local-path-is-sent "$out" "$tmp"
+expect begin-keeps-the-named-fingerprint "$(cat "$tmp/data/sent/s1.$named_key.begin_check")" "$sum"
+# begin_check's answer: the check's id is kept in the named checkout's folder
+id=0b7f1f3e-7a43-4c63-8a39-5b2c7f6f0a11
+printf '{"session_id":"s1","cwd":"%s","agent_id":"ag1","agent_type":"ergana:check","tool_name":"mcp__plugin_ergana_ergana__begin_check","tool_input":{},"tool_response":{"structuredContent":{"check_id":"%s","batches":[]}}}' \
+  "$stands" "$id" | python3 -I "$scripts/check-work.py" >/dev/null
+expect check-id-is-the-named-checkouts "$(cat "$tmp/data/check/s1.$named_key/check_id" 2>/dev/null)" "$id"
+# the agent's own folder moving does not make the named checkout's check stale; the named one moving does
+echo 'y = 2' >"$stands/more.py"
+has record-carries-the-named-fingerprint "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$sum\""
+echo 'y = 2' >"$named/more.py"
+has record-refused-when-the-named-one-moved "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" 'The repository changed while the check ran'
+rm "$named/more.py"
+pre record_check '{"edit_seq":1,"verdicts":[]}' >/dev/null
+post record_check "{\"structuredContent\":{\"outcome\":\"pass\",\"through\":true,\"cleared\":\"$sum\"}}"
+expect the-pass-clears-the-named-checkout "$(cat "$tmp/data/cleared/s1.$named_key" 2>/dev/null)" "$sum"
+absent the-named-check-folder-is-deleted "$tmp/data/check/s1.$named_key"
+absent a-recorded-outcome-forgets-the-name "$due"
+
+# a JSON-escaped answer names it too
+post check_done "\"{\\\"through\\\": false, \\\"due_fingerprint\\\": \\\"$sum\\\"}\""
+expect escaped-name-kept "$(cat "$due")" "$named"
+# an answer that names none forgets it
+post check_done '{"structuredContent":{"through":false}}'
+absent no-name-forgets-it "$due"
+
+# a check stays on the checkout it began on, when a check_done answered meanwhile names none, or another
+for named_since in '' "$("$fp" "$stands")"; do
+  refuse "$sum"
+  pre begin_check '{"x":1}' >/dev/null
+  refuse "$named_since"
+  has "running-check-keeps-its-checkout:$named_since" "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$sum\""
+  has "its-next-batch-too:$named_since" "$(pre begin_check '{"x":1}')" '"path":"the-other.py"'
+  post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
+done
+post check_done '{"structuredContent":{"through":false}}'
+pre begin_check '{"x":1}' >/dev/null
+refuse "$sum"
+has running-check-of-the-agents-folder-stays "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$("$fp" "$stands")\""
+post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
+# the check passes from a folder of the named checkout: no later check from the first folder is sent there
+refuse "$sum"
+mkdir "$named/sub"
+from="$named/sub"
+pre begin_check '{"x":1}' >/dev/null
+pre record_check '{"edit_seq":1,"verdicts":[]}' >/dev/null
+post record_check "{\"structuredContent\":{\"outcome\":\"pass\",\"through\":true,\"cleared\":\"$sum\"}}"
+from=
+absent a-pass-in-the-named-folder-forgets-the-name "$due"
+has a-later-check-judges-the-agents-folder "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+
+# a checkout the record does not list is never found, nor read from a kept path
+refuse "$("$fp" "$secret")"
+absent unlisted-checkout-not-kept "$due"
+mkdir -p "$tmp/data/due"
+for path in "$secret" "$named/../secret" "the other" ""; do
+  printf '%s\n' "$path" >"$due"
+  out=$(pre begin_check '{"x":1}')
+  has "unlisted-path-refused:$path" "$out" '"path":"stands.py"'
+  hasnt "unlisted-path-never-read:$path" "$out" 'secret.py'
+done
+# the kept path is refused once the record no longer lists it, or its folder is gone
+printf '%s\n' "$named" >"$due"
+own "$stands"
+has path-off-the-record-refused "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+own "$stands" "$tmp/gone"
+printf '%s\n' "$tmp/gone" >"$due"
+has deleted-checkout-leaves-the-agents-folder "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+# another session's name never applies
+own "$stands" "$named"
+rm -f "$due"
+printf '%s\n' "$named" >"$tmp/data/due/s2.$key"
+has another-sessions-name-ignored "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+exit $failed
