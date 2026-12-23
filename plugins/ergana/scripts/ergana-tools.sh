@@ -79,7 +79,7 @@ if [ -n "$copy" ]; then
 fi
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
-  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install)
+  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | session_process)
     deny "Ergana's $tool is called by Ergana's hooks only, never directly." ;;
   check_done)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"[^"]' &&
