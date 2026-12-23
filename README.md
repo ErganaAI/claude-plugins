@@ -130,7 +130,8 @@ In the VS Code extension's panel, plugins are managed with `/plugins`.
   `~/.local/state/ergana/sessions` (0600) and sends Ergana one hash of it (`session_process`, called by the hooks
   only), made of the machine, boot, process id and start time, never those values. The next session in the same
   workspace on that machine sends, with its own, the records whose process is gone (at most 20), and only when the
-  machine's own facts are sure; when they are not, it sends nothing. It never writes a line in the session; a failure
+  machine's own facts are sure; when they are not, it sends nothing. A reboot counts on macOS only: on Linux, clones
+  of one image that share a machine-id, a hostname and a home cannot be told from one. It never writes a line in the session; a failure
   lands in `~/.local/state/ergana/session-proof.log`.
 - From 0.19.17, Ergana's Sessions page shows each session's subagents: when one starts and ends (`SubagentStart`,
   `SubagentStop`), the `Agent` tool's description, type and whether it runs in the background (after the tool call),
