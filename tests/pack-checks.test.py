@@ -1711,6 +1711,19 @@ h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput",
 check("a report that fails to send never undoes another report's refusal: the push is refused",
       p.returncode == 0 and h.get("permissionDecision") == "deny" and h.get("permissionDecisionReason") == LINE,
       (p.returncode, p.stdout, p.stderr))
+
+
+def refuse_then_hang(a):
+    if has(a, "c200"):
+        time.sleep(30)  # past the part's own timeout: this part never answers
+    return REFUSE
+
+
+p = push(top5, batch_answers(refuse_then_hang), env=passing)
+h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput", {})
+check("a refusal in the first report stands when the second times out: the push is refused",
+      p.returncode == 0 and h.get("permissionDecision") == "deny" and h.get("permissionDecisionReason") == LINE,
+      (p.returncode, p.stdout, p.stderr))
 p = push(top5, batch_answers(lambda a: "HTTP500" if has(a, "c000") else json.dumps({"decision": "allow"})), env=passing)
 check("no refusal and one report failing: the could-not-reach line, exit 1 (the push goes through)",
       p.returncode == 1 and p.stderr.strip().startswith("Ergana ›") and "deny" not in p.stdout, (p.returncode, p.stdout, p.stderr))
