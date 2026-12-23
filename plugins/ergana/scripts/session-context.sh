@@ -34,8 +34,7 @@ esac
 printf "%s" "$1" | python3 -I "$2/self-update.py"' sh "$input" "${installer%/*}" >/dev/null 2>&1 &) >/dev/null 2>&1
 
 # The rule packs' tools (pack-install.py): its path for the agent's shell (the install answer is its `answer`
-# command, never a direct call of the tool), and the probe, at most about 8 s in all and silent on any failure:
-# it prints the install offer the server answers, which joins the lines below.
+# command, never a direct call of the tool). The probe is run by repo-checks.py below.
 pack_install="$(cd "$(dirname "$0")" && pwd)/pack-install.py"
 case "$pack_install" in
   *"'"*) ;;
@@ -95,7 +94,9 @@ workspace_lines() {
 workspace_lines
 [ -z "$widgets" ] || notice="${notice:+$notice
 }$widgets"
-[ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$pack_install" probe 2>/dev/null
+# The rule packs' probe (pack-install.py) and the count of the repository's own checks, at once (repo-checks.py
+# probe), about 5 s and silent on any failure: at most one offer the server answers joins the lines.
+[ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$here/repo-checks.py" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,
 # at most 2 s (it checks the token over the network), that never prints the token:

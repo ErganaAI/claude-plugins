@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.39.0 (2026-12-23)
+
+- A repository can list its quick checks in `.ergana` on its default branch: they run when your agent commits, and a failing one refuses the commit until it passes or you allow that one commit.
+- With no list, Ergana offers to set one up: your agent finds the checks you already have and opens a pull request for you to approve.
+- Ergana counts runs and catches from check names, results and durations: never a command, output or file.
+
 ## 0.38.0 (2026-12-22)
 
 - Rule pack checks now also read Vue files, SQL (in .sql files and inside your code's strings) and Python. A SQL file the checker cannot read is skipped, and the push says so.

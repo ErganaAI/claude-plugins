@@ -3,6 +3,8 @@
 
     repo-checks.py <session folder> [<folder>]    what would be read, as JSON
     repo-checks.py asked | answered                AskUserQuestion's two hooks, the hook input on stdin
+    repo-checks.py probe                           SessionStart's input on stdin
+    repo-checks.py send                            one commit's report on stdin, started by `gate`
 
 Read from `.ergana` at the commit `refs/remotes/origin/HEAD` names: never from the working copy, the index, another
 branch or a look-alike tag, and never from the network. Only a checkout of the session's own repository (the same
@@ -17,7 +19,14 @@ Other lines are not this script's. Callers load it by its path (with `__file__`)
 list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
 commits of a command line) and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
-question dialog: `asked` and `answered` read their answer (DR-0492.D1). Python 3.9, standard library only.
+question dialog: `asked` and `answered` read their answer (DR-0492.D1).
+
+What Ergana is told goes through ergana-hook.py (fresh headers, DR-0059.D1): the repository's remote URL, names,
+results, durations, a count, a commit and its date; never a command, an output, a file name or a path. Each run of
+a commit's checks is sent by a detached process (report_repo_checks), so the commit never waits. At session start
+`probe` sends how many checks the default branch declares (report_repo_setup) while pack-install.py probes the rule
+packs, and prints one of the two answers, the packs' first. A failure is written to checks/report.log in the
+plugin's data folder, never shown. Python 3.9, standard library only.
 """
 import hashlib
 import json
@@ -757,12 +766,17 @@ def drain(running, selector, key):
     return True
 
 
-def run(planned, ends, parent):
+def run(planned, ends, parent, spent=None):
     """Run the planned checks, {name: {"argv", "cwd"}}, four at a time until `ends`: {name: (result, output)},
-    result being pass, fail, missing, slow or unstarted. Every check has its own process group, killed at the
+    result being pass, fail, missing, slow or unstarted. `spent` gets each started check's milliseconds. Every check has its own process group, killed at the
     limit, on SIGTERM and when the hook's parent goes away."""
     env, results, waiting, running = check_env(), {}, list(planned.items()), {}
     stopped = []
+    spent = {} if spent is None else spent
+
+    def clock(name):
+        spent[name] = min(int((time.monotonic() - running[name]["started"]) * 1000), MAX_DURATION_MS)
+
     handled = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     before = {s: signal.signal(s, lambda number, frame: stopped.append(number)) for s in handled}
     selector = selectors.DefaultSelector()
@@ -783,7 +797,7 @@ def run(planned, ends, parent):
                 pipe = process.stdout.fileno()
                 os.set_blocking(pipe, False)
                 running[name] = {"process": process, "pipe": pipe, "open": True, "output": bytearray(),
-                                 "argv": one["argv"]}
+                                 "argv": one["argv"], "started": time.monotonic()}
                 selector.register(pipe, selectors.EVENT_READ, name)
             for key, _ in selector.select(0.05):
                 drain(running, selector, key.data)
@@ -793,6 +807,7 @@ def run(planned, ends, parent):
                 status = one["process"].poll()
                 if status is None:
                     continue
+                clock(name)
                 kill_group(one["process"])  # what it left running
                 until = time.monotonic() + 0.5
                 while one["open"] and time.monotonic() < until:
@@ -810,7 +825,8 @@ def run(planned, ends, parent):
                 else:  # ended by a signal: it did not finish
                     results[name] = ("fail" if status > 0 else "slow", output)
     finally:
-        for one in running.values():
+        for name, one in running.items():
+            clock(name)
             kill_group(one["process"])
             one["process"].wait()
             one["process"].stdout.close()
@@ -934,6 +950,151 @@ def answered(hook):
     return None
 
 
+# --- what Ergana is told ---------------------------------------------------------------------------------------
+
+#: The server's words for a check's result.
+RESULTS = {"pass": "passed", "fail": "failed", "slow": "timed_out", "missing": "missing", "unstarted": "error"}
+MAX_DURATION_MS = 90000
+#: A remote that is a URL or `host:path`: a folder of this machine used as origin is never sent.
+REMOTE = re.compile(r"(?:https?|ssh|git)://[^/\s]+/\S+|(?:[\w.-]+@)?[\w.-]{2,}:(?!//)[^\s\\]+")
+#: The whole session-start report, from its first call: the pack probe's own limit.
+PROBE_SECONDS = 5
+SEND_SECONDS = 20
+MAX_LOG = 65536
+
+
+def remote_url(top):
+    """The origin URL to send, its credentials dropped, or None."""
+    try:
+        status, out = git(top, "remote", "get-url", "origin")
+    except Failed as error:
+        log(error)
+        return None
+    url = re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", os.fsdecode(out).strip())
+    return url if status == 0 and len(url) <= 500 and REMOTE.fullmatch(url) else None
+
+
+def log(line):
+    """A failure of a report: kept in the plugin's data folder, never shown."""
+    print("repo-checks: %s" % line, file=sys.stderr)
+    data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if not data or not os.path.isdir(data):
+        return
+    path = os.path.join(data, "checks", "report.log")
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        full = os.path.exists(path) and os.path.getsize(path) > MAX_LOG
+        with open(path, "w" if full else "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), str(line).strip()[:300]))
+    except OSError as error:
+        print("repo-checks: %s" % error, file=sys.stderr)
+
+
+def script(name):
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+
+
+def tell(tool, timeout, fields, session, folder, hard):
+    """Ergana's answer to one call through ergana-hook.py, "" when it says nothing; None, and logged, when the call
+    failed."""
+    keys = ["%s=.sent.%s" % (key, key) for key in fields]
+    body = json.dumps({"session_id": session, "cwd": folder, "sent": fields})
+    try:
+        done = subprocess.run([sys.executable, "-I", script("ergana-hook.py"), tool, str(timeout)] + keys,
+                              input=body, capture_output=True, text=True, timeout=hard)
+    except (OSError, subprocess.SubprocessError) as error:
+        log("%s: %s" % (tool, type(error).__name__))
+        return None
+    if done.returncode != 0:
+        log("%s: %s" % (tool, done.stderr.strip()))
+        return None
+    return done.stdout
+
+
+def send_report(folder, session, top, outcome, checks):
+    """Start the process that reports one run of a commit's checks, and do not wait for it."""
+    repo = remote_url(top)
+    if not repo:
+        return
+    report = {"session_id": session, "cwd": folder,
+              "report": {"repo": repo, "outcome": outcome, "checks": checks}}
+    try:
+        child = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "send"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        child.stdin.write(json.dumps(report).encode())
+        child.stdin.close()
+    except OSError as error:
+        log(error)
+
+
+def send():
+    given = json.loads(sys.stdin.read())
+    tell("report_repo_checks", SEND_SECONDS, given["report"], given["session_id"], given["cwd"], SEND_SECONDS + 5)
+    return 0
+
+
+def setup(raw, ends):
+    """What Ergana says of the checks of the session's repository at its start, or None: nothing is sent when the
+    merged list cannot be told."""
+    try:
+        hook = json.loads(raw)
+        session, cwd = hook["session_id"], hook["cwd"]
+    except (ValueError, KeyError, TypeError) as error:
+        log("probe: %s" % type(error).__name__)
+        return None
+    if not isinstance(session, str) or not isinstance(cwd, str) or not os.path.isdir(cwd):
+        return None
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    result = read(folder, cwd)
+    repo = remote_url(result["top"]) if result["state"] == "ok" else None
+    if not repo:
+        return None
+    try:
+        status, date = git(result["top"], "log", "-1", "--format=%cI", result["commit"])
+    except Failed as error:
+        log(error)
+        return None
+    left = ends - time.monotonic()
+    if status != 0 or left < 1.5:
+        log("report_repo_setup: not sent")
+        return None
+    # declared, the lines that do not run included: a broken list is still a list
+    count = min(len(result["checks"]) + len(result["lines"]), MAX_CHECKS)
+    fields = {"repo": repo, "checks": count, "commit": result["commit"], "committed_at": date.decode("ascii").strip()}
+    out = tell("report_repo_setup", PROBE_SECONDS, fields, session, cwd, left)
+    if not out:
+        return None
+    try:
+        said = json.loads(out).get("repo_checks")
+    except (ValueError, AttributeError):
+        log("report_repo_setup: unreadable answer")
+        return None
+    return said if isinstance(said, str) and said.strip() else None
+
+
+def probe(raw):
+    """The rule packs' probe and the checks' report at once; one of their answers is printed, the packs' first."""
+    ends = time.monotonic() + PROBE_SECONDS
+    packs = None
+    try:
+        packs = subprocess.Popen([sys.executable, "-I", script("pack-install.py"), "probe"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        packs.stdin.write(raw.encode())
+        packs.stdin.close()
+    except OSError as error:
+        log("pack probe: %s" % error)
+    said = setup(raw, ends)
+    offered = ""
+    if packs:
+        offered = packs.stdout.read().decode("utf-8", "replace")
+        packs.wait()
+    if offered.strip():
+        sys.stdout.write(offered)
+    elif said:
+        print(said)
+    return 0
+
+
 # --- the gate --------------------------------------------------------------------------------------------------
 
 def refusal(failing, standing, question):
@@ -950,7 +1111,7 @@ def refusal(failing, standing, question):
     return "\n\n".join(parts)
 
 
-def gate_checkout(top, repository_checks, group, session, lines_in_call, ends, parent, out):
+def gate_checkout(folder, top, repository_checks, group, session, lines_in_call, ends, parent, out):
     """One checkout's part of `gate`."""
     path = state_path(top)
     memory = recall(path)
@@ -988,6 +1149,7 @@ def gate_checkout(top, repository_checks, group, session, lines_in_call, ends, p
             yes["head"] = marker(top, ends)
             keep(path, memory)
         out["lines"].append(say("checks.allowed") % ", ".join(yes["checks"]))
+        send_report(folder, session, top, "allowed_by_person", [])
         return
 
     if state is not None and state in memory["passed"]:
@@ -996,7 +1158,11 @@ def gate_checkout(top, repository_checks, group, session, lines_in_call, ends, p
         keep(path, memory)
         return
 
-    results = run(plans, ends, parent)
+    spent = {}
+    results = run(plans, ends, parent, spent)
+    ran = [{"name": name, "result": RESULTS[results[name][0]], "duration_ms": spent.get(name, 0)}
+           for name in plans]
+    ran += [{"name": name, "result": "error", "duration_ms": 0} for name, _ in unrun]  # never planned
     failing, warned = [], []
     for name, (result, output) in results.items():
         if result == "pass":
@@ -1013,6 +1179,7 @@ def gate_checkout(top, repository_checks, group, session, lines_in_call, ends, p
             warned.append("%s (%s)" % (name, say("checks.run_" + why)))
     if warned:
         out["lines"].append(say("checks.not_run") % ", ".join(warned))
+    send_report(folder, session, top, "refused" if failing else "let_through" if unrun else "passed", ran)
     if not failing:
         if not unrun and state is not None:
             memory["passed"] = (memory["passed"] + [state])[-REMEMBERED:]
@@ -1056,7 +1223,7 @@ def gate(session_folder, session, found_commits, ends, parent):
         if result["checks"]:
             groups.setdefault(result["top"], (result["checks"], []))[1].append(one)
     for top, (repository_checks, group) in groups.items():
-        gate_checkout(top, repository_checks, group, session, len(found_commits), ends, parent, out)
+        gate_checkout(session_folder, top, repository_checks, group, session, len(found_commits), ends, parent, out)
     deny = say("checks.refused") % ", ".join(out["failed"]) if out["failed"] else None
     return {"deny": deny, "context": "\n\n".join(out["context"]), "lines": out["lines"]}
 
@@ -1080,10 +1247,14 @@ def question_hook(event):
 
 def main(args):
     if not args:
-        print("usage: repo-checks.py <session folder> [<folder>] | asked | answered", file=sys.stderr)
+        print("usage: repo-checks.py <session folder> [<folder>] | asked | answered | probe | send", file=sys.stderr)
         return 2
     if args[0] in ("asked", "answered"):
         return question_hook(args[0])
+    if args == ["probe"]:
+        return probe(sys.stdin.read())
+    if args == ["send"]:
+        return send()
     print(json.dumps(read(args[0], args[1] if len(args) > 1 else args[0])))
     return 0
 

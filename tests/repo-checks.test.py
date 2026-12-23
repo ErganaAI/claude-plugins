@@ -300,6 +300,8 @@ class Stub:
 
     def __init__(self):
         self.text, self.delay, self.calls = "", 0, 0
+        #: Each tool call received, in order; and per tool, its own delay and whether it is unknown (an older Ergana).
+        self.received, self.delays, self.unknown = [], {}, set()
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -307,11 +309,14 @@ class Stub:
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                given = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))["params"]
                 stub.calls += 1
-                stub.released.wait(stub.delay)
-                body = json.dumps({"jsonrpc": "2.0", "id": 1,
-                                   "result": {"content": [{"type": "text", "text": stub.text}]}}).encode()
+                stub.received.append(given)
+                stub.released.wait(stub.delays.get(given.get("name"), stub.delay))
+                result = {"content": [{"type": "text", "text": stub.text}]}
+                if given.get("name") in stub.unknown:
+                    result = {"isError": True, "content": [{"type": "text", "text": "Unknown tool"}]}
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(body)))
@@ -839,6 +844,87 @@ class Commit(unittest.TestCase):
                         "cd %s && git commit -m x" % outside, "git commit-tree x"):
             with self.subTest(command):
                 self.assertFalse(self.commit(top, command)["denied"], command)
+
+    # What Ergana is told of a run (report_repo_checks), through a detached process.
+    def published(self, checks=None):
+        top = self.repo(checks)
+        git(top, "remote", "set-url", "origin", "https://bob:ghp_secret@github.com/acme/widgets.git")
+        return top
+
+    def reports(self, count):
+        """The first `count` reports received, their durations checked and set to 0."""
+        end = time.time() + 10
+        while True:
+            got = [r for r in self.stub.received if r["name"] == "report_repo_checks"]
+            if len(got) >= count or time.time() > end:
+                break
+            time.sleep(0.02)
+        self.assertEqual(len(got), count, self.stub.received)
+        out = []
+        for one in got:
+            for check in one["arguments"]["checks"]:
+                self.assertIsInstance(check["duration_ms"], int)
+                self.assertTrue(0 <= check["duration_ms"] <= 90000, check)
+                check["duration_ms"] = 0
+            out.append(one["arguments"])
+        return out
+
+    def sent(self, outcome, *checks):
+        with open(os.path.join(HERE, "plugins", "ergana", ".claude-plugin", "plugin.json")) as f:
+            version = json.load(f)["version"]
+        return {"session_id": "s1", "plugin_version": version, "repo": "https://github.com/acme/widgets.git",
+                "outcome": outcome, "checks": [{"name": n, "result": r, "duration_ms": 0} for n, r in checks]}
+
+    def test_19_a_report_holds_no_command_output_file_or_path(self):
+        top = self.published()
+        self.stage(top)
+        result = self.commit(top)
+        self.assertEqual(self.reports(1), [self.sent("refused", ("lint", "failed"))])
+        self.answer(top, [self.question(result)])
+        self.assert_passes(self.commit(top))
+        self.assertEqual(self.reports(2)[1], self.sent("allowed_by_person"))
+        self.stage(top, text="fine\n")
+        self.assert_passes(self.commit(top))
+        self.assertEqual(self.reports(3)[2], self.sent("passed", ("lint", "passed")))
+        everything = json.dumps(self.stub.received)
+        for secret in ("check.py", "a.py", self.root, "ghp_secret", "git commit"):
+            self.assertNotIn(secret, everything)
+
+    def test_20_a_check_that_did_not_run_is_let_through(self):
+        top = self.published(check_lines() + check_lines("gone", "no-such-program-here"))
+        self.stage(top, text="fine\n")
+        self.assert_passes(self.commit(top))
+        self.assertEqual(self.reports(1), [self.sent("let_through", ("lint", "passed"), ("gone", "missing"))])
+
+    def test_21_the_commit_never_waits_and_a_failed_report_is_only_logged(self):
+        top = self.published()
+        self.stage(top, text="fine\n")
+        self.stub.delays["report_repo_checks"] = 3600
+        started = time.monotonic()
+        result = self.commit(top)
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual((result["code"], result["stdout"], result["stderr"]), (0, "", ""))
+        self.reports(1)
+        self.stub.delays.clear()
+        self.stub.unknown.add("report_repo_checks")
+        self.stage(top, text="fine again\n")
+        result = self.commit(top)
+        self.assertEqual((result["code"], result["stdout"], result["stderr"]), (0, "", ""))
+        log, end = os.path.join(self.data, "checks", "report.log"), time.time() + 10
+        written = ""
+        while time.time() < end and "Unknown tool" not in written:
+            time.sleep(0.05)
+            if os.path.exists(log):
+                with open(log) as f:
+                    written = f.read()
+        self.assertIn("report_repo_checks: Unknown tool", written)
+
+    def test_22_a_folder_as_origin_is_never_sent(self):
+        top = self.repo()
+        self.stage(top, text="fine\n")
+        self.assert_passes(self.commit(top))
+        time.sleep(0.5)
+        self.assertEqual([r["name"] for r in self.stub.received if r["name"] != "before_edit"], [])
 
     def test_18_the_check_agent_triggers_nothing(self):
         top = self.repo()
