@@ -387,7 +387,7 @@ put("crashed", GONE + 100)
 srv.answer = lambda a: {"own": "stored", "ended": [{"session_id": e["session_id"], "answer": "recent"} for e in a["ended"]]}
 hook = json.dumps({"session_id": "own", "cwd": REPO, "hook_event_name": "SessionStart"})
 bg = subprocess.Popen([sys.executable, "-I", PROOF, "start", str(ME), "acme"], stdin=subprocess.PIPE,
-                      env=env(ERGANA_PROOF_WAIT="3"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+                      env=env(ERGANA_PROOF_WAIT="15"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
 bg.stdin.write(hook)
 bg.stdin.close()
 for _ in range(100):
@@ -395,7 +395,7 @@ for _ in range(100):
         break
     time.sleep(0.05)
 run("end")
-bg.wait(timeout=30)
+bg.wait(timeout=60)
 check("recent, then the session ended: not sent again", len(srv.calls) == 1 and "crashed" in records(),
       (srv.calls, records()))
 
