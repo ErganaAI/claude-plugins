@@ -168,6 +168,47 @@ hook("start", {"session_id": "s13", "cwd": mine, "source": "startup"})
 bash("cd - ; cd nowhere ; true", sid="s13")
 check("a `cd` to a missing folder changes nothing", listed(sid="s13")[0].get("changed") is False)
 
+# A quoted `cd` is read; a call that moves the shell to a checkout pre could not see (a variable) marks it.
+hook("start", {"session_id": "s14", "cwd": mine, "source": "startup"})
+bash("cd \"../other\" && printf 'x\\n' > new.txt", sid="s14")
+check("a quoted `cd` to another checkout lists it, changed", len(listed(sid="s14")) == 2)
+os.remove(os.path.join(other, "new.txt"))
+hook("start", {"session_id": "s15", "cwd": mine, "source": "startup"})
+moved = {"session_id": "s15", "cwd": mine, "tool_name": "Bash", "tool_use_id": "toolu_moved",
+         "tool_input": {"command": "W=../other; cd $W && printf 'x\\n' > new.txt"}}
+hook("pre", moved)
+subprocess.run(["/bin/sh", "-c", moved["tool_input"]["command"]], cwd=mine, capture_output=True, env=env())
+hook("post", dict(moved, cwd=other))
+found = listed(sid="s15")
+check("a call that leaves the shell in a checkout pre did not see marks it changed",
+      len(found) == 2 and found[1].get("changed") is True, found)
+os.remove(os.path.join(other, "new.txt"))
+
+# A session resumed without a record: its first change elsewhere is still listed.
+hook("post", {"session_id": "s16", "cwd": mine, "tool_name": "Edit", "tool_use_id": "toolu_e16",
+              "tool_input": {"file_path": os.path.join(peer, "a.txt")}})
+found = listed(sid="s16")
+check("a record its start did not write keeps its first checkout", len(found) == 2 and "changed" not in found[0]
+      and found[1].get("changed") is True, found)
+
+# A call whose post never came is settled once, at the first list.
+hook("start", {"session_id": "s17", "cwd": mine, "source": "startup"})
+bash("ls", sid="s17", post=False)
+listed(sid="s17")
+check("a pending call is dropped once listed", not os.listdir(os.path.join(DATA, "own", "s17.calls")))
+
+# A checkout's own fsmonitor never runs from the hook, before the call is approved.
+proof = os.path.join(TMP, "fsmonitor-ran")
+hostile = os.path.join(TMP, "fsmonitor.sh")
+with open(hostile, "w") as f:
+    f.write("#!/bin/sh\ntouch %s\n" % proof)
+os.chmod(hostile, 0o755)
+git(peer, "config", "core.fsmonitor", hostile)
+hook("pre", {"session_id": "s17", "cwd": mine, "tool_name": "Bash", "tool_use_id": "toolu_fsm",
+             "tool_input": {"command": "cd ../peer && ls"}})
+git(peer, "config", "--unset", "core.fsmonitor")
+check("a checkout's fsmonitor never runs from the hook", not os.path.exists(proof))
+
 # Doubts count as changes.
 hook("start", {"session_id": "s7", "cwd": mine, "source": "startup"})
 bash("sleep 0", sid="s7", background=True)

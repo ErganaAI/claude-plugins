@@ -7,11 +7,11 @@
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
 `changed`, which Ergana counts as changed. `pre` (PreToolUse Bash) keeps the state of each checkout the command
-names (its cwd, a plain `cd X` or `-C X`) in data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and
-PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in the background
-(or a Monitor),
-a state lost, a git error, or a pre whose post never came with the checkout changed since: changed (Q256: silence
-never proves nothing changed). An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
+names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`) in data/own/<session id>.calls/<tool use id>; `post`
+(PostToolUse and PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in
+the background (or a Monitor), a state lost, a git error, a call that left the shell in a checkout pre did not see
+(`cd $W`), or a pre whose post never came with the checkout changed since: changed (Q256: silence never proves nothing
+changed). A record its start did not write begins "partial". An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
 The check agent's own calls (agent_type ergana:check) are never recorded.
 
 A checkout's state is the sha256 of its `git status --porcelain=v2` (untracked files included), each listed path's
@@ -38,8 +38,11 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-#: A folder a command moves to or names for git: `cd X` or `-C X`, X plain (no quote, variable or glob).
-DIRS = re.compile(r"(?:^|[\s;&|(])(?:cd|-C)\s+([A-Za-z0-9_./~+@:-]+)")
+#: A folder a command moves to or names for git: `cd X`, `pushd X` or `-C X`, X plain or quoted (no variable
+#: or glob: post marks the checkout a call left the shell in when pre did not see it).
+DIRS = re.compile(r"""(?:^|[\s;&|(])(?:cd|pushd|-C)\s+(?:"([^"$`\\]+)"|'([^']+)'|([A-Za-z0-9_./~+@:-]+))""")
+#: No program a checkout's own config names (fsmonitor) runs from these reads, before the call is approved.
+GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
@@ -66,10 +69,9 @@ def record_path(sid):
 
 def state(folder):
     """(top level, state) of the checkout holding `folder`, or None: outside one, or a git error."""
-    base = ["git", "-C", folder]
+    base = GIT + ["-C", folder]
     run = [base + ["rev-parse", "--show-toplevel", "HEAD"],
-           ["git", "--no-optional-locks", "-C", folder, "status", "--porcelain=v2", "-z", "--untracked-files=all",
-            "--no-renames"],
+           base + ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames"],
            base + ["rev-list", "HEAD", "--not", "origin/HEAD"]]
     procs = []
     try:
@@ -109,7 +111,7 @@ def top_of(path):
             return None
         folder = os.path.dirname(folder)
     try:
-        r = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+        r = subprocess.run(GIT + ["-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            timeout=GIT_SECONDS)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -117,15 +119,21 @@ def top_of(path):
 
 
 def mark(sid, tops):
-    """Appends each checkout to the session's record (one write, O_APPEND: concurrent hooks never mix lines)."""
+    """Appends each checkout to the session's record (one write, O_APPEND: concurrent hooks never mix lines);
+    a record its start did not write begins "partial"."""
     tops = [t for t in tops if t and "\n" not in t]
     if not tops:
         return
+    lines = "".join(t + "\n" for t in tops)
     try:
         os.makedirs(os.path.dirname(record_path(sid)), mode=0o700, exist_ok=True)
-        fd = os.open(record_path(sid), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            fd = os.open(record_path(sid), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            lines = "partial\n" + lines
+        except FileExistsError:
+            fd = os.open(record_path(sid), os.O_WRONLY | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as f:
-            f.write("".join(t + "\n" for t in tops))
+            f.write(lines)
     except OSError:
         pass
 
@@ -142,8 +150,8 @@ def recorded(sid):
 
 def folders(cwd, command):
     found = [cwd]
-    for d in DIRS.findall(command if isinstance(command, str) else ""):
-        d = os.path.expanduser(d)
+    for groups in DIRS.findall(command if isinstance(command, str) else ""):
+        d = os.path.expanduser("".join(groups))
         found.append(d if os.path.isabs(d) else os.path.join(cwd, d))
     # a folder that does not exist (`cd -`, one the command makes) is no other checkout: its cwd's is listed
     return list(dict.fromkeys(os.path.realpath(f) for f in found if os.path.isdir(f)))
@@ -186,17 +194,19 @@ def pre(hook, sid):
         mark(sid, list(states))
 
 
-def settle(sid, path):
-    """Compares a call's kept states with now, appends what moved, and drops the kept states."""
+def settle(sid, path, until=None):
+    """Compares a call's kept states with now and appends what moved (all of it once `until` is past); the
+    kept states, or None when lost."""
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
             states = json.load(f)
     except (OSError, ValueError):
-        return False
+        return None
     if not isinstance(states, dict):
         states = {}
-    mark(sid, [top for top, was in states.items() if (state(top) or (None, None))[1] != was])
-    return True
+    late = lambda: until is not None and time.monotonic() >= until
+    mark(sid, [top for top, was in states.items() if late() or (state(top) or (None, None))[1] != was])
+    return states
 
 
 def post(hook, sid):
@@ -211,9 +221,13 @@ def post(hook, sid):
         return
     tool_use = hook.get("tool_use_id")
     path = os.path.join(calls(sid), tool_use) if isinstance(tool_use, str) and ID.fullmatch(tool_use) else None
-    if path is None or not settle(sid, path):
-        if isinstance(cwd, str) and os.path.isabs(cwd):
-            mark(sid, [top_of(cwd)])  # its state from before is lost: changed
+    states = settle(sid, path) if path else None
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        # its state from before is lost, or the call moved the shell to a checkout pre did not see: changed
+        top = top_of(cwd)
+        if states is None or (top not in states and top not in recorded(sid)[1]):
+            mark(sid, [top])
+    if path is None:
         return
     try:
         os.remove(path)
@@ -279,7 +293,11 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
     except OSError:
         pending = []
     for name in pending:  # a call whose post has not come (yet): what moved since it began is changed
-        settle(sid, os.path.join(calls(sid), name))
+        settle(sid, os.path.join(calls(sid), name), until - 1)
+        try:
+            os.remove(os.path.join(calls(sid), name))
+        except OSError:
+            pass
     complete, done = recorded(sid)
     tops = [own[0]] + sorted(t for t in done if t != own[0])
     listed = []
