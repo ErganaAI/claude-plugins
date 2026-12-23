@@ -13,7 +13,8 @@ stores this session's process and declares the sessions whose process ended, at 
 
   another workspace: not judged;            older than 30 days: deleted, whatever its workspace, never sent;
   no trusted process list (ps missing, or this session's own Claude not in it): nothing written, nothing sent;
-  another pid namespace, or an empty or other host: unknown, never sent;   another boot: ended, `reboot`;
+  another pid namespace, or an empty or other host: unknown, never sent;   another boot: ended, `reboot` on macOS,
+  unknown on Linux (clones that share a machine-id, a hostname and a home cannot be told from a reboot);
   runs, not a zombie, same start time: alive;                              otherwise: ended, `process_gone`.
 
 When it is not sure, it declares nothing. Only records sent in the call are touched by its answer, and only while their
@@ -36,6 +37,10 @@ TEST = os.environ.get("ERGANA_AUTH_TEST") == "1"
 ROOT = os.environ.get("ERGANA_PROOF_ROOT", "") if TEST else ""
 MONTH = 30 * 86400
 MOST = 20
+RUN = 5  # seconds for one process lookup (ps, ioreg, sysctl)
+CALL = 15  # seconds ergana-hook.py gets for one session_process call, 2 more before it is killed
+WAIT = 130.0  # seconds before a `recent` answer is sent again
+WORST = 3 * RUN + 2 * (CALL + 2) + WAIT  # a start at worst: under its hook timeout (hooks.test.sh)
 DELETE = {"ended", "already_ended", "mismatch", "not_found"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 _xdg = os.environ.get("XDG_STATE_HOME", "")
@@ -46,9 +51,9 @@ LOG = os.path.join(STATE, "session-proof.log")
 
 def wait():
     try:
-        return float(os.environ["ERGANA_PROOF_WAIT"]) if TEST else 130.0
+        return float(os.environ["ERGANA_PROOF_WAIT"]) if TEST else WAIT
     except (KeyError, ValueError):
-        return 130.0
+        return WAIT
 
 
 def save(path, text):
@@ -82,7 +87,7 @@ def read(path):
 
 def run(argv, **kw):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=10, **kw).stdout
+        return subprocess.run(argv, capture_output=True, text=True, timeout=RUN, **kw).stdout
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -173,6 +178,14 @@ def records(now):
     except OSError:
         return out
     for sid in names:
+        if sid.endswith(".tmp"):  # a write killed before its rename; a recent one may still be renamed
+            try:
+                path = os.path.join(SESSIONS, sid)
+                if now - os.lstat(path).st_mtime > MONTH:
+                    os.remove(path)
+            except OSError:
+                pass
+            continue
         r = load(sid) if SID.fullmatch(sid) else None
         if r is None:
             continue
@@ -188,7 +201,9 @@ def judge(r, table, host, boot, ns):
     if r["ns"] != ns or not r["host"] or r["host"] != host:
         return None
     if r["boot"] != boot:
-        return "reboot"
+        # Linux: clones of one image that share a machine-id, a hostname and a home see each other as another boot
+        # in the same (init) pid namespace. macOS (ns empty) keeps it: its host is the machine's IOPlatformUUID.
+        return None if ns else "reboot"
     row = table.get(r["pid"])
     if row and (row[1] is None or not row[0].startswith("Z") and row[1] == r["start"]):
         return None
@@ -214,9 +229,9 @@ def answered(out):
 def call(hook, process, ended):
     data = dict(hook, process=process, ended=ended)
     try:
-        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "session_process", "30",
+        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "session_process", str(CALL),
                             "process=.process", "ended=.ended"], input=json.dumps(data), capture_output=True, text=True,
-                           timeout=40)
+                           timeout=CALL + 2)
     except (OSError, subprocess.SubprocessError) as e:
         log("session_process: %s" % type(e).__name__)
         return None

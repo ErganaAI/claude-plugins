@@ -299,6 +299,14 @@ run("start", ERGANA_PROOF_ROOT=lin)
 os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
 check("linux, same machine-id on another hostname: nothing sent", ended() == [] and "clone" in records(),
       (srv.calls, records()))
+# The same machine-id, hostname and init pid namespace on another boot: a reboot, or a clone that shares the home
+# while its session still runs. Linux cannot tell them apart: nothing sent.
+fresh()
+put("otherboot", 100, start="777", boot="otherboot", host=LH, ns=NS)
+os.rename(os.path.join(BIN, "ps"), os.path.join(TMP, "ps.away"))
+run("start", ERGANA_PROOF_ROOT=lin)
+os.rename(os.path.join(TMP, "ps.away"), os.path.join(BIN, "ps"))
+check("linux, another boot: nothing sent", ended() == [] and "otherboot" in records(), (srv.calls, records()))
 # A Linux whose pid namespace cannot be read: two containers of one image share the host's boot and their
 # machine-id, so their pids cannot be compared. Unsure: nothing sent.
 fresh()
@@ -324,6 +332,15 @@ put("ancient", GONE + 100, at=time.time() - 31 * 86400, workspace="globex")
 run("start")
 check("older than 30 days: dropped whatever its workspace, not sent", "ancient" not in records() and ended() == [],
       (records(), srv.calls))
+
+# A write killed before its rename leaves a temporary file: deleted after 30 days, a recent one kept (#259).
+fresh()
+for name, age in (("old.1.tmp", 31 * 86400), ("new.2.tmp", 60)):
+    put(name, GONE + 100)
+    os.utime(os.path.join(SESSIONS, name), (time.time() - age,) * 2)
+run("start")
+check("leftover .tmp: the old one deleted, the recent one kept, neither sent",
+      "old.1.tmp" not in records() and "new.2.tmp" in records() and ended() == [], (records(), srv.calls))
 
 fresh()
 now = time.time()

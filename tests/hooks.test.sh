@@ -280,6 +280,11 @@ else:
     if not h.get("async") or h.get("timeout") != 200 or [s for s in ("startup", "resume", "clear", "compact")
                                                           if re.fullmatch(m, s)] != ["startup", "resume", "clear"]:
         bad.append(f"session-proof.sh: async, 200 s, startup|resume|clear only: {g}")
+    # its worst case (lookups, two calls and the wait after a `recent` answer) and 15 s for the shell part fit (#258)
+    import os, runpy
+    worst = runpy.run_path(os.path.join(os.path.dirname(sys.argv[2]), "session-proof.py"))["WORST"]
+    if worst + 15 >= h["timeout"]:
+        bad.append(f"session-proof.py's worst case {worst} s and 15 s for the shell reach the hook's {h['timeout']} s")
 end = [h for g in hooks["SessionEnd"] for h in g["hooks"] if "session-proof.py" in h["command"]]
 if len(end) != 1 or not end[0]["command"].endswith("/session-proof.py end"):
     bad.append(f"SessionEnd: session-proof.py end: {end}")
