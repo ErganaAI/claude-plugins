@@ -7,18 +7,23 @@
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
 `changed`, which Ergana counts as changed. `pre` (PreToolUse Bash) keeps the state of each checkout the command
-names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`) in data/own/<session id>.calls/<tool use id>; `post`
-(PostToolUse and PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in
-the background (or a Monitor), a state lost, a git error, a call that left the shell in a checkout pre did not see,
-or a pre whose post never came with the checkout changed since: changed (Q256: silence never proves nothing
+names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`, any word with a slash) in
+data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and PostToolUseFailure Bash) compares and appends each
+checkout whose state moved to the record. A Bash in the background (or a Monitor), a state lost, a git error, a call
+that left the shell in a checkout pre did not see, or a pre whose post never came with the checkout changed since:
+changed (Q256: silence never proves nothing
 changed). A folder no reading can tell (`cd $W`) makes the record claim no checkout unchanged, and one its start did
 not write begins "partial". An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
 The check agent's own calls (agent_type ergana:check) are never recorded.
 
 A checkout's state is the sha256 of its `git status --porcelain=v2` (untracked files included), each listed path's
 size and modification time, and the commits of HEAD not on origin/HEAD (HEAD itself without one): a fetch or a pull of
-the default branch leaves it as it was, a write, a commit or a merge on the branch does not. Each half of a Bash call
-runs three git commands at once: 64 ms at the 95th percentile on a checkout of 3,713 files (Mac, 23 Dec 2026).
+the default branch leaves it as it was, a write, a commit or a merge on the branch does not. Each submodule is read
+as its own checkout. No program a checkout's config names runs, since pre runs before the call is approved: no
+fsmonitor, and every filter driver emptied (a filtered file whose stat moved, git-lfs's included, then reads as
+modified until git refreshes the index: a call that only refreshes it counts as a change). Each half of a Bash call
+runs five git commands per checkout, its filters' config first: 91 ms at the 95th percentile on a checkout of 3,722
+files (Mac at load 19, 23 Dec 2026; 84 ms before the filters were read).
 
 `list` prints check_done's, begin_check's or record_check's `checkouts` only when the kept answer of Ergana's tool list
 (server-fields.py) says the tool takes it: an older Ergana, or none known yet, gets none and judges the session's
@@ -39,15 +44,19 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-#: A folder a command moves to or names for git: `cd X`, `pushd X` or `-C X`, X plain or quoted (no variable
-#: or glob: post marks the checkout a call left the shell in when pre did not see it).
-DIRS = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+(?:"([^"$`\\]+)"|'([^']+)'|([A-Za-z0-9_./~+@:-]+))""")
+#: A folder a command moves to or names for git (`cd X`, `pushd X` or `-C X`), or any word with a slash (a path it
+#: may write), plain or quoted (no variable or glob: post marks the checkout a call left the shell in when pre did
+#: not see it).
+DIRS = re.compile(r"""(?:^|[\s;&|<>=("'])((?:cd|pushd|-C)\s+)?(?:"([^"$`\\]+)"|'([^']+)'|([^\s;&|<>=()"'`$\\]+))""")
 #: A folder a command moves to that no reading can tell (`cd $W`, `-C "$(...)"`): the record then claims no
 #: checkout unchanged (its line UNSEEN), as before this list.
 UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]""")
 UNSEEN = "?"
-#: No program a checkout's own config names (fsmonitor) runs from these reads, before the call is approved.
+#: No program a checkout's own config names (fsmonitor; filters: state) runs from these reads, before the call is
+#: approved; --no-optional-locks: no index written, so no hook; no partial clone's fetch of a missing object (its
+#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and GIT_ALLOW_PROTOCOL, over every protocol.* key.
 GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
+FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
@@ -72,31 +81,46 @@ def record_path(sid):
     return os.path.join(data(), "own", sid)
 
 
+def git_env():
+    return dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none")
+
+
 def state(folder):
     """(top level, state) of the checkout holding `folder`, or None: outside one, or a git error."""
     base = GIT + ["-C", folder]
-    run = [base + ["rev-parse", "--show-toplevel", "HEAD"],
-           base + ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames"],
-           base + ["rev-list", "HEAD", "--not", "origin/HEAD"]]
+    run = [base + ["config", "--name-only", "--get-regexp", FILTERS], base + ["rev-parse", "--show-toplevel", "HEAD"],
+           base + ["rev-list", "HEAD", "--not", "origin/HEAD"], base + ["ls-files", "--stage", "-z"]]
     procs = []
     try:
-        for c in run:
-            procs.append(subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
         until = time.monotonic() + GIT_SECONDS
-        outs = [p.communicate(timeout=max(until - time.monotonic(), 0.1))[0] for p in procs]
+        for c in run:
+            procs.append(subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env()))
+        drivers = {k[len("filter."):].rpartition(".")[0] for k in
+                   procs[0].communicate(timeout=max(until - time.monotonic(), 0.1))[0].decode("utf-8", "replace")
+                   .split("\n") if k}
+        if procs[0].returncode not in (0, 1) or any(not re.fullmatch(r"[^=\s]+", d) for d in drivers):
+            raise OSError  # a driver name `-c` cannot empty: not read
+        # every filter driver emptied: git hashes the file as it is (a submodule's own config: read on its own)
+        off = [o for d in sorted(drivers) for o in ("-c", "filter.%s.clean=" % d, "-c", "filter.%s.process=" % d,
+                                                     "-c", "filter.%s.required=false" % d)]
+        status = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames",
+                  "--ignore-submodules=dirty"]
+        procs.append(subprocess.Popen(GIT + off + ["-C", folder] + status, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env=git_env()))
+        outs = [None] + [p.communicate(timeout=max(until - time.monotonic(), 0.1))[0] for p in procs[1:]]
     except (OSError, subprocess.SubprocessError):
         for p in procs:
             p.kill()
         return None
-    if procs[0].returncode not in (0, 128) or procs[1].returncode != 0:
+    if procs[1].returncode not in (0, 128) or procs[3].returncode != 0 or procs[4].returncode != 0:
         return None
-    lines = outs[0].decode("utf-8", "surrogateescape").split("\n")
+    lines = outs[1].decode("utf-8", "surrogateescape").split("\n")
     if not lines[0] or not os.path.isabs(lines[0]):
         return None
     top = lines[0]
     ahead = outs[2] if procs[2].returncode == 0 else ("\n".join(lines[1:])).encode()  # no origin/HEAD: HEAD
-    digest = hashlib.sha256(outs[1] + b"\0\0" + ahead)
-    for entry in outs[1].split(b"\0"):
+    digest = hashlib.sha256(outs[4] + b"\0\0" + ahead)
+    for entry in outs[4].split(b"\0"):
         path = entry.split(b" ", FIELDS.get(entry[:1].decode("latin-1"), 0))[-1] if entry[:1] != b"#" else b""
         if not path:
             continue
@@ -105,7 +129,27 @@ def state(folder):
             digest.update(b"%d %d\0" % (st.st_size, st.st_mtime_ns))
         except OSError:
             digest.update(b"-\0")
+    # each submodule (a gitlink of the index, in .gitmodules or not) checked out here, read as its own: its dirty files
+    subs = [e.partition(b"\t")[2] for e in outs[3].split(b"\0") if e.startswith(b"160000 ")]
+    for sub in subs:
+        folder = os.path.realpath(os.path.join(top, sub.decode("utf-8", "surrogateescape")))
+        if folder.startswith(top + os.sep) and checkout_top(folder) == folder:
+            found = state(folder)
+            if found is None:
+                return None
+            digest.update(found[1].encode() + b"\0")
     return top, digest.hexdigest()
+
+
+def checkout_top(path):
+    """The nearest folder up from `path` (a file or folder that may not exist) holding a `.git`, or None: no git
+    runs, so a path a command names costs a few stats."""
+    folder = os.path.realpath(path)
+    while not os.path.lexists(os.path.join(folder, ".git")):
+        if os.path.dirname(folder) == folder:
+            return None
+        folder = os.path.dirname(folder)
+    return folder
 
 
 def top_of(path):
@@ -117,7 +161,7 @@ def top_of(path):
         folder = os.path.dirname(folder)
     try:
         r = subprocess.run(GIT + ["-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                           timeout=GIT_SECONDS)
+                           timeout=GIT_SECONDS, env=git_env())
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
@@ -153,13 +197,15 @@ def recorded(sid):
     return lines[0] == "complete" and UNSEEN not in lines, {t for t in lines[1:] if t and t != UNSEEN}
 
 
-def folders(cwd, command):
-    found = [cwd]
-    for groups in DIRS.findall(command if isinstance(command, str) else ""):
-        d = os.path.expanduser("".join(groups))
-        found.append(d if os.path.isabs(d) else os.path.join(cwd, d))
-    # a folder that does not exist (`cd -`, one the command makes) is no other checkout: its cwd's is listed
-    return list(dict.fromkeys(os.path.realpath(f) for f in found if os.path.isdir(f)))
+def checkouts_named(cwd, command):
+    """The checkout of the cwd and of each folder or path the command names; a path that does not exist (`cd -`, a
+    file the command makes) is its nearest folder's."""
+    found = {cwd}
+    for moved, *word in DIRS.findall(command if isinstance(command, str) else ""):
+        d = os.path.expanduser("".join(word))
+        if moved or "/" in d:
+            found.add(d if os.path.isabs(d) else os.path.join(cwd, d))
+    return list(dict.fromkeys(filter(None, map(checkout_top, sorted(found)))))
 
 
 def calls(sid):
@@ -176,12 +222,12 @@ def pre(hook, sid):
         mark(sid, [UNSEEN])
     _, done = recorded(sid)
     states = {}
-    for folder in folders(cwd, tool_input.get("command")):
-        if folder in done:
+    for top in checkouts_named(cwd, tool_input.get("command")):
+        if top in done:
             continue
-        found = state(folder)
+        found = state(top)
         if found is None:
-            mark(sid, [top_of(folder)])  # a git error in a checkout: changed (none outside one)
+            mark(sid, [top])  # a git error in a checkout: changed
             continue
         if found[0] not in done:
             states[found[0]] = found[1]
@@ -202,8 +248,8 @@ def pre(hook, sid):
 
 
 def settle(sid, path, until=None):
-    """Compares a call's kept states with now and appends what moved (all of it once `until` is past); (the
-    kept states, those that did not move), or (None, None) when lost."""
+    """Compares a call's kept states with now, but for checkouts recorded already, and appends what moved (all of it
+    once `until` is past); (the kept states, those that did not move), or (None, None) when lost."""
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
             states = json.load(f)
@@ -211,9 +257,10 @@ def settle(sid, path, until=None):
         return None, None
     if not isinstance(states, dict):
         states = {}
-    still = {top: was for top, was in states.items()
-             if not (until is not None and time.monotonic() >= until) and (state(top) or (None, None))[1] == was}
-    mark(sid, [top for top in states if top not in still])
+    done = recorded(sid)[1]
+    still = {top: was for top, was in states.items() if top not in done
+             and not (until is not None and time.monotonic() >= until) and (state(top) or (None, None))[1] == was}
+    mark(sid, [top for top in states if top not in still and top not in done])
     return states, still
 
 
@@ -302,17 +349,12 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
         pending = []
     for name in filter(ID.fullmatch, pending):  # a call whose post has not come (yet): what moved since is changed
         path = os.path.join(calls(sid), name)
-        _, still = settle(sid, path, until - 1)
-        try:  # what is settled is not compared again; its post, if it comes, compares the rest
-            if still:
-                fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-                    json.dump(still, f)
-                os.replace(path + ".new", path)
-            elif still is not None:
+        # never written back (its post may remove it meanwhile): what moved is recorded, so not compared again
+        if settle(sid, path, until - 1)[1] == {}:
+            try:
                 os.remove(path)
-        except OSError:
-            pass
+            except OSError:
+                pass
     complete, done = recorded(sid)
     tops = [own[0]] + sorted(t for t in done if t != own[0])
     listed = []
