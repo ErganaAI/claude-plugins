@@ -184,12 +184,16 @@ const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|vue|py|go|java|kt|kts|rb|php|cs)$/;
 const readable = (p) => p.endsWith(".sql") || CODE_FILE.test(p);
 
 let parsed = new Map();
+// Whether the file being read holds SQL the parser refuses: a function body, or a string that starts like a statement.
+let partial = false;
+const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
 // those of its SQL strings (sql-strings.mjs); a code file its own parser cannot read counts as unparsed, like a .sql
 // file PostgreSQL refuses (DR-0432.D1).
 function info(real) {
   if (parsed.has(real)) return parsed.get(real);
   let found = null;
+  partial = false;
   const text = reads.read(real, readable);
   if (text !== null) {
     if (real.endsWith(".sql")) {
@@ -199,7 +203,10 @@ function info(real) {
       found = codeFacts(text, real);
     }
   }
-  if (found) found.text = text;
+  if (found) {
+    found.text = text;
+    found.partial = partial;
+  }
   parsed.set(real, found);
   return found;
 }
@@ -212,7 +219,10 @@ function codeFacts(text, real) {
   const found = { roots: [], lines: new Map(), ends: new Map(), starts: new Map() };
   for (const parts of literals) {
     const one = literal(parts);
-    if (!one) continue;
+    if (!one) {
+      partial ||= STATEMENT.test(built(parts, false, false).text);
+      continue;
+    }
     for (const raw of one.roots) found.roots.push(raw);
     for (const [node, n] of one.lines) found.lines.set(node, n);
     for (const [raw, n] of one.ends) found.ends.set(raw, n);
@@ -463,10 +473,14 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
   const body = { language, quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
-  if (!BODY_LANGUAGES.has(language) || depth >= MAX_BODY_DEPTH) return;
+  if (!BODY_LANGUAGES.has(language)) return;
+  const refused = partial;
+  partial = true; // until the body is parsed
+  if (depth >= MAX_BODY_DEPTH) return;
   if (language === "sql") {
     const inner = source.trim() ? parseSql(source) : [];
     if (!inner) return;
+    partial = refused;
     const text = Buffer.from(source, "utf8");
     // A dollar-quoted body is the source as is; a quoted one maps each of its value's bytes back to the source, or
     // (escapes it cannot follow) to its opening quote.
@@ -486,6 +500,7 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   if (!funcs || funcs.length !== 1) return;
   body.stmts = funcs;
   body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines);
+  if (body.parsed) partial = refused;
 }
 
 // Places the PL/pgSQL tree's lines (the body's first line plus a statement's lineno minus one) and parses each of its
@@ -775,6 +790,7 @@ function run(rule, files) {
   const match = query(rule.report.node);
   const results = [];
   let unparsed = 0;
+  const judged = new Set();
   let checked = 0;
   const chosen = [];
   for (const file of files) {
@@ -791,6 +807,7 @@ function run(rule, files) {
       continue;
     }
     checked += 1;
+    if (!f.partial) judged.add(real);
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
@@ -804,7 +821,9 @@ function run(rule, files) {
       results.push({ filePath: real, messages });
     }
   }
-  return { results, unparsed, checked };
+  // a folder file a join could not read may hide a finding of any pushed file
+  if (unread.size > unparsed) judged.clear();
+  return { results, unparsed, checked, judged };
 }
 
 // One check on its files: { code, out, err } as the engine's exit code, stdout and stderr (the header's).
@@ -834,7 +853,8 @@ function check(input, files) {
   const said = " file(s) the parser cannot read";
   if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + outcome.unparsed + said };
   const err = unread.size ? "skipped: " + unread.size + said : "";
-  return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err };
+  const checked = files.flatMap((f, i) => (outcome.judged.has(realOrNull(path.resolve(folder, f))) ? [i] : []));
+  return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err, checked };
 }
 
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
@@ -905,7 +925,7 @@ if (input && Array.isArray(input.new_tables) && typeof input.folder === "string"
 }
 if (input && Array.isArray(input.jobs)) {
   // A push's SQL checks, one process for all (the parser starts once): stdin {"jobs": [{check_id, rule, folder,
-  // files}...]}, each a check in its folder (an absolute path); stdout one JSON line {code, out, err} a check, in
+  // files}...]}, each a check in its folder (an absolute path); stdout one JSON line {code, out, err, checked} a check, in
   // order, written as each ends, so a crash of the process keeps the answers before it. Exit 0.
   for (const job of input.jobs) {
     let answer;

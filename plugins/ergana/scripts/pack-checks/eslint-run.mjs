@@ -8,6 +8,7 @@
 //         no flat config or no ruleFilter: pack-checks.py runs the command line instead. When rules of the list ran
 //         on no file, "rule not found or not enabled: <ids>" goes to stderr (pack-checks.py reads it as rules that did
 //         not run), with exit 1 when the run has problems (another rule's findings, a file that failed to parse), else 2.
+//         Otherwise "checked: [...]" does: the places in the arguments of the files linted with every rule of the list on.
 //
 // A listed rule that ran on no file (ESLint calls ruleFilter only for the rules a file's config turns on) is not run,
 // unless every linted file failed to parse (that stays an error), the rule is on for a linted file that failed to parse,
@@ -29,6 +30,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { erganaPlugin } from "./eslint-ergana.mjs";
+import { checkedLine } from "./lib/files.mjs";
 
 const JS = /\.[cm]?[jt]sx?$/;
 
@@ -162,6 +164,14 @@ async function main() {
       return problems ? 1 : 2;
     }
   }
+  // the files ESLint read with every rule of the list on (checkedLine): a message with no rule is a parse error or an
+  // ignored file
+  const judged = new Set();
+  for (const r of want.size ? results : []) {
+    const rules = (await eslint.calculateConfigForFile(r.filePath))?.rules;
+    if (rules && wanted.every((id) => on(rules[id])) && r.messages.every((m) => m.ruleId)) judged.add(r.filePath);
+  }
+  process.stderr.write(checkedLine(files.flatMap((f, i) => (judged.has(path.resolve(cwd, f)) ? [i] : []))));
   return problems ? 1 : 0;
 }
 

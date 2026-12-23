@@ -12,6 +12,8 @@ stdin:  {"top": the checkout the push is in, "session_top": the checkout of the 
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true,
          "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
+        A passed or failed result carries "checked_files": the sha256 of the repo-relative path of each pushed file that
+        every rule of the check read (add_checked), left out when none is proven.
         (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
@@ -111,6 +113,7 @@ import ast
 import bisect
 import collections
 import glob
+import hashlib
 import json
 import math
 import os
@@ -174,6 +177,7 @@ ESLINT_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".css
 RUFF_FLAGS = ["check", "--output-format", "json", "--no-fix", "--force-exclude"]
 RUFF_SETTINGS = ["check", "--show-settings", "--force-exclude", "--"]
 RUFF_ENABLED = re.compile(r"^linter\.rules\.enabled = \[\n(.*?)^\]", re.M | re.S)
+RUFF_IGNORES = re.compile(r"^linter\.per_file_ignores = \{(\}|.*?^\})", re.M | re.S)
 RUFF_CODE = re.compile(r"\(([A-Za-z0-9_-]+)\)\s*,?\s*$", re.M)
 RUFF_EXTENSIONS = (".py", ".pyi")
 SQUAWK_FLAGS = ["--reporter", "json"]
@@ -830,16 +834,16 @@ class _Run:
 
 
 def run_pattern_py(envelope, files):
-    """(exit code, ESLint-shaped JSON, error line) of a Python rule on the given files, relative to the current folder."""
+    """(exit code, ESLint-shaped JSON, stderr line) of a Python rule on the given files, relative to the current folder."""
     rule, check_id = envelope["rule"], envelope["check_id"]
     folder = os.path.realpath(os.getcwd())
     run = _Run(folder)
     name = _matcher(rule["files"]["name"]) if "name" in rule["files"] else (lambda s: True)
     where = [run.predicate(p) for p in rule.get("where", [])]
     match = _py_query(rule["report"]["node"])
-    results, unparsed = [], 0
+    results, unparsed, judged = [], 0, []
     try:
-        for f in files:
+        for i, f in enumerate(files):
             real = os.path.realpath(os.path.join(folder, f))
             rel = os.path.relpath(real, folder)
             if not inside(real, folder) or any(p.startswith(".") for p in rel.split(os.sep)) \
@@ -849,6 +853,7 @@ def run_pattern_py(envelope, files):
             if tree is None:
                 unparsed += 1
                 continue
+            judged.append(i)
             if not all(p(real) for p in where):
                 continue
             nodes = run.matches(tree, match, rule["report"].get("outermost", False))
@@ -861,7 +866,7 @@ def run_pattern_py(envelope, files):
         return 2, "", "capped: %s" % error
     if not results and unparsed:
         return 2, "", "error: %d file(s) the parser cannot read" % unparsed
-    return (1 if results else 0), json.dumps(results), ""
+    return (1 if results else 0), json.dumps(results), "checked: %s" % json.dumps(judged)
 
 
 def valid(check):
@@ -1352,6 +1357,16 @@ def run_eslint(check, folder, top, files, deadline):
     return code, out, err, timed_out, [r for r in check["rules"] if r.startswith("ergana/")]
 
 
+def ruff_settings(tool, folder, f, deadline, known={}):
+    """(exit code, stdout, timed out) of `ruff check --show-settings` for one file, asked once a push."""
+    if (folder, f) not in known:
+        code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
+        if timed_out:
+            return code, out, True
+        known[folder, f] = code, out, False
+    return known[folder, f]
+
+
 def ruff_unrun(check, tool, folder, files, deadline):
     """(rules the project's Ruff enables for none of the changed files, timed out) of a Ruff check with a rule_filter whose
     run passed. `ruff check --show-settings --force-exclude -- <file>` (one call per folder of the files, the first file of
@@ -1364,7 +1379,7 @@ def ruff_unrun(check, tool, folder, files, deadline):
     for f in files:
         if posixpath.dirname(f) in read:
             continue
-        code, out, _err, timed_out, _cut = run([tool] + RUFF_SETTINGS + [f], folder, deadline - time.monotonic())
+        code, out, timed_out = ruff_settings(tool, folder, f, deadline)
         if timed_out:
             return unrun, True
         if code != 0:  # not launched, or a file the project excludes
@@ -1376,6 +1391,103 @@ def ruff_unrun(check, tool, folder, files, deadline):
         if not unrun:
             break
     return unrun, False
+
+
+#: The line an engine of ours names the files it judged on (checkedLine in pack-checks/lib/files.mjs).
+CHECKED = re.compile(r"^checked: (\[[\d, ]*\])$", re.M)
+#: A comment that turns a tool's rule off holds one of these words: its alert is hidden, not fixed.
+SILENCED = re.compile(rb"eslint|noqa|ruff|squawk", re.I)
+MAX_CHECKED = 100
+MAX_CHECKED_PATH = 300
+#: Seconds Ruff may take to show which files it lints with every rule: past them the other files are not named.
+RUFF_PROOF = 2
+
+
+def ruff_checked(check, tool, folder, files, deadline):
+    """The files Ruff lints with every rule of the filter: none the project excludes, each folder's settings (those of
+    one of its files) enabling them all and no per-file ignore naming one."""
+    deadline = min(deadline, time.monotonic() + RUFF_PROOF)
+    code, out, _err, timed_out, cut = run([tool, "check", "--show-files", "--force-exclude", "--"] + files, folder,
+                                          deadline - time.monotonic())
+    if code != 0 or timed_out or cut:
+        return []
+    linted = set(out.splitlines())
+    held, proven = {}, []
+    for f in files:
+        if os.path.join(folder, f) not in linted:
+            continue
+        where = posixpath.dirname(f)
+        if where not in held:
+            code, out, timed_out = ruff_settings(tool, folder, f, deadline)
+            if timed_out:
+                break
+            enabled, ignores = RUFF_ENABLED.search(out), RUFF_IGNORES.search(out)
+            held[where] = code == 0 and bool(enabled and ignores) and "\nlinter.exclude = []\n" in out \
+                and set(check["rules"]) <= set(RUFF_CODE.findall(enabled.group(1))) \
+                and not set(check["rules"]) & set(RUFF_CODE.findall(ignores.group(1)))
+        if held[where]:
+            proven.append(f)
+    return proven
+
+
+def judged_files(check, out, err, tool, folder, files, deadline):
+    """The files of a finished check that every rule of it read: named by our own engines (CHECKED), proven for Ruff and
+    Squawk. Nothing for a tool run with no rule_filter, ESLint's command line or a Squawk configuration, which may
+    turn a rule or a file off."""
+    if check["kind"] != "tool" or check["tool"] == "eslint":
+        said = CHECKED.search(err)
+        return [files[i] for i in json.loads(said.group(1)) if i < len(files)] if said else []
+    if not check["rules"]:
+        return []
+    entries = READERS[check["result"]](json.loads(out))[0]
+    unread = [path for path, _rule, _line, _message, fatal, _end in entries if fatal]
+    if not all(isinstance(path, str) and path for path in unread):
+        return []
+    unread = {os.path.realpath(os.path.join(folder, path)) for path in unread}
+    files = [f for f in files if os.path.realpath(os.path.join(folder, f)) not in unread]
+    if check["tool"] == "ruff":
+        return ruff_checked(check, tool, folder, files, deadline) if files else []
+    here = folder
+    while not os.path.lexists(os.path.join(here, ".squawk.toml")):
+        if here == os.path.dirname(here):
+            return files
+        here = os.path.dirname(here)
+    return []
+
+
+def plain_path(path):
+    """Whether the server takes `path` as a repo-relative path (its safe_path), in the length a finding's file may have."""
+    return bool(path.strip()) and len(path) <= MAX_CHECKED_PATH and not re.match(r"[/~\\]|[A-Za-z]:", path) \
+        and min(path) >= " " and ".." not in path.replace("\\", "/").split("/")
+
+
+def file_hashes(check, files, top, folder, pushed):
+    """checked_files: the sha256 of each of `files` as a finding names it (findings_of's `file`), sorted, MAX_CHECKED at
+    most. Only files of `pushed`; for a tool, none whose text may turn a rule off (SILENCED)."""
+    hashes = set()
+    for f in files:
+        real = os.path.realpath(os.path.join(folder, f))
+        path = os.path.relpath(real, top).replace(os.sep, "/")
+        if path not in pushed or not plain_path(path):
+            continue
+        if check["kind"] == "tool":
+            try:
+                with open(real, "rb") as source:
+                    if SILENCED.search(source.read()):
+                        continue
+            except OSError:
+                continue
+        hashes.add(hashlib.sha256(path.encode()).hexdigest())
+    return sorted(hashes)[:MAX_CHECKED]
+
+
+def add_checked(result, check, files, top, folder, pushed):
+    """Gives a finished result its checked_files, which let the server read an old alert as fixed: only a pass or a
+    failure whose finding lists are whole."""
+    if result["outcome"] in ("passed", "failed") and max(result["finding_count"], result.get("older_count", 0)) <= MAX_FINDINGS:
+        hashes = file_hashes(check, files, top, folder, pushed)
+        if hashes:
+            result["checked_files"] = hashes
 
 
 #: The server's bound on a result's rule_counts entries (_RULE_COUNTS_MAX).
@@ -1590,7 +1702,7 @@ def unit_result(check, name):
     return {"pack": check["pack"], "check_id": check["check_id"], "folder": name, "findings": [], "finding_count": 0}
 
 
-def run_sql(units, top, left, lines, notes):
+def run_sql(units, top, left, lines, notes, pushed):
     """(results, timed out) of a push's SQL checks, run in one sql-engine.mjs process (its parser starts once, Q275),
     each judged (and split on `lines`) as its own run would be; a check that skipped files its parser cannot read adds
     the note `unparsed`. When the process ends before a check answers, that check is an error (a crash) or timed out,
@@ -1611,7 +1723,7 @@ def run_sql(units, top, left, lines, notes):
                 job_code, job_out, job_err = answer["code"], answer["out"][:MAX_STDOUT], answer["err"][:MAX_OUTPUT]
             except (ValueError, KeyError, TypeError):
                 break
-            check, name, folder, _ = units[answered]
+            check, name, folder, mine = units[answered]
             result = unit_result(check, name)
             result["outcome"], result["findings"], result["finding_count"], older, older_count, counts = judge(
                 check, job_code, job_out, job_err, top, folder, lines)
@@ -1622,6 +1734,7 @@ def run_sql(units, top, left, lines, notes):
             result["exit_code"] = job_code
             if job_code in (0, 1) and job_err.startswith("skipped: "):
                 notes.append("unparsed")
+            add_checked(result, check, [mine[i] for i in answer.get("checked", [])], top, folder, pushed)
             results.append(result)
             answered += 1
             if answered == len(units):
@@ -1665,6 +1778,10 @@ def run_all(payload):
     if payload.get("lines") is True and files:
         # its time comes out of the checks' budget, like the base's and the file list's
         lines = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
+    # the files a result may name as checked: what the push holds, so none whose text on disk is not the pushed one, and
+    # none when the base is unknown (every tracked file is then checked, pushed or not)
+    dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"], deadline) if base and files else None
+    pushed = set(files) - set(dirty[1].split("\0")) if dirty and dirty[0] == 0 else set()
     patterns, valid_checks = 0, []
     for raw in checks:
         check = valid(raw)
@@ -1721,7 +1838,7 @@ def run_all(payload):
             if left < 0.05:
                 exhausted = True
                 break
-            done, exhausted = run_sql(units, top, left, lines, notes)
+            done, exhausted = run_sql(units, top, left, lines, notes, pushed)
             results += done
             if exhausted:
                 break
@@ -1788,6 +1905,8 @@ def run_all(payload):
                     missing["unrun_rules"] = named
                 if code is not None:
                     result["exit_code"] = code
+                if not unrun and pushed and result["outcome"] in ("passed", "failed"):
+                    add_checked(result, check, judged_files(check, out, err, tool, folder, mine, deadline), top, folder, pushed)
             results.append(result)
             results += more
             if exhausted:

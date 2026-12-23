@@ -363,6 +363,7 @@ export function run(rule, files, env) {
   const where = (rule.where || []).map((p) => predicate(p, env));
   const match = query(rule.report.node, env.tick);
   const results = [];
+  const judged = new Set();
   let unparsed = 0;
   for (const real of files) {
     const text = env.read(real, READ);
@@ -371,6 +372,7 @@ export function run(rule, files, env) {
       unparsed += 1;
       continue;
     }
+    judged.add(real);
     const lines = [];
     for (const s of list) {
       if (!where.every((p) => p(real, s))) continue;
@@ -382,5 +384,5 @@ export function run(rule, files, env) {
     }
     if (lines.length) results.push({ filePath: real, messages: lines.map((line) => ({ ruleId: null, severity: 2, line })) });
   }
-  return { results, unparsed };
+  return { results, unparsed, judged };
 }

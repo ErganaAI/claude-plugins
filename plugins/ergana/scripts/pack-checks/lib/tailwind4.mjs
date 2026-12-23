@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { splitToken } from "../class-tokens.mjs";
+import { checkedLine } from "./files.mjs";
 
 export { splitToken };
 
@@ -236,12 +237,16 @@ function tokens(strings) {
   return strings.flatMap((s) => s.text.split(/\s+/).filter(Boolean));
 }
 
+/** The files with a syntax error, by real path: judged as far as they read, never named as checked. */
+const broken = new Set();
+
 /** Elements and class strings of a JS-family file, with the folder's typescript. */
 function readJs(file, text) {
   const T = typescript();
   const kind = /\.(jsx|tsx)$/i.test(file) ? (/\.jsx$/i.test(file) ? T.ScriptKind.JSX : T.ScriptKind.TSX)
     : /\.(ts|mts|cts)$/i.test(file) ? T.ScriptKind.TS : T.ScriptKind.JSX;
   const source = T.createSourceFile(file, text, T.ScriptTarget.Latest, true, kind);
+  if (source.parseDiagnostics?.length) broken.add(file); // TypeScript reads past a syntax error, and may lose elements
   const elements = [];
   const strings = [];
   const root = { children: [] };
@@ -835,8 +840,9 @@ export function run(rule) {
   const files = dash === -1 ? [] : process.argv.slice(dash + 1);
   if (files.length === 0) fail("no file given");
   let results;
+  const judged = [];
   try {
-    results = files.map((file) => {
+    results = files.map((file, i) => {
       const real = fs.realpathSync(path.resolve(folder, file));
       if (real !== folder && !real.startsWith(folder + path.sep)) fail("outside the folder: " + file);
       const text = fs.readFileSync(real, "utf8");
@@ -849,11 +855,13 @@ export function run(rule) {
         markup: () => (markup ??= markupOf(real, text)),
       };
       const messages = check(ctx).map((f) => ({ ruleId: rule, severity: 2, line: f.line, column: 1, message: f.message }));
+      if (!broken.has(real)) judged.push(i);
       return messages.length ? { filePath: real, messages } : null;
     }).filter(Boolean);
   } catch (error) {
     fail("error: " + (error && error.message ? error.message : String(error)));
   }
+  process.stderr.write(checkedLine(judged));
   process.stdout.write(JSON.stringify(results) + "\n");
   process.exit(results.length ? 1 : 0);
 }

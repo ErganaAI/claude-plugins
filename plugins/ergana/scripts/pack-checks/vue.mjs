@@ -70,6 +70,7 @@ export function vueProgram(text, file, babel) {
   // A template expression, or for an event handler a statement list as an arrow's body (`@click="a++; b()"`). Babel
   // reads it strictly, with no error recovery: text that is not JavaScript (a Mustache comment `{{! x }}` in an
   // .html file, prose) is an empty expression, never names. A stack overflow is the run's error, never empty.
+  let partial = false; // whether an expression could not be read
   const empty = (line) => ({ type: "JSXEmptyExpression", loc: loc(line) });
   const expression = (exp, handler) => {
     const line = exp.loc.start.line;
@@ -85,6 +86,7 @@ export function vueProgram(text, file, babel) {
         if (error instanceof RangeError) throw error;
       }
     }
+    partial = true;
     return empty(line);
   };
   const container = (exp, line, handler = false) => ({ type: "JSXExpressionContainer", loc: loc(line),
@@ -183,7 +185,7 @@ export function vueProgram(text, file, babel) {
   }
   // In the file's order, so `once` reports the first match and findings come by line.
   const body = [...scripts, ...templates, ...styles].sort((a, b) => a.loc.start.line - b.loc.start.line);
-  return { type: "Program", body, directives, sourceType: "module", loc: loc(1) };
+  return { type: "Program", body, directives, partial, sourceType: "module", loc: loc(1) };
 }
 
 // ---- style blocks: element selectors, on lib/tailwind4.mjs's stylesheet reader ----

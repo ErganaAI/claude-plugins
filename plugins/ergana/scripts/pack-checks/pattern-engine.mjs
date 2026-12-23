@@ -82,7 +82,7 @@ import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
 import * as python from "./python.mjs";
 import { capitalized, str } from "./lib/strings.mjs";
-import { Limit, MAX_NODES, SKIP, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
+import { Limit, MAX_NODES, SKIP, checkedLine, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
 
 import { vueProgram } from "./vue.mjs";
 import { babel, children, parse } from "./js.mjs";
@@ -1050,6 +1050,7 @@ function run(rule, files) {
   const where = (rule.where || []).map(predicate);
   const match = query(rule.report.node);
   const results = [];
+  const judged = new Set();
   let unparsed = 0;
   for (const real of reals) {
     const f = info(real);
@@ -1058,7 +1059,10 @@ function run(rule, files) {
       unparsed += 1;
       continue;
     }
-    const held = every3(where, (p) => p(real)) === true;
+    const holds = every3(where, (p) => p(real));
+    const held = holds === true;
+    // a condition the engine cannot tell, or a template expression it cannot read, leaves the file not judged
+    if ((held || holds === false) && !f.ast.program.partial) judged.add(real);
     // A Python rule reads no other file: its tree is dropped once the file is judged.
     if (language === "python") parsed.delete(real);
     if (!held) continue;
@@ -1066,7 +1070,7 @@ function run(rule, files) {
     if (rule.report.once) nodes = nodes.slice(0, 1);
     if (nodes.length) results.push({ filePath: real, messages: nodes.map((n) => ({ ruleId: null, severity: 2, line: line(n) })) });
   }
-  return { results, unparsed };
+  return { results, unparsed, judged };
 }
 
 let input;
@@ -1087,4 +1091,5 @@ try {
 }
 for (const r of outcome.results) for (const m of r.messages) m.ruleId = id;
 if (!outcome.results.length && outcome.unparsed) fail("error: " + outcome.unparsed + " file(s) the parser cannot read");
+process.stderr.write(checkedLine(files.flatMap((f, i) => (outcome.judged.has(realOrNull(path.resolve(folder, f))) ? [i] : []))));
 finish(JSON.stringify(outcome.results) + "\n", outcome.results.length ? 1 : 0);
