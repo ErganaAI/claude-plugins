@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.39.0 (2026-12-23)
+
+- Ask for a demo video, or use /ergana:demo-video: your agent makes a short video of a change on your computer, with subtitles, and a voice when your workspace has one.
+- It shows your app's real screens when the app runs locally on sample data, and animated drawings otherwise.
+- Anything missing to make the video is downloaded only after your yes, with what, how big and from where said first.
+
 ## 0.38.0 (2026-12-22)
 
 - Rule pack checks now also read Vue files, SQL (in .sql files and inside your code's strings) and Python. A SQL file the checker cannot read is skipped, and the push says so.

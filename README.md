@@ -75,6 +75,7 @@ Then `/reload-plugins` in a running session.
 | --- | --- |
 | `/ergana:plan [the change, in your words]` | Plans a change before any code is written, then runs its tasks one at a time and lands it as a pull request. |
 | `/ergana:review` | Runs an independent review of the branch's change, security included, before it lands. |
+| `/ergana:demo-video [what it shows]` | Makes a short video of a change, with subtitles, on your computer. |
 | `/ergana:add-decision [the decision, in your words]` | Writes one of the team's decisions, tries it on this repository's code and records it in the catalogue. |
 | `/ergana:tracking` | Sets where this repository's tickets go, the GitHub board and columns that show them, and their issue types. |
 | `/ergana:login [workspace]` | Signs in to Ergana in the browser; the account chosen there decides the workspace, and this repository is linked to it. |
@@ -82,6 +83,14 @@ Then `/reload-plugins` in a running session.
 | `/ergana:logout [workspace]` | Signs out of a workspace on this machine, and the repository stays linked to it. |
 
 In the VS Code extension's panel, plugins are managed with `/plugins`.
+
+## Demo videos
+
+Ask for a demo video, or a product news video: the agent writes the script and `scripts/demo-video/` makes the
+video on your computer, 30 to 45 seconds with subtitles. It shows the app's real screens when the app can run here on
+sample data, and animated drawings otherwise. What is missing to make it (Playwright, ffmpeg, a browser) is listed
+with its size and source, and downloaded only after your yes. When your workspace has a voice, only the script's
+words are sent to be spoken.
 
 ## While you work
 

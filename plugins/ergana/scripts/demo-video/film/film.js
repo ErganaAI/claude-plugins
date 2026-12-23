@@ -695,7 +695,7 @@
     const spaced = [];
     for (const word of text.split(/[ \t\n]+/).filter(Boolean)) {
       /* A French mark stays with the word it belongs to. */
-      if (spaced.length && (/^[:;!?»]+[.,]?$/.test(word) || spaced[spaced.length - 1] === "«")) spaced[spaced.length - 1] += "\u00a0" + word;
+      if (spaced.length && (/^[:;!?\u00bb]+[.,]?$/.test(word) || spaced[spaced.length - 1] === "\u00ab")) spaced[spaced.length - 1] += "\u00a0" + word;
       else spaced.push(word);
     }
     for (const word of spaced) {

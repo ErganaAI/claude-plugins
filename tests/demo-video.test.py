@@ -33,6 +33,7 @@ ENTRY = os.path.join(TOOL, "demo-video.py")
 REQUIREMENTS = os.path.join(TOOL, "requirements.txt")
 UVTXT = os.path.join(TOOL, "uv.txt")
 BOARD = os.path.join(ROOT, "tests", "fixtures", "demo-video", "board.json")
+SKILL = os.path.join(ROOT, "plugins", "ergana", "skills", "demo-video", "SKILL.md")
 TMP = os.path.realpath(tempfile.mkdtemp())
 failed, groups, installed = [], [], []
 
@@ -1391,6 +1392,32 @@ def test_17_missing_program():
               (r.returncode, r.all))
         check("17 missing %s: nothing downloaded, nothing spoken" % name,
               not downloads(world) and not os.path.exists(world.top + "/spoke"), world.calls())
+
+
+@group
+def test_18_skill():
+    """The skill's example passes the tool's own check, and nothing the tool accepts is left out of the skill."""
+    with open(SKILL, encoding="utf-8") as f:
+        text = f.read()
+    examples = re.findall(r"^```json\n(.*?)^```", text, re.M | re.S)
+    check("18 one example script", len(examples) == 1, len(examples))
+    board = load_module("board.py")
+    repository = tempfile.mkdtemp(dir=TMP)
+    os.mkdir(repository + "/.git")
+    write(repository + "/script.json", examples[0])
+    loaded = board["load"](repository + "/script.json", repository)
+    check("18 the tool accepts the example", isinstance(loaded, board["Board"]), getattr(loaded, "message", ""))
+    pieces = [name for name in board["PIECES"] if "| `%s` |" % name not in text]
+    check("18 every drawing is named", not pieces, pieces)
+    fields = sorted({"%s.%s" % (piece, name) for piece, (names, items) in board["PIECES"].items()
+                     for name in names.union(*items.values())
+                     if not re.search(r"[`{ ]%s[?`,:} ]" % name, next(
+                         (line for line in text.splitlines() if line.startswith("| `%s` |" % piece)), ""))})
+    check("18 every drawing's fields are named", not fields, fields)
+    moves = [name for name in board["MOVES"] if "| `%s` |" % name not in text]
+    check("18 every move is named", not moves, moves)
+    screen = [name for name in board["SCREEN"] if "`%s`" % name not in text]
+    check("18 every field of a screen is named", not screen, screen)
 
 
 def main():
