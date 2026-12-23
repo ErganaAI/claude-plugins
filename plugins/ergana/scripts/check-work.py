@@ -152,8 +152,12 @@ def answer_of(response):
 
 
 def check_folder(data, session, cwd):
+    """The folder of the checkout judged: the one Ergana named (due-checkout.sh), else the one holding ``cwd``."""
     here = os.path.dirname(os.path.abspath(__file__))
     try:
+        cwd = subprocess.run(
+            [os.path.join(here, "due-checkout.sh"), "of", session, cwd], capture_output=True, text=True, timeout=8
+        ).stdout.rstrip("\n") or cwd
         key = subprocess.run(
             [os.path.join(here, "fingerprint.sh"), "--key", "."],
             cwd=cwd,
