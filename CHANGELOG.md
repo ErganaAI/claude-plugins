@@ -8,6 +8,12 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 - With no list, Ergana offers to set one up: your agent finds the checks you already have and opens a pull request for you to approve.
 - Ergana counts runs and catches from check names, results and durations: never a command, output or file.
 
+## 0.38.1 (2026-12-23)
+
+- Fewer false alarms from rule pack checks, on two TypeScript rules and on tables a SQL file just created. One file ESLint cannot read no longer stops the others.
+- Ergana knows when a session has really ended: your computer keeps a private record of Claude's process and sends only a hash. When it is not sure, it says nothing.
+- Ergana holds a session only for the checkouts it changed itself, shell commands included. Before you approve a command, no program set in a repository's git config runs.
+
 ## 0.38.0 (2026-12-22)
 
 - Rule pack checks now also read Vue files, SQL (in .sql files and inside your code's strings) and Python. A SQL file the checker cannot read is skipped, and the push says so.
