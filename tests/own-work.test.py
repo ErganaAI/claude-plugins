@@ -184,6 +184,24 @@ check("a call that leaves the shell in a checkout pre did not see marks it chang
       len(found) == 2 and found[1].get("changed") is True, found)
 os.remove(os.path.join(other, "new.txt"))
 
+hook("start", {"session_id": "s18", "cwd": mine, "source": "startup"})
+bash("W=../other; (cd $W && printf 'x\\n' > new.txt)", sid="s18")
+found = listed(sid="s18")
+check("a folder no reading can tell claims no checkout unchanged", "changed" not in found[0], found)
+os.remove(os.path.join(other, "new.txt"))
+
+# A call still running when the list comes: its post still compares what moved later.
+hook("start", {"session_id": "s19", "cwd": mine, "source": "startup"})
+running = bash("cd ../other && ls", sid="s19", post=False)
+listed(sid="s19")
+with open(os.path.join(other, "new.txt"), "w") as f:
+    f.write("x\n")
+hook("post", running)
+found = listed(sid="s19")
+check("a call listed while it runs still records what it changed after", len(found) == 2
+      and found[1].get("changed") is True, found)
+os.remove(os.path.join(other, "new.txt"))
+
 # A session resumed without a record: its first change elsewhere is still listed.
 hook("post", {"session_id": "s16", "cwd": mine, "tool_name": "Edit", "tool_use_id": "toolu_e16",
               "tool_input": {"file_path": os.path.join(peer, "a.txt")}})
@@ -191,11 +209,12 @@ found = listed(sid="s16")
 check("a record its start did not write keeps its first checkout", len(found) == 2 and "changed" not in found[0]
       and found[1].get("changed") is True, found)
 
-# A call whose post never came is settled once, at the first list.
+# A call whose post never came is not compared again once what it kept has moved.
 hook("start", {"session_id": "s17", "cwd": mine, "source": "startup"})
-bash("ls", sid="s17", post=False)
+bash("printf 'i\\n' >> a.txt", sid="s17", post=False)
 listed(sid="s17")
-check("a pending call is dropped once listed", not os.listdir(os.path.join(DATA, "own", "s17.calls")))
+check("a pending call whose checkouts moved is dropped once listed",
+      not os.listdir(os.path.join(DATA, "own", "s17.calls")))
 
 # A checkout's own fsmonitor never runs from the hook, before the call is approved.
 proof = os.path.join(TMP, "fsmonitor-ran")
