@@ -39,6 +39,7 @@ refuse() { post check_done "{\"structuredContent\":{\"through\":false,\"due_fing
 
 own "$stands" "$named"
 has no-name-judges-the-agents-folder "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
 sum=$("$fp" "$named")
 refuse "$sum"
 out=$(pre begin_check '{"x":1}')
@@ -76,13 +77,18 @@ for named_since in '' "$("$fp" "$stands")"; do
   pre begin_check '{"x":1}' >/dev/null
   refuse "$named_since"
   has "running-check-keeps-its-checkout:$named_since" "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$sum\""
+  has "its-next-batch-too:$named_since" "$(pre begin_check '{"x":1}')" '"path":"the-other.py"'
+  post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
 done
 post check_done '{"structuredContent":{"through":false}}'
 pre begin_check '{"x":1}' >/dev/null
 refuse "$sum"
 has running-check-of-the-agents-folder-stays "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$("$fp" "$stands")\""
-# the check passes from the named checkout's own folder: no later check from the first folder is sent there
-from=$named
+post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
+# the check passes from a folder of the named checkout: no later check from the first folder is sent there
+refuse "$sum"
+mkdir "$named/sub"
+from="$named/sub"
 pre begin_check '{"x":1}' >/dev/null
 pre record_check '{"edit_seq":1,"verdicts":[]}' >/dev/null
 post record_check "{\"structuredContent\":{\"outcome\":\"pass\",\"through\":true,\"cleared\":\"$sum\"}}"

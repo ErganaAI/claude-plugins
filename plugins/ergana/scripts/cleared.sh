@@ -41,7 +41,7 @@ checkout=$("$here/fingerprint.sh" --key .) && [ -n "$checkout" ] || exit 0
 if [ "$tool" = record_check ] &&
   printf '%s' "$input" | grep -Eq '\\*"outcome\\*"[[:space:]]*:[[:space:]]*\\*"(pass|fail)\\*"'; then
   rm -rf "$data/check/$session.$checkout"
-  "$here/due-checkout.sh" forget "$session" "$judged"
+  "$here/due-checkout.sh" forget "$session" "$judged" "$agent"
 fi
 sent=$(cat "$data/sent/$session.$checkout.$tool" 2>/dev/null)
 printf '%s' "$sent" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || exit 0
