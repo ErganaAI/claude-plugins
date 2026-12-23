@@ -4,9 +4,9 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.39.0 (2026-12-23)
 
-- Ask for a demo video, or use /ergana:demo-video: your agent makes a short video of a change on your computer, with subtitles, and a voice when your workspace has one.
-- It shows your app's real screens when the app runs locally on sample data, and animated drawings otherwise.
-- Anything missing to make the video is downloaded only after your yes, with what, how big and from where said first.
+- Ask for a demo video, or use /ergana:demo-video: made on your computer from your app's real screens, or animated drawings. A missing program is downloaded only after your yes.
+- The end-of-task check judges only what your own session changed: a pull, or another session's work in the same folder, no longer counts as yours.
+- Rule pack checks raise fewer false alarms on TypeScript and SQL, and one file they cannot read no longer stops the others from being checked.
 
 ## 0.38.0 (2026-12-22)
 

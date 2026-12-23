@@ -17,9 +17,9 @@ Keep all files you make outside the repository. With the person, use plain words
 
 Write in the workspace's language (else the person's). `lang` is `en` or `fr`: for another language, ask which of the two.
 
-In this order: what was released, why, how it was before and how it is now, what one gains. **60 to 90 words in all** for 30 to 45 s. One short sentence per phrase (84 characters at most fills one subtitle), two or more per scene: things move on the phrases.
+In this order: what was released, why, how it was before and how it is now, what one gains. **85 to 110 words in all** for 30 to 40 s. One short sentence per phrase (84 characters at most fills one subtitle), two or more per scene: things move on the phrases.
 
-The words are about the change only. Never the code, the plan, this session, a person or a customer. Claim only what works today. No logo or company branding.
+The words are about the change only. Never the code, the plan, this session, a person or a customer. Claim only what works today: try it, or read its code closely when it cannot run here. If it looks broken, tell the person what and where first, and make the video only if they still want it. No logo or company branding.
 
 ## 2. The pictures
 
@@ -37,7 +37,7 @@ Clicks and typing really happen. First read the settings the app runs with: envi
 find . -name '.env*' -not -path '*/node_modules/*' -exec sed -nE "s/^[[:space:]]*(export )?([A-Za-z0-9_]+)[[:space:]]*=.*:\/\/([^\/[:space:]]*@)?([^\/:?#@\"'[:space:]]+).*/\2 \4/p; s/^[[:space:]]*(export )?(([A-Za-z0-9_]*_|PG)?HOST(NAME)?)=(.*)/\2 \5/p" {} +
 ```
 
-(For the shell: `env |` the same `sed`.) Film only when **all** of this holds:
+(For the shell: `env |` the same `sed`; ignore a variable the app never reads.) A database that is a file prints nothing here: look for its setting's name, and check that it is a local path. Film only when **all** of this holds:
 
 - every database and service is local (`localhost`, `127.0.0.1`, a container of this project, a local file);
 - the data in it is sample or seeded (a seed script or fixtures, not a restored copy of real data);
@@ -120,11 +120,11 @@ A move has `do`, `phrase` (counted from 0: when it starts) and optionally `delay
 | `goto` | `url` (or a path such as `/settings`) | opens another page | no |
 | `play` | `seconds` (0.5 to 3, optional) | films the page moving; right after `click` or `goto`, films what that starts | no |
 
-Take targets from the app's markup. Every screen scene needs moves, and reloads its address.
+Take targets from the app's markup. Every screen scene needs moves, and reloads its address, but what the app stored stays: a later scene, or a second run, starts from what the earlier one left. Start each run from fresh sample data. A zoom above `fit` cuts what is far from its target: check the sheet.
 
 ### Drawings
 
-`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words.
+`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words. Parts arrive one per phrase when there are at least as many phrases as parts, so give a drawing as many phrases as it has parts. In `window` the press, and in `before-after` the second half, come with the second phrase. `closing` has one picture: one phrase is enough.
 
 | `piece` | Fields |
 | --- | --- |
@@ -143,13 +143,13 @@ Without screens, pick a piece that shows the thing itself (`window` for a screen
 
 Below, `demo` stands for `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py"`; write it out in each command.
 
-1. `demo check`. Exit 0: go on. Exit 5: something is missing.
+1. `demo check`. Exit 0: go on (a browser "without its sandbox" is only for your information). Exit 5: something is missing.
 2. `demo install` downloads nothing: it lists what would be downloaded, how big and from where. Ask the person, giving those three. Only after their yes: `demo install --yes`. A no, or nobody to ask: no video; send a picture (on sample data) or words.
 3. A system library is missing: show the person the command the tool prints, do not run it yourself, and use a picture or words meanwhile.
 
 ## 5. A silent trial, and a close look
 
-From inside the repository, with the app running (start it in the background, stop it at the end; allow the command 10 minutes):
+From inside the repository, with the app running (allow the command 10 minutes). Before you start the app, check that its port is free, or you would film an older copy; keep what it writes, such as a sample database file, outside the repository when a setting allows it, else remove it at the end; run it in the background, stop it at the end, and check that the port is free again:
 
 ```bash
 demo make <folder>/script.json <folder>/demo.mp4
@@ -159,7 +159,7 @@ It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) a
 
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;
 - no unreadable text, nothing that matters cut off, no error page, spinner or empty screen;
-- each still shows what its sentence says, and stills of one scene differ;
+- each still shows what its sentence says, and stills of one scene differ (except `closing`);
 - the length printed is 30 to 45 s: else add or cut words.
 
 Fix the script and make it again.
