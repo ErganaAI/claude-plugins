@@ -213,6 +213,66 @@ MESSAGES = {
         "en": 'Workspaces connected on this machine: %s',
         "fr": 'Espaces connectés sur cette machine : %s',
     },
+    'checks.invalid': {
+        "en": 'Ergana › check %s in .ergana does not run: %s',
+        "fr": "Ergana › la vérification %s du fichier .ergana ne s'exécute pas : %s",
+    },
+    'checks.list_changed': {
+        "en": "Ergana › this repository's list of checks changed: %s",
+        "fr": 'Ergana › la liste des vérifications de ce dépôt a changé : %s',
+    },
+    'checks.list_shrunk': {
+        "en": "Ergana › this repository's list of checks changed: some were removed",
+        "fr": 'Ergana › la liste des vérifications de ce dépôt a changé : certaines ont été retirées',
+    },
+    'checks.no_origin_head': {
+        "en": "Ergana › this repository's checks do not run: its default branch is unknown here. Run: git remote set-head origin -a",
+        "fr": "Ergana › les vérifications de ce dépôt ne s'exécutent pas : sa branche par défaut est inconnue ici. Lancer : git remote set-head origin -a",
+    },
+    'checks.too_many_files': {
+        "en": 'Ergana › check %s did not run: more than 2,000 files',
+        "fr": "Ergana › la vérification %s ne s'est pas exécutée : plus de 2 000 fichiers",
+    },
+    'checks.unreadable': {
+        "en": "Ergana › this repository's checks do not run: their list could not be read",
+        "fr": "Ergana › les vérifications de ce dépôt ne s'exécutent pas : leur liste n'a pas pu être lue",
+    },
+    'checks.why_command': {
+        "en": 'the command is missing, or starts with {files}',
+        "fr": 'la commande manque, ou commence par {files}',
+    },
+    'checks.why_dir': {
+        "en": 'its folder is not a folder of the repository',
+        "fr": "son dossier n'est pas un dossier du dépôt",
+    },
+    'checks.why_files': {
+        "en": 'its file patterns are missing or not understood',
+        "fr": 'ses motifs de fichiers manquent ou ne sont pas compris',
+    },
+    'checks.why_key': {
+        "en": 'it has an unknown key',
+        "fr": 'elle a une clé inconnue',
+    },
+    'checks.why_many': {
+        "en": 'more than 20 checks',
+        "fr": 'plus de 20 vérifications',
+    },
+    'checks.why_name': {
+        "en": 'a name is 1 to 40 lowercase letters, digits or hyphens',
+        "fr": 'un nom compte 1 à 40 lettres minuscules, chiffres ou traits d’union',
+    },
+    'checks.why_quote': {
+        "en": 'a quote is not closed',
+        "fr": "un guillemet n'est pas fermé",
+    },
+    'checks.why_shell': {
+        "en": 'shell operators are not supported',
+        "fr": 'les opérateurs du shell ne sont pas pris en charge',
+    },
+    'checks.why_twice': {
+        "en": 'one of its keys is written twice',
+        "fr": 'une de ses clés est écrite deux fois',
+    },
     'hook.pack_check_not_run': {
         "en": 'Ergana › a rule pack check could not run',
         "fr": "Ergana › une vérification d'un pack de règles n'a pas pu s'exécuter",
