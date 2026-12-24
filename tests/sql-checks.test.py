@@ -64,8 +64,8 @@ def write(path, text=""):
         f.write(text)
 
 
-def repo(base, changed):
-    """A checkout holding `base` on main (pushed), then `changed` committed on a branch: the push's files."""
+def repo(base, changed, gone=()):
+    """A checkout holding `base` on main (pushed), then `changed` committed on a branch, `gone` deleted: the push's files."""
     top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
     bare = top + ".git"
     sh("git", "init", "-q", "--bare", "-b", "main", bare)
@@ -77,6 +77,8 @@ def repo(base, changed):
     git(top, "remote", "add", "origin", bare)
     git(top, "push", "-q", "-u", "origin", "main")
     git(top, "checkout", "-q", "-b", "feat")
+    for rel in gone:
+        os.remove(os.path.join(top, rel))
     for rel, text in changed.items():
         write(os.path.join(top, rel), text)
     git(top, "add", "-A")
@@ -741,6 +743,13 @@ check("pack-checks.py splits the shared SQL process's findings on changed lines,
       out.get("changed_lines") is True and lines(py) == [("db/r.py", 4)] and py.get("finding_count") == 1
       and [(f["file"], f["line"]) for f in py.get("older", [])] == [("db/r.py", 2)] and py.get("older_count") == 1
       and lines(sq) == [("db/m.sql", 2)] and sq.get("older_count") == 1, out)
+moved = {"db/package.json": "{}", "db/dist/m.sql": "select * from users;\n", "db/old/n.sql": "select * from users;\n"}
+top_moved = repo(moved, {"db/m.sql": moved["db/dist/m.sql"], "db/n.sql": moved["db/old/n.sql"] + "select 1;\n"},
+                 gone=("db/dist/m.sql", "db/old/n.sql"))
+out, by = results(top_moved, [pattern(code_rule([".sql"]), "sqlmoved")], lines=True)
+sq = by.get("sqlmoved", {})
+check("pack-checks.py: an SQL file moved from an ignored folder is all changed, from a covered one its findings are older",
+      lines(sq) == [("db/m.sql", 1)] and [(f["file"], f["line"]) for f in sq.get("older", [])] == [("db/n.sql", 1)], out)
 out, by = results(top, [pattern(code_rule([".py"]), "pysplit")])
 check("pack-checks.py: without lines asked, the shared SQL process's findings are not split",
       "changed_lines" not in out and lines(by.get("pysplit", {})) == [("db/r.py", 2), ("db/r.py", 4)]
