@@ -410,9 +410,14 @@ const constantList = (context, node) => {
   if (!list || !(list.arrays ?? []).every((a) => noIdToTake(context, a))) return false;
   if (!list.variable) return true;
   // A module's list of plain literals, exported or handed over or not: only code that changes it counts.
-  if (atModule(list.variable) && literalArray(bare(list.variable.defs[0].node.init)))
-    return !list.variable.references.some(({ identifier: { parent: p } }) =>
-      p.type === "MemberExpression" && (written(p) || listed(MUTATORS, p.property.name)));
+  const own = bare(list.variable.defs[0].node.init);
+  if (atModule(list.variable) && literalArray(own) && own.elements.length > 0)
+    return !list.variable.references.some(({ identifier }) => {
+      let use = identifier;
+      while (TRANSPARENT.test(use.parent.type)) use = use.parent;
+      const p = use.parent;
+      return p.type === "MemberExpression" && p.object === use && (written(p) || listed(MUTATORS, p.property.name));
+    });
   // An exported list is handed to every file that imports it.
   if (/^Export/.test(list.variable.defs[0].parent.parent.type)) return false;
   return list.variable.references.every((r) => r.init || onlyRead(context, r.identifier, list.path));
@@ -1095,9 +1100,14 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
           });
           if (!readsOutsideKey) return false;
         }
-        // An outer list's index alone gives every element of the inner list the same key.
-        const outerAlone = joined === node && functionOf(attr) !== fn;
-        if (!outerAlone && constantList(context, call.callee.object)) return false;
+        // In an inner list, a key that reads nothing of that list's own item or index is the same for all.
+        const inner = functionOf(attr);
+        const innerParams = inner === fn ? [] : paramsOf(context, inner);
+        let readsInner = inner === fn;
+        eachNode(joined, (n) => {
+          if (n.type === "Identifier" && innerParams.includes(variableOf(context, n))) readsInner = true;
+        });
+        if (readsInner && constantList(context, call.callee.object)) return false;
       }
       // Skip a placeholder list: made from a length and its item never read.
       let source = isMap
