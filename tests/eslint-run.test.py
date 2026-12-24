@@ -191,6 +191,7 @@ INDEX_KEY_FOUND = {"bad": [7], "bad-component-arm": [7], "bad-constant-objects":
                    "bad-input-index-arm": [5], "bad-length-reads-data": [6], "bad-nested-input-arm": [7],
                    "bad-repeated-no-id": [8], "bad-constant-address": [9, 10, 11],
                    "bad-list-not-constant": list(range(27, 40)), "bad-nested-changed": [12, 17], "bad-reordered-in-place": [11, 12],
+                   "bad-self-reference": [12, 14], "bad-parts-with-id": [12, 13, 14], "bad-outer-index": [7],
                    "bad-text-not-constant": list(range(11, 16))}
 INDEX_KEY_CONFIG = (
     "import eslintReact from '@eslint-react/eslint-plugin';\nimport tseslint from 'typescript-eslint';\n"

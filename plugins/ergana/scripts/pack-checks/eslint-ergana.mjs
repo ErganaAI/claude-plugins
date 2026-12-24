@@ -179,7 +179,7 @@ const idProperty = /^(id|key|uuid|slug|handle|_id)$|Id$/;
 const paramsOf = (context, fn) =>
   context.sourceCode.getDeclaredVariables(fn).filter((v) => v.defs.some((def) => def.type === "Parameter"));
 // An expression without its `as const`, casts, `!` and optional chain.
-const TRANSPARENT = /^(TS(As|Satisfies|NonNull|TypeAssertion)Expression|ChainExpression)$/;
+const TRANSPARENT = /^(TS(As|Satisfies|NonNull)Expression|TSTypeAssertion|ChainExpression)$/;
 const bare = (node) => {
   let n = node;
   while (n && TRANSPARENT.test(n.type)) n = n.expression;
@@ -193,9 +193,22 @@ const constInit = (context, id) => {
   const init = bare(def.node.init);
   return init ? { init, variable, def } : null;
 };
+// Answers once per variable, with `none` while its own answer is being worked out: a const that reads
+// itself (const a = [...a], as a file saved mid-edit may hold) proves nothing and never loops.
+const oncePerVariable = (answer, none) => {
+  const known = new WeakMap();
+  return (context, found) => {
+    if (!known.has(found.variable)) {
+      known.set(found.variable, none);
+      known.set(found.variable, answer(context, found));
+    }
+    return known.get(found.variable);
+  };
+};
 const atModule = (variable) => ["module", "global"].includes(variable.scope.type);
 // A value that is the same on every render: literals, functions, names imported or declared const at
 // module level, and arrays, objects, templates and operators of those.
+const constantConst = oncePerVariable((context, found) => constantValue(context, found.init), false);
 const constantValue = (context, node) => {
   const n = bare(node);
   const constant = (child) => constantValue(context, child);
@@ -217,13 +230,14 @@ const constantValue = (context, node) => {
     case "Identifier": {
       if (variableOf(context, n)?.defs?.[0]?.type === "ImportBinding") return true;
       const found = constInit(context, n);
-      return !!found && (atModule(found.variable) || (found.def.node.id === found.def.name && constant(found.init)));
+      return !!found && (atModule(found.variable) || (found.def.node.id === found.def.name && constantConst(context, found)));
     }
     default:
       return false;
   }
 };
 // A string whose text is written in this file.
+const constantTextConst = oncePerVariable((context, found) => constantText(context, found.init), false);
 const constantText = (context, node) => {
   const n = bare(node);
   if (n?.type === "Literal") return typeof n.value === "string";
@@ -232,7 +246,7 @@ const constantText = (context, node) => {
     return constantValue(context, n) && (constantText(context, n.left) || constantText(context, n.right));
   if (n?.type !== "Identifier") return false;
   const found = constInit(context, n);
-  return !!found && found.def.node.id === found.def.name && constantText(context, found.init);
+  return !!found && found.def.node.id === found.def.name && constantTextConst(context, found);
 };
 // An array literal of literals (or of such arrays): data that never changes.
 const literalArray = (node) =>
@@ -275,12 +289,15 @@ const onlyRead = (context, node, path) => {
   if (p?.type !== "MemberExpression" || p.object !== use || written(p)) return false;
   const name = p.computed ? null : p.property.name;
   if (listed(MUTATORS, name) || (name === null && p.parent.type === "CallExpression" && p.parent.callee === p)) return false;
-  if (path.length === 0 || name === "length") return true;
+  if (name === "length") return true;
   const call = p.parent;
   const fn = call?.type === "CallExpression" && call.callee === p ? call.arguments[0] : null;
+  // A callback's third parameter is the list itself.
+  if (listed(["map", "forEach"], name) && fn?.params?.length > 2) return false;
+  if (path.length === 0) return true;
   if (!listed(["map", "forEach"], name) || !/Function/.test(fn?.type ?? "")) return false;
   if (fn.params.length === 0) return true;
-  if (fn.params[0].type !== "Identifier") return false;
+  if (fn.params[0].type !== "Identifier" || fn.params[0].name === "this") return false;
   const [field, ...rest] = path;
   return variableOf(context, fn.params[0], fn).references.every(({ identifier }) => {
     if (field === null) return onlyRead(context, identifier, rest);
@@ -289,9 +306,35 @@ const onlyRead = (context, node, path) => {
     return read.property.name !== field || onlyRead(context, read, rest);
   });
 };
+// A map() callback that gives each part of a text as another text: (line) => line.trim().
+const TEXT_METHODS = ["trim", "trimStart", "trimEnd", "slice", "toLowerCase", "toUpperCase", "replace", "replaceAll"];
+const textOfPart = (context, fn) => {
+  if (fn?.type !== "ArrowFunctionExpression" || fn.params[0]?.type !== "Identifier") return false;
+  let n = bare(fn.body);
+  while (
+    n?.type === "CallExpression" &&
+    n.callee.type === "MemberExpression" &&
+    !n.callee.computed &&
+    listed(TEXT_METHODS, n.callee.property.name) &&
+    n.arguments.every((a) => constantValue(context, a))
+  )
+    n = bare(n.callee.object);
+  return n?.type === "Identifier" && n.name === fn.params[0].name;
+};
 // The constant list an expression reads, or null when the code does not prove one. `arrays` are the
 // literals it may be (one per outer item for a nested list), or null for the parts of a constant text;
 // `variable` is the const that holds it and `path` the way from there to the list (onlyRead).
+const listOfConst = oncePerVariable((context, { init, variable, def }) => {
+  // const [first, ...rest] = list: rest holds the list's own order.
+  const rest = def.name.parent;
+  const isRest = rest?.type === "RestElement" && rest.parent === def.node.id && rest.parent.type === "ArrayPattern";
+  if ((def.node.id !== def.name && !isRest) || init.type === "Identifier") return null;
+  // A module's list is made once, whatever its items read.
+  const once = atModule(variable) && init.type === "ArrayExpression" && !isRest;
+  const list =
+    once && !init.elements.some((e) => e?.type === "SpreadElement") ? { arrays: [init], path: [] } : listOf(context, init);
+  return list && !list.variable ? { ...list, variable } : null;
+}, null);
 const listOf = (context, node) => {
   const n = bare(node);
   if (n?.type === "ArrayExpression") {
@@ -307,9 +350,7 @@ const listOf = (context, node) => {
       return constantText(context, object) && n.arguments.every((a) => constantValue(context, a))
         ? { arrays: null, path: [] }
         : null;
-    // Parts mapped one by one by a function that reads nothing but its own parameters.
-    const fn = property.name === "map" ? n.arguments[0] : null;
-    if (!/Function/.test(fn?.type ?? "") || context.sourceCode.getScope(fn.body).through.length > 0) return null;
+    if (property.name !== "map" || !textOfPart(context, n.arguments[0])) return null;
     const parts = listOf(context, object);
     return parts?.arrays === null ? parts : null;
   }
@@ -320,22 +361,14 @@ const listOf = (context, node) => {
   if (n?.type !== "Identifier") return null;
   const found = constInit(context, n);
   if (!found) return rowsOf(context, n, bare, [null]);
-  const { init, variable, def } = found;
-  // const [first, ...rest] = list: rest holds the list's own order.
-  const rest = def.name.parent;
-  const isRest = rest?.type === "RestElement" && rest.parent === def.node.id && rest.parent.type === "ArrayPattern";
-  if (def.node.id !== def.name && !isRest) return null;
-  if (init.type === "Identifier") return null;
-  // A module's list is made once, whatever its items read.
-  const once = atModule(variable) && init.type === "ArrayExpression" && !isRest;
-  const list = once && !init.elements.some((e) => e?.type === "SpreadElement") ? { arrays: [init], path: [] } : listOf(context, init);
-  return list && !list.variable ? { ...list, variable } : null;
+  return listOfConst(context, found);
 };
 // The list each item of an outer constant list holds, item being the parameter of its map(): `pick`
 // gives it from an item's node, an array literal (null for a constant text, undefined when unknown).
 const rowsOf = (context, item, pick, step) => {
-  const def = item?.type === "Identifier" ? variableOf(context, item)?.defs?.[0] : null;
-  if (def?.type !== "Parameter" || def.node.params[0] !== def.name) return null;
+  const param = item?.type === "Identifier" ? variableOf(context, item) : null;
+  const def = param?.defs?.[0];
+  if (def?.type !== "Parameter" || def.node.params[0] !== def.name || param.references.some((r) => r.isWrite())) return null;
   const call = def.node.parent;
   if (
     call?.type !== "CallExpression" ||
@@ -346,7 +379,7 @@ const rowsOf = (context, item, pick, step) => {
     return null;
   const outer = listOf(context, call.callee.object);
   if (!outer?.arrays || !outer.variable) return null;
-  const rows = outer.arrays.flatMap((a) => a.elements.map(pick));
+  const rows = outer.arrays.flatMap((a) => a.elements.map((e) => (e ? pick(e) : undefined)));
   if (rows.length > 0 && rows.every((r) => r === null)) return { ...outer, arrays: null };
   return rows.every((r) => r?.type === "ArrayExpression" && !r.elements.some((e) => e?.type === "SpreadElement"))
     ? { ...outer, arrays: rows, path: [...outer.path, ...step] }
@@ -362,7 +395,7 @@ const noIdToTake = (context, array) => {
   if (items.every((e) => e?.type !== "ObjectExpression"))
     return items.every((e) => constantText(context, e) || (e?.type === "ArrayExpression" && noIdToTake(context, e)));
   if (!items.every((e) => e?.type === "ObjectExpression" && e.properties.every((p) => keyName(p) !== null))) return false;
-  if (items.some((e) => e.properties.some((p) => idProperty.test(keyName(p))))) return false;
+  if (items.some((e) => e.properties.some((p) => idProperty.test(keyName(p)) || /ID$/.test(keyName(p))))) return false;
   return !ADDRESSES.some((name) => {
     const values = items.map((e) => fieldOf(e, name));
     if (values.includes(undefined)) return false;
@@ -376,6 +409,10 @@ const constantList = (context, node) => {
   const list = listOf(context, node);
   if (!list || !(list.arrays ?? []).every((a) => noIdToTake(context, a))) return false;
   if (!list.variable) return true;
+  // A module's list of plain literals, exported or handed over or not: only code that changes it counts.
+  if (atModule(list.variable) && literalArray(bare(list.variable.defs[0].node.init)))
+    return !list.variable.references.some(({ identifier: { parent: p } }) =>
+      p.type === "MemberExpression" && (written(p) || listed(MUTATORS, p.property.name)));
   // An exported list is handed to every file that imports it.
   if (/^Export/.test(list.variable.defs[0].parent.parent.type)) return false;
   return list.variable.references.every((r) => r.init || onlyRead(context, r.identifier, list.path));
@@ -1058,7 +1095,9 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
           });
           if (!readsOutsideKey) return false;
         }
-        if (constantList(context, call.callee.object)) return false;
+        // An outer list's index alone gives every element of the inner list the same key.
+        const outerAlone = joined === node && functionOf(attr) !== fn;
+        if (!outerAlone && constantList(context, call.callee.object)) return false;
       }
       // Skip a placeholder list: made from a length and its item never read.
       let source = isMap
