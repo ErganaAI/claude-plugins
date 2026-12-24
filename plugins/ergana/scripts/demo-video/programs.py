@@ -328,22 +328,30 @@ def offer():
 
 
 def later_marker(folder, seconds=10):
-    """Where "Later" is kept for the checkout that holds `folder`, or None outside a git checkout. Only git runs."""
+    """Where "Later" is kept for the checkout that holds `folder`, None outside a git checkout, or a Failure when git
+    fails otherwise. Only git runs."""
     env = {k: v for k, v in os.environ.items() if k not in REDIRECTS}
-    found = run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", LATER],
-                seconds, env=env)
+    env["LC_ALL"] = "C"  # its messages are read below
+    # No --path-format: git before 2.31 does not know it. A relative path is relative to `folder`.
+    found = run(["git", "-C", folder, "rev-parse", "--show-toplevel", "--git-path", LATER], seconds, env=env)
     lines = found.out.splitlines()
-    return lines[1] if found.code == 0 and len(lines) == 2 else None
+    if found.code == 0 and len(lines) == 2:
+        return os.path.join(os.path.abspath(folder), lines[1])
+    if "not a git repository" in found.err or "must be run in a work tree" in found.err:
+        return None
+    return Failure("git cannot tell this checkout: " + said(found), FAILED)
 
 
 def to_offer(folder, seconds):
     """The most `install --yes` could download here, in MB, and from where, when a session in `folder` offers it: macOS
-    or Linux, a git checkout with no "Later", the environment's python not there. None otherwise. It reads files and
-    runs git: no program of the tool."""
+    or Linux, a git checkout with no "Later", the environment's python not there. None otherwise, or the Failure of
+    git. It reads files and runs git: no program of the tool."""
     system = platform.system()
     if system not in ("Darwin", "Linux") or os.path.isfile(python_of(environment())):
         return None
     marker = later_marker(folder, seconds)
+    if isinstance(marker, Failure):
+        return marker
     if not marker or os.path.lexists(marker):
         return None
     sizes = SIZES.get((system, platform.machine()), SIZES[("Linux", "x86_64")])
@@ -352,6 +360,8 @@ def to_offer(folder, seconds):
 
 def later(folder):
     marker = later_marker(folder)
+    if isinstance(marker, Failure):
+        return marker.code, marker.message
     if not marker:
         return FAILED, "not in a git checkout: nothing to keep"
     try:

@@ -49,20 +49,25 @@ def fail(message, code):
 
 
 def video_offer(folder, seconds):
-    """What a session start in `folder` tells the agent to offer the download, or None. It decides from files and git
-    alone (programs.py's to_offer) and downloads nothing."""
-    found = load("programs.py")["to_offer"](folder, seconds)
+    """(what a session start in `folder` tells the agent to offer the download, or None; why git could not say, or
+    None). It decides from files and git alone (programs.py's to_offer) and downloads nothing."""
+    programs = load("programs.py")
+    found = programs["to_offer"](folder, seconds)
+    if isinstance(found, programs["Failure"]):
+        return None, found.message
     if not found:
-        return None
+        return None, None
     most, sources = found
     say = load(os.path.join("..", "texts.py"))["say"]
     tool = "python3 -I %s" % shlex.quote(os.path.join(HERE, "demo-video.py"))
     question, now, later = say("video.question") % ((most,) + tuple(sources)), say("video.download"), say("video.later")
-    return ('Ergana can make demo videos of changes, and its video tool is not installed on this computer. Ask the '
+    text = ('Ergana can make demo videos of changes, and its video tool is not installed on this computer. Ask the '
             'person with AskUserQuestion this exact question: "%s", with exactly two options, "%s" first and "%s" '
             'second. On "%s", run `%s install`, which lists what will be downloaded, show that list, then run '
-            '`%s install --yes` (allow it 10 minutes). On "%s", run `%s later` (the offer is not repeated in this '
-            'repository). Download nothing on any other answer.' % (question, now, later, now, tool, tool, later, tool))
+            '`%s install --yes` (allow it 10 minutes). On "%s", or any other no, run `%s later` (the offer is not '
+            'repeated in this repository). With no answer, download nothing and run nothing.'
+            % (question, now, later, now, tool, tool, later, tool))
+    return text, None
 
 
 def take_voice(path):

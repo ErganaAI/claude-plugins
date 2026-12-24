@@ -265,7 +265,7 @@ published listed 'workspace = acme\ncheck.lint = ruff check {files}\ncheck.lint.
 # started <repo>: the hook's output against the stub; the calls it received are in $stub/calls
 started() {
   : >"$stub/calls"
-  printf '{"session_id":"abc-1","cwd":"%s"}' "$tmp/$1" |
+  printf '{"session_id":"abc-1","cwd":"%s","source":"%s"}' "$tmp/$1" "${2:-startup}" |
     ERGANA_AUTH_TEST=1 ERGANA_AUTH_KEYCHAIN=0 ERGANA_ORIGIN="http://127.0.0.1:$port" LANG=C \
       PATH="$tmp/nogh:$PATH" DISABLE_UPDATES=1 /bin/sh "$script"
 }
@@ -331,6 +331,9 @@ if [ "$count" = 1 ]; then echo "ok   video-offer-once"; else echo "FAIL video-of
 has video-offer-question "$out" 'from pypi.org, releases.astral.sh and cdn.playwright.dev.'
 has video-offer-labels "$out" '"Download now" first and "Later" second'
 has video-offer-github-line "$out" 'GitHub: gh='
+hasnt video-not-at-compaction "$(started listed compact)" "$offer"
+hasnt video-not-at-resume "$(started listed resume)" "$offer"
+has video-after-clear "$(started listed clear)" "$offer"
 out=$(started nolist)
 has video-after-setup-offer "$out" 'SETUP OFFER'
 hasnt video-not-with-setup-offer "$out" "$offer"

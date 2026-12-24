@@ -1503,19 +1503,25 @@ def setup(raw, ends):
 
 def video_offer(raw, ends):
     """The offer of the demo video tool for the session's folder, or None: demo-video.py decides, from files only, in
-    this process."""
+    this process. Only when a conversation begins, never in the middle of one (a compaction, a resume)."""
     left = ends - time.monotonic()
     if left < 0.2:
         return None
     try:
-        cwd = json.loads(raw)["cwd"]
+        hook = json.loads(raw)
+        cwd = hook["cwd"]
+        if hook.get("source", "startup") not in ("startup", "clear"):
+            return None
         if not isinstance(cwd, str) or not os.path.isdir(cwd):
             return None
         path = script(os.path.join("demo-video", "demo-video.py"))
         scope = {"__name__": "ergana_demo_video", "__file__": path}
         with open(path, encoding="utf-8") as f:
             exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
-        return scope["video_offer"](cwd, left)
+        offer, failed = scope["video_offer"](cwd, left)
+        if failed:
+            log("video offer: %s" % failed)
+        return offer
     except Exception as error:  # an offer never costs the session's start
         log("video offer: %s: %s" % (type(error).__name__, error))
         return None

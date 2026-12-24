@@ -1903,7 +1903,8 @@ entry, folder = sys.argv[1:3]
 scope = {"__name__": "offer", "__file__": entry}
 with open(entry, encoding="utf-8") as f:
     exec(compile(f.read(), entry, "exec"), scope)
-print(json.dumps({"offer": scope["video_offer"](folder, 5), "started": [str(s) for s in started]}))
+offer, why = scope["video_offer"](folder, 5)
+print(json.dumps({"offer": offer, "why": why, "started": [str(s) for s in started]}))
 '''
 
 
@@ -1934,13 +1935,32 @@ def test_24_session_offer():
     check("24 in French on a French computer", all(part in french for part in (
         "outil de vid\u00e9o", "Mo, depuis pypi.org, releases.astral.sh et cdn.playwright.dev",
         "\"T\u00e9l\u00e9charger maintenant\" first", "\"Plus tard\" second")), french)
+    check("24 a plain no is Later", 'or any other no, run' in said["offer"], said["offer"])
+
+    os.makedirs(w.top + "/old")
+    real = shutil.which("git")
+    # git before 2.31 does not know --path-format and prints it back.
+    write(w.top + "/old/git", '#!/bin/sh\ncase " $* " in *" --path-format=absolute "*) echo --path-format=absolute;; '
+          'esac\nexec "%s" "$@"\n' % real, 0o700)
+    before, path = path, w.top + "/old" + os.pathsep + path
+    os.mkdir(repo + "/sub")
+    check("24 offered with an old git, from a subfolder", offer(repo + "/sub")["offer"], "")
+    write(w.top + "/old/git", "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n", 0o700)
+    said = offer()
+    check("24 a git that fails is said, not taken for no checkout",
+          said["offer"] is None and "dubious ownership" in said["why"], said)
+    r = subprocess.run([sys.executable, "-I", ENTRY, "later"], cwd=repo, capture_output=True, text=True,
+                       env={"PATH": path, "HOME": w.home}, timeout=30)
+    r.all = r.stdout + r.stderr
+    check("24 later says what git said", r.returncode == 1 and one_line(r) and "dubious ownership" in r.stderr, r.all)
+    path = before
     os.mkdir(w.top + "/plain")
     check("24 none outside a git checkout", offer(w.top + "/plain")["offer"] is None)
 
     write(w.env + "/bin/python", "#!/bin/sh\necho '[\"tool python\"]' >> %s/calls\n" % w.top, 0o700)
     said = offer()
     check("24 none with the tool installed, which is not started",
-          said == {"offer": None, "started": []} and not w.calls(), (said, w.calls()))
+          said == {"offer": None, "why": None, "started": []} and not w.calls(), (said, w.calls()))
     shutil.rmtree(w.home + "/.local")
 
     r = subprocess.run([sys.executable, "-I", ENTRY, "later"], cwd=repo, capture_output=True, text=True,
