@@ -958,12 +958,12 @@ check("new tables: a statement's span runs to its last line", json.loads(p.stdou
 
 
 # -- 8 partitioned tables: CREATE INDEX ... ON ONLY, and on a parent the project's .sql files prove partitioned
-def parent_spans(files, asked=None, limits=None):
+def parent_spans(files, asked=None, limits=None, seconds=60):
     """The answer for `asked` (all of `files` by default), a project of `files` {name: text} in the folder p of a checkout."""
     top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
     for name, text in files.items():
         write(os.path.join(top, name), text)
-    given = {"new_tables": asked or list(files), "folder": top, "project": os.path.join(top, "p")}
+    given = {"new_tables": asked or list(files), "folder": top, "project": os.path.join(top, "p"), "seconds": seconds}
     p = subprocess.run(["node", ENGINE], cwd=top, input=json.dumps(given), capture_output=True, text=True,
                        env=dict(ENV, **(limits or {})), timeout=300)
     return json.loads(p.stdout.splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else p.stderr
@@ -994,6 +994,16 @@ for why, files, want in [
     ("another table renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE u RENAME TO t;\n"}, []),
     ("a file the parser cannot read beside the proof", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "SELECT :VAR.x FROM;;\n"},
      [[1, 1, "index"]]),
+    ("a file the parser cannot read that names the table", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "\\set x 1\nDROP TABLE t;\nCREATE TABLE t (b date);\n"}, []),
+    ("a file too large to read", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "-" * (5 * 1024 * 1024 + 1)}, []),
+    ("a plain table of that name by SELECT INTO", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "SELECT * INTO t FROM u;\n"}, []),
+    ("a table of that name from another schema", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE s.t SET SCHEMA public;\n"}, []),
+    ("a plain table of that name, one of the two qualified", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "CREATE TABLE public.t (id bigint);\n"}, []),
+    ("a plain table of that name in another schema, both qualified", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n",
+     "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "CREATE TABLE old.t (id bigint);\n"}, [[1, 1, "index"]]),
+    ("a down migration that drops it", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/a.down.sql": "DROP TABLE t;\n"}, [[1, 1, "index"]]),
+    ("a temporary partitioned table", {"p/i.sql": IDX, "p/a.sql": PARENT.replace("CREATE", "CREATE TEMP")}, []),
+    ("search_path set by set_config", {"p/i.sql": IDX, "p/a.sql": "SELECT pg_catalog.set_config('search_path', 'audit', false);\n" + PARENT}, []),
     ("another table's index on the same line keeps its alert", {"p/i.sql": "CREATE INDEX i ON ONLY t (b); CREATE INDEX j ON u (b);\n"}, []),
     ("a constraint on the parent is no index", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", "p/a.sql": PARENT}, []),
     ("a new table and its parent index", {"p/i.sql": PARENT + IDX}, [[2, 2]]),
@@ -1004,6 +1014,8 @@ many = {"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + 
 got = parent_spans(many, ["p/i.sql"], {"ERGANA_PATTERN_LIMITS": "400"})
 check("partitioned: a project over the limit keeps the file's own new tables and proves no parent",
       got == {"p/i.sql": [[2, 2]]}, got)
+got = parent_spans({"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + IDX, "p/a.sql": PARENT}, ["p/i.sql"], seconds=0)
+check("partitioned: out of time, the file's own new tables stand and no parent is proven", got == {"p/i.sql": [[2, 2]]}, got)
 
 print()
 if failed:

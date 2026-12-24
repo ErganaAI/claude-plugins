@@ -667,33 +667,36 @@ function joins(list, want) {
 let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let pushedCode = [];
-// Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order, then the pushed code
-// files the rule reads (their SQL strings; V5): a folder-wide join sees both.
+// The real path of every .sql file of the folder (no dot folder, no build folder), in name order.
+function* sqlPaths(dir = folder) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const e of entries) {
+    if (e.name.startsWith(".")) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!SKIP.has(e.name)) yield* sqlPaths(full);
+    } else if (e.name.endsWith(".sql")) {
+      const real = realOrNull(full);
+      if (real) yield real;
+    }
+  }
+}
+// Every .sql file of the folder the parser reads, then the pushed code files the rule reads (their SQL strings; V5): a
+// folder-wide join sees both.
 function folderFiles() {
   if (all) return all;
   all = [];
-  const scan = (dir) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const e of entries) {
-      if (e.name.startsWith(".")) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!SKIP.has(e.name)) scan(full);
-      } else if (e.name.endsWith(".sql")) {
-        const real = realOrNull(full);
-        const f = real && info(real);
-        if (f) all.push(f);
-        else if (real) unread.add(real);
-      }
-    }
-  };
-  scan(folder);
+  for (const real of sqlPaths()) {
+    const f = info(real);
+    if (f) all.push(f);
+    else unread.add(real);
+  }
   for (const real of pushedCode) {
     const f = info(real);
     if (f) all.push(f);
@@ -970,36 +973,60 @@ function newTableSpans(f, parents) {
 }
 
 const tableKey = (schema, name) => JSON.stringify([schema || "", name]);
-const setsPath = (f) => f.roots.some((r) => r.stmt && r.stmt.VariableSetStmt && r.stmt.VariableSetStmt.name === "search_path");
+// Whether the file sets search_path, by SET or set_config(): its unqualified names may be another schema's.
+const setsPath = (f) => f.roots.some(({ stmt }) => (stmt.VariableSetStmt && stmt.VariableSetStmt.name === "search_path")
+  || (stmt.SelectStmt && /"set_config".*"search_path"/s.test(JSON.stringify(stmt))));
 
-// The tables `files` prove partitioned: created PARTITION BY, given a partition (PARTITION OF, ATTACH PARTITION) or
-// losing one (DETACH PARTITION). The order of the files is not known, so a name also created without PARTITION BY, or
-// given to another table by a RENAME, proves nothing. Names match as in newTableSpans; an unqualified one proves nothing
-// in a file that sets search_path.
-// ponytail: a table a migration replaced by a partitioned one of the same name keeps its alerts, and a file the parser
-// cannot read is not looked at; both would need the migrations run in order.
-function partitionedTables(files) {
+// Which tables the project's .sql files prove partitioned, among those `pushed` files index: created PARTITION BY, given
+// a partition (PARTITION OF, ATTACH PARTITION) or losing one (DETACH PARTITION). The order of the files is not known, so
+// a name that a plain table also takes (CREATE, AS SELECT, SELECT INTO, RENAME, SET SCHEMA) proves nothing, nor one a
+// file the parser cannot read holds. A DROP is no such sign: a down migration has one. Names match as in newTableSpans; an
+// unqualified one proves nothing in a file that sets search_path. Only a file that holds an indexed name is parsed; past
+// `ends` (Date.now()) nothing is proven.
+// ponytail: a table migrations replaced by a partitioned one of the same name keeps its alerts, and a plain table made
+// inside a DO block or outside .sql files is not seen; both would need the migrations run in order.
+function partitionedTables(pushed, ends) {
+  const names = new Set(pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => (stmt.IndexStmt ? [stmt.IndexStmt.relation.relname] : []))));
+  const holds = [...names].map((n) => [n, new RegExp("(?<![\\w$])" + n.replaceAll('"', '""').replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w$])", "i")]);
   const proven = new Set();
-  const plain = new Set();
-  for (const f of files) {
+  const plain = new Map(); // a bare name: the schemas ("" when not said) of the plain tables that have it
+  const deny = (schema, name) => plain.set(name, (plain.get(name) || new Set()).add(schema || ""));
+  for (const real of sqlPaths()) {
+    if (Date.now() >= ends) return new Set();
+    const text = reads.read(real, readable);
+    if (text === null) return new Set();
+    const held = holds.filter(([, re]) => re.test(text));
+    if (!held.length) continue;
+    const f = info(real);
+    if (!f) {
+      for (const [n] of held) deny("", n);
+      continue;
+    }
     const moved = setsPath(f);
-    const add = (set, rel, name) => {
-      if (rel && rel.relname && !(set === proven && moved && !rel.schemaname)) set.add(tableKey(rel.schemaname, name || rel.relname));
+    const prove = (rel) => {
+      if (rel && (rel.schemaname || !moved)) proven.add(tableKey(rel.schemaname, rel.relname));
     };
     for (const raw of f.roots) {
       const [type, s] = Object.entries(raw.stmt || {})[0] || [];
-      if (type === "CreateStmt") {
-        add(s.partspec ? proven : plain, s.relation);
-        if (s.partbound) for (const r of s.inhRelations || []) add(proven, r.RangeVar);
-      } else if (type === "CreateTableAsStmt") add(plain, s.into && s.into.rel);
-      else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") add(plain, s.relation, s.newname);
+      const made = type === "CreateTableAsStmt" ? s.into && s.into.rel : type === "SelectStmt" ? s.intoClause && s.intoClause.rel : null;
+      if (made) deny(made.schemaname, made.relname);
+      else if (type === "CreateStmt") {
+        if (!s.partspec) deny(s.relation.schemaname, s.relation.relname);
+        else if (s.relation.relpersistence !== "t") prove(s.relation);
+        if (s.partbound) for (const r of s.inhRelations || []) prove(r.RangeVar);
+      } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") deny(s.relation.schemaname, s.newname);
+      else if (type === "AlterObjectSchemaStmt" && s.objectType === "OBJECT_TABLE") deny(s.newschema, s.relation.relname);
       else if (type === "AlterTableStmt" && s.objtype === "OBJECT_TABLE"
         && (s.cmds || []).some((c) => c.AlterTableCmd && ["AT_AttachPartition", "AT_DetachPartition"].includes(c.AlterTableCmd.subtype))) {
-        add(proven, s.relation);
+        prove(s.relation);
       }
     }
   }
-  return new Set([...proven].filter((k) => !plain.has(k)));
+  return new Set([...proven].filter((k) => {
+    const [schema, name] = JSON.parse(k);
+    const taken = plain.get(name);
+    return !taken || (schema && !taken.has(schema) && !taken.has(""));
+  }));
 }
 
 let input;
@@ -1009,10 +1036,10 @@ try {
   fail("error: no rule on stdin");
 }
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
-  // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>}: stdout {file: [[first line,
-  // last line]...]} for each .sql file of the folder that parses and has statements newTableSpans names. With a project,
-  // a second line answers again with the parents its .sql files prove partitioned; the first stands when that fails or
-  // runs out of time. Exit 0.
+  // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>, "seconds": n}: stdout
+  // {file: [[first line, last line]...]} for each .sql file of the folder that parses and has statements newTableSpans
+  // names. With a project, a second line answers again with the parents its .sql files prove partitioned, read for at most
+  // `seconds`; the first stands when that fails or runs out of time. Exit 0.
   const read = new Map();
   const answer = (parents) => {
     const spans = {};
@@ -1033,7 +1060,7 @@ if (input && Array.isArray(input.new_tables) && typeof input.folder === "string"
     answer(new Set());
     if (typeof input.project === "string") {
       enter(input.project);
-      answer(partitionedTables([...read.values(), ...folderFiles()]));
+      answer(partitionedTables([...read.values()], Date.now() + 1000 * (Number(input.seconds) || 0)));
     }
   } catch {
     // a limit or a parser failure: the line written stands, and with none every finding stays

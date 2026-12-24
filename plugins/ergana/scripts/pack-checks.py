@@ -1566,6 +1566,9 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 #: every file.
 INDEX_RULE = "require-concurrent-index-creation"
 NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-unique-constraint")
+#: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
+#: the checks that follow. Past it an index keeps its alert.
+PARENTS = [2.0]
 MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 
 
@@ -1589,9 +1592,13 @@ def new_table_spans(found, top, folder, deadline):
     if not wanted or left < 0.05:
         return {}
     given = {"new_tables": wanted, "folder": top}
-    if indexed:
-        given["project"] = os.path.join(top, folder)
+    if indexed and PARENTS[0] > 0:
+        given.update(project=os.path.join(top, folder), seconds=PARENTS[0])
+        left = min(left, 2 * PARENTS[0] + 1)  # one large file may outlast `seconds`
+    began = time.monotonic()
     _code, out, _err, _timed_out, _cut = run(["node", ENGINE_SQL], top, min(left, 30.0), json.dumps(given).encode())
+    if "project" in given:
+        PARENTS[0] -= time.monotonic() - began
     spans = {}
     for line in out.splitlines():  # each line is a whole answer, the last the fullest: a timeout keeps the one before
         try:
