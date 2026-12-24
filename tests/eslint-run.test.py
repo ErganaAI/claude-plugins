@@ -6,7 +6,7 @@ tests/fixtures/pack-tools (npm ci --ignore-scripts), a real `node` and git:
 
 Only the check's rule_filter rules run, with the CLI call's findings for them; an empty list runs the whole config; a
 warning fails; an eslint-disable comment for a rule that does not run is no finding; the React pack's ergana/* rules
-(pack-checks/eslint-ergana.mjs) run on the project's files, and the TypeScript and RGAA packs' on their bench cases
+(pack-checks/eslint-ergana.mjs) run on the project's files, the index-key one on its bench cases, and the TypeScript and RGAA packs' on their bench cases
 (the TypeScript pack's only with a typed config); a rule defined nowhere is not run, never passed; an ESLint
 without flat config falls back to the CLI call, where the ergana/* rules are not run; Yarn PnP runs it with `yarn node`.
 """
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -179,6 +180,38 @@ vue = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": "
 change(vue, "web/a.vue", "<template><p>{{ a }}</p></template>\n<script>\nexport default { data() { return { a: 1 } } }\n</script>\n")
 r = run_rules(vue, ["ergana/array-callback-return-map", "vue/no-dupe-keys"])
 check("a .vue-only push: the ergana/* rules have no file in their scope, not a missing tool", r.get("outcome") == "passed", r)
+
+
+# The React pack's index-key wrapper, on the pack's bench cases (tests/fixtures/react-index-key, copied from
+# ErganaAI/server's bench/react/cases/lists-no-index-key) and a case per constant list the code proves: every good and
+# edge file is silent, every bad one alerts on its lines
+INDEX_KEY = "ergana/no-array-index-key-data"
+INDEX_KEY_CASES = os.path.join(ROOT, "tests", "fixtures", "react-index-key")
+INDEX_KEY_FOUND = {"bad": [7], "bad-component-arm": [7], "bad-constant-objects": [11], "bad-from-items": [8],
+                   "bad-input-index-arm": [5], "bad-length-reads-data": [6], "bad-nested-input-arm": [7],
+                   "bad-repeated-no-id": [8], "bad-constant-address": [9, 10, 11],
+                   "bad-list-not-constant": list(range(27, 40)), "bad-nested-changed": [12, 17], "bad-reordered-in-place": [11, 12],
+                   "bad-text-not-constant": list(range(11, 16))}
+INDEX_KEY_CONFIG = (
+    "import eslintReact from '@eslint-react/eslint-plugin';\nimport tseslint from 'typescript-eslint';\n"
+    "export default [{files: ['**/*.tsx'], plugins: {'@eslint-react': eslintReact},\n"
+    "  languageOptions: {parser: tseslint.parser, parserOptions: {ecmaFeatures: {jsx: true}}}}];\n")
+
+
+def index_key_run(name):
+    """One case in its own checkout: an answer lists 20 findings at most."""
+    top = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": INDEX_KEY_CONFIG})
+    with open(os.path.join(INDEX_KEY_CASES, name), encoding="utf-8") as f:
+        change(top, "web/" + name, f.read())
+    return run_rules(top, [INDEX_KEY])
+
+
+cases = sorted(os.listdir(INDEX_KEY_CASES))
+with ThreadPoolExecutor(4) as pool:
+    for case, r in zip(cases, pool.map(index_key_run, cases)):
+        want = INDEX_KEY_FOUND.get(case[:-4], [])
+        check("no-array-index-key-data: %s %s" % (case, "alerts on its lines" if want else "is silent"),
+              r.get("outcome") == ("failed" if want else "passed") and found(r) == [(INDEX_KEY, n) for n in want], r)
 
 
 # The TypeScript pack's wrappers, on the pack's bench cases (tests/fixtures/ts-wrappers, copied from ErganaAI/server's
