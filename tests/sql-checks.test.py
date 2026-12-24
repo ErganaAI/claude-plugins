@@ -787,7 +787,7 @@ def new_tables(folder, files):
     p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables": files, "folder": folder}),
                        capture_output=True, text=True, env=ENV, timeout=300)
     try:
-        return {f: [a for a, _ in spans] for f, spans in json.loads(p.stdout).items()}, p
+        return {f: [a for a, *_ in spans] for f, spans in json.loads(p.stdout).items()}, p
     except (ValueError, TypeError, AttributeError):
         return None, p
 
@@ -955,6 +955,55 @@ p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables":
                    capture_output=True, text=True, env=ENV, timeout=300)
 check("new tables: a statement's span runs to its last line", json.loads(p.stdout or "{}").get("basic.sql", [None, None])[1] == [3, 4],
       p.stdout)
+
+
+# -- 8 partitioned tables: CREATE INDEX ... ON ONLY, and on a parent the project's .sql files prove partitioned
+def parent_spans(files, asked=None, limits=None):
+    """The answer for `asked` (all of `files` by default), a project of `files` {name: text} in the folder p of a checkout."""
+    top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    for name, text in files.items():
+        write(os.path.join(top, name), text)
+    given = {"new_tables": asked or list(files), "folder": top, "project": os.path.join(top, "p")}
+    p = subprocess.run(["node", ENGINE], cwd=top, input=json.dumps(given), capture_output=True, text=True,
+                       env=dict(ENV, **(limits or {})), timeout=300)
+    return json.loads(p.stdout.splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else p.stderr
+
+
+IDX = "CREATE INDEX i ON t (b);\n"
+PARENT = "CREATE TABLE t (id bigint, b bigint) PARTITION BY RANGE (id);\n"
+for why, files, want in [
+    ("ON ONLY, with nothing else known", {"p/i.sql": "CREATE INDEX i ON ONLY t (b);\n"}, [[1, 1, "index"]]),
+    ("no proof: the alert stays", {"p/i.sql": IDX}, []),
+    ("a comment or a name proves nothing", {"p/i.sql": "-- t is partitioned by RANGE (id)\nCREATE INDEX i ON t_partitioned (b);\n"}, []),
+    ("PARTITION BY in another migration", {"p/i.sql": IDX, "p/db/a.sql": PARENT}, [[1, 1, "index"]]),
+    ("a partition of it in another migration", {"p/i.sql": IDX, "p/a.sql": "CREATE TABLE t1 PARTITION OF t DEFAULT;\n"}, [[1, 1, "index"]]),
+    ("ATTACH PARTITION in another migration", {"p/i.sql": IDX, "p/a.sql": "ALTER TABLE t ATTACH PARTITION t1 DEFAULT;\n"},
+     [[1, 1, "index"]]),
+    ("an index attached to an index says nothing of a table", {"p/i.sql": IDX, "p/a.sql": "ALTER INDEX t ATTACH PARTITION t1;\n"}, []),
+    ("ATTACH PARTITION later in the file", {"p/i.sql": IDX + "ALTER TABLE t ATTACH PARTITION t1 DEFAULT;\n"}, [[1, 1, "index"]]),
+    ("a partition is no parent", {"p/i.sql": "CREATE INDEX i ON t1 (b);\n", "p/a.sql": PARENT + "CREATE TABLE t1 PARTITION OF t DEFAULT;\n"},
+     []),
+    ("a child by INHERITS makes no partitioned parent", {"p/i.sql": IDX, "p/a.sql": "CREATE TABLE t1 () INHERITS (t);\n"}, []),
+    ("another project of the checkout", {"p/i.sql": IDX, "q/a.sql": PARENT}, []),
+    ("another schema", {"p/i.sql": IDX, "p/a.sql": PARENT.replace(" t ", " app.t ")}, []),
+    ("the same schema", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t ")}, [[1, 1, "index"]]),
+    ("search_path set where it is created", {"p/i.sql": IDX, "p/a.sql": "SET search_path TO app;\n" + PARENT}, []),
+    ("search_path set where it is indexed", {"p/i.sql": "SET search_path TO app;\n" + IDX, "p/a.sql": PARENT}, []),
+    ("a plain table of that name too", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "CREATE TABLE t (id bigint);\n"}, []),
+    ("a plain table of that name by AS SELECT", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "CREATE TABLE t AS SELECT 1 AS id;\n"}, []),
+    ("another table renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE u RENAME TO t;\n"}, []),
+    ("a file the parser cannot read beside the proof", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "SELECT :VAR.x FROM;;\n"},
+     [[1, 1, "index"]]),
+    ("another table's index on the same line keeps its alert", {"p/i.sql": "CREATE INDEX i ON ONLY t (b); CREATE INDEX j ON u (b);\n"}, []),
+    ("a constraint on the parent is no index", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", "p/a.sql": PARENT}, []),
+    ("a new table and its parent index", {"p/i.sql": PARENT + IDX}, [[2, 2]]),
+]:
+    got = parent_spans(files, ["p/i.sql"])
+    check("partitioned: %s" % why, isinstance(got, dict) and got.get("p/i.sql", []) == want, got)
+many = {"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + IDX, "p/a.sql": PARENT * 200}
+got = parent_spans(many, ["p/i.sql"], {"ERGANA_PATTERN_LIMITS": "400"})
+check("partitioned: a project over the limit keeps the file's own new tables and proves no parent",
+      got == {"p/i.sql": [[2, 2]]}, got)
 
 print()
 if failed:

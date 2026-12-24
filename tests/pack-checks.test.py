@@ -1072,7 +1072,7 @@ fake_squawk(tops)
 body = squawk_json(("require-concurrent-index-creation", "m.sql", 0, "blocks writes"), ("prefer-robust-stmts", "m.sql", 0, "outside"))
 reset()
 p, out = run_checks(tops, [squawk_check()], env={"FAKE_OUT": out_file(body), "FAKE_RC": "1"})
-c = calls()
+c = [x for x in calls() if x["tool"] == "squawk"]  # node is asked too, for the finding's partitioned parents
 r = (out.get("results") or [{}])[0]
 check("squawk: a fake executable gets exactly --reporter json -- files (glob-escaped), cwd the pack's folder",
       len(c) == 1 and c[0]["tool"] == "squawk" and c[0]["cwd"] == os.path.join(tops, "web")
@@ -1216,6 +1216,24 @@ if TOOLS_OK:
           "no table; an old table's, or one whose column has a default, stay",
           r.get("outcome") == "failed" and sorted((f["file"], f["line"], f["rule_id"]) for f in r["findings"])
           == [("web/m.sql", 4, "require-concurrent-index-creation"), ("web/n.sql", 2, "require-concurrent-index-creation")], r)
+    PARTS = "CREATE INDEX CONCURRENTLY i1 ON t1 (b);\nALTER INDEX i ATTACH PARTITION i1;\n"
+    r = squawk_run(squawk_repo({"m.sql": "CREATE INDEX i ON ONLY t (b);\n" + PARTS}), rule_filter=BOTH)
+    check("real Squawk: CREATE INDEX ... ON ONLY then each partition's: passed", r.get("outcome") == "passed", r)
+    top = squawk_repo({"db/a.sql": "CREATE TABLE t (id bigint, b bigint) PARTITION BY RANGE (id);\nCREATE TABLE t1 PARTITION OF t DEFAULT;\n"})
+    git(top, "push", "-q", "-u", "origin", "feat/x")
+    commit(top, {"web/db/m.sql": PARTS.split("\n")[0] + "\nCREATE INDEX i ON t (b);\n",
+                 "web/db/n.sql": "CREATE INDEX j ON old (b);\nCREATE INDEX k ON t1 (b);\nALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n"})
+    r = squawk_run(top, rule_filter=BOTH)
+    check("real Squawk: an index on a parent another migration partitions has no finding; one on a partition or an "
+          "unknown table, and a constraint on the parent, stay",
+          r.get("outcome") == "failed" and sorted((f["file"], f["line"], f["rule_id"]) for f in r["findings"])
+          == [("web/db/n.sql", 1, BOTH[0]), ("web/db/n.sql", 2, BOTH[0]), ("web/db/n.sql", 3, BOTH[1])], r)
+    r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nALTER TABLE t ADD CONSTRAINT u UNIQUE (b);\n"
+                                         "ALTER TABLE old ADD CONSTRAINT v UNIQUE (b);\n",
+                                "n.sql": "ALTER TABLE e ADD COLUMN c text NOT NULL;\nALTER TABLE e ADD CONSTRAINT w PRIMARY KEY (c);\n"}),
+                   rule_filter=("disallowed-unique-constraint",))
+    check("real Squawk: a unique constraint on a table created above or proven empty is no finding; on an old table it stays",
+          r.get("outcome") == "failed" and [(f["file"], f["line"]) for f in r["findings"]] == [("web/m.sql", 3)], r)
     r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}), rule_filter=None)
     check("real Squawk: Squawk's other rules on a new table are untouched (prefer-robust-stmts stays)",
           "prefer-robust-stmts" in [f["rule_id"] for f in r.get("findings", [])]

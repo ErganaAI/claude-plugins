@@ -890,7 +890,7 @@ function provesEmpty(s) {
 
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
-// Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after
+// Squawk's NEW_TABLE_RULES findings there. A table is new after
 // CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH
 // PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
 // folds them: schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that
@@ -905,9 +905,11 @@ function provesEmpty(s) {
 // or empty it before; nothing here reads what a function does.
 // ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
 // existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
-function newTableSpans(f) {
+// A third element "index" marks the span of a CREATE INDEX that PostgreSQL cannot build CONCURRENTLY, whatever the table
+// holds: ON ONLY, or on a table of `parents` (partitionedTables). Only require-concurrent-index-creation is false there.
+function newTableSpans(f, parents) {
   const made = new Map(); // table: "created" or "proven" empty
-  const key = (schema, name) => JSON.stringify([schema || "", name]);
+  const key = tableKey;
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
   const seen = []; // the CREATE INDEX and ALTER TABLE: {table, span, empty}
   const endProofs = (name) => { // of the tables of that name, whatever the schema, or of all
@@ -953,12 +955,51 @@ function newTableSpans(f) {
         made.set(table, "proven");
         for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
       }
-      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table) });
+      const index = type === "IndexStmt";
+      const parent = index && (!s.relation.inh || (parents.has(table) && !(setsPath(f) && !s.relation.schemaname)));
+      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table), index, parent });
     }
   }
-  const spans = seen.filter((x) => x.empty).map((x) => x.span);
-  const others = seen.filter((x) => !x.empty).map((x) => x.span);
-  return spans.filter(([a, b]) => !others.some(([c, d]) => c <= b && a <= d));
+  const alone = (list, others) => list.map((x) => x.span)
+    .filter(([a, b]) => !others.some(({ span: [c, d] }) => c <= b && a <= d));
+  return [
+    ...alone(seen.filter((x) => x.empty), seen.filter((x) => !x.empty)),
+    ...alone(seen.filter((x) => x.parent && !x.empty), seen.filter((x) => x.index && !x.parent && !x.empty))
+      .map((x) => [...x, "index"]),
+  ];
+}
+
+const tableKey = (schema, name) => JSON.stringify([schema || "", name]);
+const setsPath = (f) => f.roots.some((r) => r.stmt && r.stmt.VariableSetStmt && r.stmt.VariableSetStmt.name === "search_path");
+
+// The tables `files` prove partitioned: created PARTITION BY, given a partition (PARTITION OF, ATTACH PARTITION) or
+// losing one (DETACH PARTITION). The order of the files is not known, so a name also created without PARTITION BY, or
+// given to another table by a RENAME, proves nothing. Names match as in newTableSpans; an unqualified one proves nothing
+// in a file that sets search_path.
+// ponytail: a table a migration replaced by a partitioned one of the same name keeps its alerts, and a file the parser
+// cannot read is not looked at; both would need the migrations run in order.
+function partitionedTables(files) {
+  const proven = new Set();
+  const plain = new Set();
+  for (const f of files) {
+    const moved = setsPath(f);
+    const add = (set, rel, name) => {
+      if (rel && rel.relname && !(set === proven && moved && !rel.schemaname)) set.add(tableKey(rel.schemaname, name || rel.relname));
+    };
+    for (const raw of f.roots) {
+      const [type, s] = Object.entries(raw.stmt || {})[0] || [];
+      if (type === "CreateStmt") {
+        add(s.partspec ? proven : plain, s.relation);
+        if (s.partbound) for (const r of s.inhRelations || []) add(proven, r.RangeVar);
+      } else if (type === "CreateTableAsStmt") add(plain, s.into && s.into.rel);
+      else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") add(plain, s.relation, s.newname);
+      else if (type === "AlterTableStmt" && s.objtype === "OBJECT_TABLE"
+        && (s.cmds || []).some((c) => c.AlterTableCmd && ["AT_AttachPartition", "AT_DetachPartition"].includes(c.AlterTableCmd.subtype))) {
+        add(proven, s.relation);
+      }
+    }
+  }
+  return new Set([...proven].filter((k) => !plain.has(k)));
 }
 
 let input;
@@ -968,22 +1009,35 @@ try {
   fail("error: no rule on stdin");
 }
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
-  // stdin {"new_tables": [file...], "folder": <absolute>}: stdout {file: [[first line, last line]...]} for each .sql
-  // file of the folder that parses and has statements on its own new or proven empty tables (newTableSpans). Exit 0.
-  let spans = {};
+  // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>}: stdout {file: [[first line,
+  // last line]...]} for each .sql file of the folder that parses and has statements newTableSpans names. With a project,
+  // a second line answers again with the parents its .sql files prove partitioned; the first stands when that fails or
+  // runs out of time. Exit 0.
+  const read = new Map();
+  const answer = (parents) => {
+    const spans = {};
+    for (const [file, f] of read) {
+      const found = newTableSpans(f, parents);
+      if (found.length) spans[file] = found;
+    }
+    fs.writeSync(1, JSON.stringify(spans) + "\n");
+  };
   try {
     enter(input.folder);
     for (const file of input.new_tables) {
       const real = typeof file === "string" ? realOrNull(path.resolve(input.folder, file)) : null;
       if (!real || dotted(real) || !real.endsWith(".sql")) continue;
       const f = info(real);
-      const found = f ? newTableSpans(f) : [];
-      if (found.length) spans[file] = found;
+      if (f) read.set(file, f);
+    }
+    answer(new Set());
+    if (typeof input.project === "string") {
+      enter(input.project);
+      answer(partitionedTables([...read.values(), ...folderFiles()]));
     }
   } catch {
-    spans = {}; // a limit or a parser failure: no span, so every finding stays
+    // a limit or a parser failure: the line written stands, and with none every finding stays
   }
-  fs.writeSync(1, JSON.stringify(spans) + "\n");
   process.exit(0);
 }
 if (input && Array.isArray(input.jobs)) {
