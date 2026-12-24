@@ -844,6 +844,19 @@ NEW = [
     ("one-line.sql", "CREATE TABLE t (id bigint); CREATE INDEX i ON t (id);\nCREATE INDEX j ON t (id); CREATE INDEX k ON big (id);\n"
      "ALTER TABLE big ADD CONSTRAINT c CHECK (id > 0); ALTER TABLE t ADD CONSTRAINT d CHECK (id > 0);\nCREATE INDEX l ON t (id);\n",
      [1, 4], "a line that also holds an index or a constraint on an old table is no span (Squawk's findings carry a line)"),
+    *[("parent-%d.sql" % n, "CREATE TABLE p (id int);\n%s\nALTER TABLE p ADD UNIQUE (id);\n" % sql, want, why)
+      for n, (sql, want, why) in enumerate([
+          ("ALTER TABLE old INHERIT public.p;", [], "an old child, the parent spelled with its schema"),
+          ("CREATE TABLE mid (id int); ALTER TABLE mid INHERIT p; ALTER TABLE old INHERIT mid;", [], "an old grandchild, the new link first"),
+          ("CREATE TABLE mid () INHERITS (p); ALTER TABLE old INHERIT mid;", [], "an old grandchild, the link made by INHERITS"),
+          ("CREATE TABLE mid (id int); ALTER TABLE mid INHERIT p; ALTER TABLE mid RENAME TO m2; ALTER TABLE old INHERIT public.m2;", [],
+           "an old grandchild, the link renamed"),
+          ("CREATE TABLE mid (id int); ALTER TABLE mid INHERIT p;", [2, 3], "only new children: still new"),
+          ("CREATE TABLE q (id int); ALTER TABLE old INHERIT q;", [3], "another new table's old child"),
+      ])],
+    ("parts-deep.sql", "CREATE TABLE p (id int) PARTITION BY RANGE (id);\n"
+     "CREATE TABLE mid PARTITION OF p DEFAULT PARTITION BY RANGE (id);\nALTER TABLE public.mid ATTACH PARTITION big DEFAULT;\n"
+     "CREATE INDEX i ON p (id);\n", [], "an old table attached two levels down, the parent spelled with its schema"),
     # -- a table the file proves empty: PostgreSQL refuses ADD COLUMN ... NOT NULL with no value on a table with rows
     ("empty-after.sql", "ALTER TABLE t ADD COLUMN c TEXT NOT NULL;\nCREATE INDEX i ON t (c);\n"
      "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (c) REFERENCES big (id);\nCREATE INDEX j ON big (id);\n", [1, 2, 3],
@@ -956,6 +969,25 @@ p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables":
 check("new tables: a statement's span runs to its last line", json.loads(p.stdout or "{}").get("basic.sql", [None, None])[1] == [3, 4],
       p.stdout)
 
+OLDER = [
+    ("CREATE TABLE IF NOT EXISTS t (id int);\nCREATE INDEX i ON t (id);\n", [[2, 2, "exists"]], "IF NOT EXISTS"),
+    ("CREATE TABLE IF NOT EXISTS t AS SELECT 1 AS id;\nCREATE INDEX i ON t (id);\n", [[2, 2, "exists"]], "IF NOT EXISTS ... AS SELECT"),
+    ("CREATE TABLE t (id int);\nCREATE TABLE IF NOT EXISTS t (id int);\nCREATE INDEX i ON t (id);\n", [[3, 3]],
+     "IF NOT EXISTS after the file's own CREATE is the new table"),
+    ("CREATE TABLE IF NOT EXISTS t (id int);\nALTER TABLE t RENAME TO u;\nCREATE INDEX i ON u (id);\n", [[3, 3, "exists"]], "renamed"),
+    ("CREATE TABLE IF NOT EXISTS t (id int);\nCREATE TABLE n (id int);\nCREATE INDEX i ON n (id); CREATE INDEX j ON t (id);\nCREATE INDEX k ON n (id);\n",
+     [[4, 4], [3, 3, "exists"], [3, 3, "exists"]], "a line shared with a new table's statement"),
+    ("CREATE TABLE IF NOT EXISTS c (id int);\nCREATE TABLE p (id int);\nALTER TABLE c INHERIT p;\nALTER TABLE p ADD UNIQUE (id);\n",
+     [[3, 3, "exists"], [4, 4, "exists"]], "a new parent it inherits"),
+]
+for n, (text, _, _) in enumerate(OLDER):
+    write(os.path.join(folder, "older-%d.sql" % n), text)
+p = subprocess.run(["node", ENGINE], cwd=folder, input=json.dumps({"new_tables": ["older-%d.sql" % n for n in range(len(OLDER))],
+                                                                   "folder": folder}), capture_output=True, text=True, env=ENV, timeout=300)
+got = json.loads(p.stdout or "{}")
+for n, (_, want, why) in enumerate(OLDER):
+    check("new tables: one that may have existed is told apart: %s" % why, got.get("older-%d.sql" % n) == want, got.get("older-%d.sql" % n))
+
 
 # -- 8 partitioned tables: CREATE INDEX ... ON ONLY, and on a parent the project's .sql files prove partitioned
 def parent_spans(files, asked=None, limits=None, seconds=60):
@@ -1007,6 +1039,20 @@ for why, files, want in [
     ("another table's index on the same line keeps its alert", {"p/i.sql": "CREATE INDEX i ON ONLY t (b); CREATE INDEX j ON u (b);\n"}, []),
     ("a constraint on the parent is no index", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", "p/a.sql": PARENT}, []),
     ("a new table and its parent index", {"p/i.sql": PARENT + IDX}, [[2, 2]]),
+    ("another schema renamed to the table's", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "ALTER SCHEMA app_new RENAME TO app;\n"}, []),
+    ("another schema renamed to another name", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "ALTER SCHEMA x RENAME TO y;\n"}, [[1, 1, "index"]]),
+    ("a schema renamed, the table unqualified", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER SCHEMA x RENAME TO public;\n"}, []),
+    ("a plain table made by CREATE SCHEMA", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "CREATE SCHEMA app CREATE TABLE t (id bigint, b bigint);\n"}, []),
+    ("a plain table made by CREATE SCHEMA in another schema", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "CREATE SCHEMA z CREATE TABLE t (id bigint);\n"},
+     [[1, 1, "index"]]),
+    ("a partitioned table made by CREATE SCHEMA", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": "CREATE SCHEMA app " + PARENT},
+     [[1, 1, "index"]]),
+    ("a materialized view renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER MATERIALIZED VIEW v RENAME TO t;\n"}, []),
+    ("a materialized view of that name from another schema", {"p/i.sql": IDX, "p/a.sql": PARENT,
+     "p/b.sql": "ALTER MATERIALIZED VIEW s.t SET SCHEMA public;\n"}, []),
+    ("a column renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE u RENAME COLUMN c TO t;\n"}, [[1, 1, "index"]]),
+    ("a proof found only in a test fixture", {"p/i.sql": IDX, "p/tests/fixtures/x.sql": PARENT}, []),
+    ("a proof found only in a __tests__ folder", {"p/i.sql": IDX, "p/src/__tests__/x.sql": PARENT}, []),
 ]:
     got = parent_spans(files, ["p/i.sql"])
     check("partitioned: %s" % why, isinstance(got, dict) and got.get("p/i.sql", []) == want, got)
@@ -1016,6 +1062,18 @@ check("partitioned: a project over the limit keeps the file's own new tables and
       got == {"p/i.sql": [[2, 2]]}, got)
 got = parent_spans({"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + IDX, "p/a.sql": PARENT}, ["p/i.sql"], seconds=0)
 check("partitioned: out of time, the file's own new tables stand and no parent is proven", got == {"p/i.sql": [[2, 2]]}, got)
+asked = []
+real_run, pack_checks.run = pack_checks.run, lambda argv, cwd, left, given: asked.append(json.loads(given)) or (0, "{}\n", "", False, False)
+one = [{"rule_id": pack_checks.INDEX_RULE, "file": "p/i.sql", "line": 1}]
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "p/i.sql"), IDX)
+for why, spare, left, want in [("time enough", 2.0, 10, True), ("the parents' time nearly spent", 0.05, 10, False),
+                               ("the push's time nearly spent", 2.0, 0.3, False)]:
+    pack_checks.PARENTS[0] = spare
+    pack_checks.new_table_spans(one, folder, "p", pack_checks.time.monotonic() + left)
+    check("partitioned: %s: the project is %s" % (why, "read" if want else "not read, so the file's own answer has its time"),
+          ("project" in asked[-1]) is want, asked[-1])
+pack_checks.run, pack_checks.PARENTS[0] = real_run, 2.0
 
 print()
 if failed:

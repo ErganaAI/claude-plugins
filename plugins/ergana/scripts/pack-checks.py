@@ -1560,23 +1560,28 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
 #: else yet): the PostgreSQL pack's idx-create-concurrently-production, alter-add-constraint-not-valid,
-#: alter-unique-via-concurrent-index and alter-add-column-volatile-default rule on a large live table. The same holds for a table the file proves empty (sql-engine.mjs's provesEmpty). A table made by
-#: CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1 true), so one that already existed, live
-#: and full, loses its real finding. Squawk's own --assume-in-transaction is not used: it silences prefer-robust-stmts in
-#: every file.
+#: alter-unique-via-concurrent-index and alter-add-column-volatile-default rule on a large live table. The same holds for a
+#: table the file proves empty (sql-engine.mjs's provesEmpty). A table made by CREATE TABLE IF NOT EXISTS may have existed,
+#: live and full: it counts as new for MAY_EXIST_RULES only (bench: 15 of their alarms there false to 1 true). Squawk's own
+#: --assume-in-transaction is not used: it silences prefer-robust-stmts in every file.
 INDEX_RULE = "require-concurrent-index-creation"
 NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-unique-constraint",
                    "adding-field-with-default")
+MAY_EXIST_RULES = NEW_TABLE_RULES[:2]
+#: The third element of a span, and the rules it is for; a span without one is for all NEW_TABLE_RULES.
+SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES}
 #: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
-#: the checks that follow. Past it an index keeps its alert.
+#: the checks that follow. Past it an index keeps its alert. With less than PARENTS_LEAST left the project is not read:
+#: the engine's run is then cut so short that a large pushed file would lose the answer on its own new tables.
 PARENTS = [2.0]
+PARENTS_LEAST = 0.5
 MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 
 
 def new_table_spans(found, top, folder, deadline):
     """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
-    or proves empty, and [first, last line, "index"] of a CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's
-    new_tables; the .sql files of `folder` prove a table partitioned), asked only for the files of INDEX_RULE findings
+    or proves empty, [first, last line, "exists"] when it may have existed before, and [first, last line, "index"] of a
+    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned), asked only for the files of INDEX_RULE findings
     and of the other NEW_TABLE_RULES findings that hold a CREATE ... TABLE or a NOT NULL.
     Empty when the engine fails or runs out of time: every finding then stays."""
     files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
@@ -1593,7 +1598,7 @@ def new_table_spans(found, top, folder, deadline):
     if not wanted or left < 0.05:
         return {}
     given = {"new_tables": wanted, "folder": top}
-    if indexed and PARENTS[0] > 0:
+    if indexed and min(left, PARENTS[0]) >= PARENTS_LEAST:
         given.update(project=os.path.join(top, folder), seconds=PARENTS[0])
         left = min(left, 2 * PARENTS[0] + 1)  # one large file may outlast `seconds`
     began = time.monotonic()
@@ -1610,11 +1615,10 @@ def new_table_spans(found, top, folder, deadline):
 
 
 def on_new_table(finding, spans):
-    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new-table statements, or an INDEX_RULE
-    finding's inside a CREATE INDEX that cannot be CONCURRENTLY."""
+    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new_table_spans that its rule is in."""
     line, mine, rule = finding.get("line"), spans.get(finding.get("file")), finding.get("rule_id")
     return rule in NEW_TABLE_RULES and isinstance(line, int) and isinstance(mine, list) and any(
-        isinstance(s, list) and (len(s) == 2 or (s[2:] == ["index"] and rule == INDEX_RULE))
+        isinstance(s, list) and (len(s) == 2 or (len(s) == 3 and rule in SPAN_RULES.get(s[2], ())))
         and all(isinstance(n, int) for n in s[:2]) and s[0] <= line <= s[1] for s in mine)
 
 

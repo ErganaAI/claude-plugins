@@ -1242,6 +1242,14 @@ if TOOLS_OK:
     check("real Squawk: a volatile default on a table created above rewrites no row, no finding; on an old table, or a new parent an old one inherits, it stays",
           r.get("outcome") == "failed"
           and sorted((f["file"], f["line"]) for f in r["findings"]) == [("web/m.sql", 3), ("web/n.sql", 3)], r)
+    r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE IF NOT EXISTS t (id int);\n"
+                                         "ALTER TABLE t ADD COLUMN IF NOT EXISTS u uuid DEFAULT gen_random_uuid();\n"
+                                         "ALTER TABLE t ADD CONSTRAINT x UNIQUE (u);\nCREATE INDEX i ON t (u);\n"
+                                         "ALTER TABLE t ADD CONSTRAINT c CHECK (id > 0);\n"}),
+                   rule_filter=BOTH + ("adding-field-with-default", "disallowed-unique-constraint"))
+    check("real Squawk: a table IF NOT EXISTS made may be old and full: a volatile default and a unique constraint stay",
+          r.get("outcome") == "failed" and sorted((f["line"], f["rule_id"]) for f in r["findings"])
+          == [(2, "adding-field-with-default"), (3, "disallowed-unique-constraint")], r)
     r = squawk_run(squawk_repo({"m.sql": "CREATE TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n"}), rule_filter=None)
     check("real Squawk: Squawk's other rules on a new table are untouched (prefer-robust-stmts stays)",
           "prefer-robust-stmts" in [f["rule_id"] for f in r.get("findings", [])]
