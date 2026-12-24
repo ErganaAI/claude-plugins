@@ -895,7 +895,7 @@ function provesEmpty(s) {
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
 // Squawk's NEW_TABLE_RULES findings there. A table is new after
 // CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH
-// PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
+// PARTITION of another table, INHERIT by another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
 // folds them: schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that
 // shares a line with an index or ALTER TABLE on another table is left out: that statement's finding stays.
 // A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a
@@ -953,6 +953,12 @@ function newTableSpans(f, parents) {
       const table = of(s.relation);
       const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
         && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
+      // ALTER TABLE child INHERIT parent: what alters the parent then alters the child too, and its rows.
+      if (!made.has(table)) {
+        for (const { AlterTableCmd: c } of s.cmds || []) {
+          if (c && c.subtype === "AT_AddInherit") made.delete(of(c.def && c.def.RangeVar));
+        }
+      }
       if (attach) made.delete(table);
       else if (type === "AlterTableStmt" && runsWhole && !made.has(table) && provesEmpty(s)) {
         made.set(table, "proven");

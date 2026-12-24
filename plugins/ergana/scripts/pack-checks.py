@@ -65,8 +65,8 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
-`unparsed` and judges the others. Squawk's require-concurrent-index-creation, constraint-missing-not-valid and
-disallowed-unique-constraint findings on a statement of a table the same .sql file created before it (IF NOT EXISTS too;
+`unparsed` and judges the others. Squawk's require-concurrent-index-creation, constraint-missing-not-valid,
+disallowed-unique-constraint and adding-field-with-default findings on a statement of a table the same .sql file created before it (IF NOT EXISTS too;
 sql-engine.mjs's new_tables) are dropped: that table is empty and nobody else writes to it yet. So are those on a table the file proves empty with ALTER
 TABLE ... ADD COLUMN ... NOT NULL that gives no value, which PostgreSQL refuses on a table with rows; a file whose
 comments show a part run apart (a way back, a Liquibase changeset) proves nothing. Limits: a real finding is lost on a
@@ -1559,13 +1559,14 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
-#: else yet): the PostgreSQL pack's idx-create-concurrently-production, alter-add-constraint-not-valid and
-#: alter-unique-via-concurrent-index rule on a large live table. The same holds for a table the file proves empty (sql-engine.mjs's provesEmpty). A table made by
+#: else yet): the PostgreSQL pack's idx-create-concurrently-production, alter-add-constraint-not-valid,
+#: alter-unique-via-concurrent-index and alter-add-column-volatile-default rule on a large live table. The same holds for a table the file proves empty (sql-engine.mjs's provesEmpty). A table made by
 #: CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1 true), so one that already existed, live
 #: and full, loses its real finding. Squawk's own --assume-in-transaction is not used: it silences prefer-robust-stmts in
 #: every file.
 INDEX_RULE = "require-concurrent-index-creation"
-NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-unique-constraint")
+NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-unique-constraint",
+                   "adding-field-with-default")
 #: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
 #: the checks that follow. Past it an index keeps its alert.
 PARENTS = [2.0]
