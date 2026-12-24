@@ -300,6 +300,205 @@ const classMethod = (node, context) => {
   }));
 };
 
+// The uses of a method that cannot lose its this (safeUse), each proven from the code or its types: a
+// use none of them proves is reported.
+
+// What a name refers to, through its imports.
+const ALIAS = 2097152; // TypeScript's SymbolFlags.Alias
+const symbolOf = (node, context) => {
+  const services = context.sourceCode.parserServices;
+  const symbol = services.getSymbolAtLocation(node);
+  return symbol && symbol.flags & ALIAS ? services.program.getTypeChecker().getAliasedSymbol(symbol) : symbol;
+};
+// A file's tree and scopes: this file's own, or another file of the program read with the same
+// parser, its nodes linked to their parents as ESLint links this file's. Null when it cannot be read.
+const parsed = new WeakMap();
+const treeOf = (file, context) => {
+  if (file === context.sourceCode.parserServices.program.getSourceFile(context.filename)) return context.sourceCode;
+  if (!parsed.has(file)) {
+    let tree = null;
+    try {
+      tree = context.languageOptions.parser.parseForESLint(file.text, {
+        filePath: file.fileName, range: true, loc: true, sourceType: "module",
+        ecmaFeatures: { jsx: /x$/.test(file.fileName) },
+      });
+      eachNode(tree.ast, (n) => {
+        for (const [k, v] of Object.entries(n)) {
+          if (k !== "parent") for (const child of [v].flat()) if (child?.type) child.parent = n;
+        }
+      });
+    } catch {
+      tree = null; // a syntax this parser refuses: nothing is proven, so the alert stays
+    }
+    parsed.set(file, tree);
+  }
+  return parsed.get(file);
+};
+// The declarations a tree holds, walked once however many uses ask for them.
+const DECLARATIONS = ["FunctionDeclaration", "VariableDeclarator", "MethodDefinition"];
+const declarationsIn = new WeakMap();
+const declarationsOf = (ast) => {
+  if (!declarationsIn.has(ast)) {
+    const found = [];
+    eachNode(ast, (n) => {
+      if (listed(DECLARATIONS, n.type)) found.push(n);
+    });
+    declarationsIn.set(ast, found);
+  }
+  return declarationsIn.get(ast);
+};
+// The nodes of these types that write a symbol's declarations, each with its file's scopes.
+const declaredAs = (symbol, types, context) =>
+  (symbol?.declarations ?? []).flatMap((decl) => {
+    const file = decl.getSourceFile();
+    const tree = file.isDeclarationFile ? null : treeOf(file, context);
+    const node = tree && declarationsOf(tree.ast).findLast((n) => listed(types, n.type) && n.range[1] === decl.getEnd());
+    return node ? [{ node, scopes: tree.scopeManager }] : [];
+  });
+// The outermost node with the same value: through a?.b, x!, and a type assertion.
+const SAME_VALUE = ["ChainExpression", "TSNonNullExpression", "TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression"];
+const sameValue = (node) => {
+  let n = node;
+  while (listed(SAME_VALUE, n.parent?.type)) n = n.parent;
+  return n;
+};
+// A value read for its type, its truth or its identity only.
+const onlyProbed = (node) => {
+  const n = sameValue(node);
+  const p = n.parent;
+  switch (p?.type) {
+    case "UnaryExpression":
+      return listed(["typeof", "!", "void"], p.operator);
+    case "BinaryExpression":
+      return listed(["===", "!==", "==", "!="], p.operator) || (p.operator === "instanceof" && p.left === n);
+    case "IfStatement":
+    case "WhileStatement":
+    case "DoWhileStatement":
+    case "ForStatement":
+      return p.test === n;
+    case "ConditionalExpression":
+      return p.test === n || onlyProbed(p);
+    case "LogicalExpression": // a && b gives a only when a is falsy, so never a method
+      return (p.operator === "&&" && p.left === n) || onlyProbed(p);
+    case "TSTypeQuery":
+    case "TSTypePredicate":
+      return true;
+  }
+  return false;
+};
+// An argument of a function that only probes it: a declared function or a const one, whose code is read.
+const givenToProbe = (node, context) => {
+  const arg = sameValue(node);
+  const call = arg.parent;
+  const at = call?.type === "CallExpression" ? call.arguments.indexOf(arg) : -1;
+  if (at < 0 || call.arguments.slice(0, at).some((a) => a.type === "SpreadElement")) return false;
+  const name = call.callee.type === "MemberExpression" ? call.callee.property : call.callee;
+  if (name.type !== "Identifier") return false;
+  const symbol = symbolOf(name, context);
+  return declaredAs(symbol, ["FunctionDeclaration", "VariableDeclarator"], context).some(({ node: decl, scopes }) => {
+    const fn = decl.type === "FunctionDeclaration" ? decl : decl.parent.kind === "const" ? decl.init : null;
+    if (!/Function/.test(fn?.type ?? "")) return false;
+    const given = fn.params.filter((a) => a.name !== "this")[at];
+    const param = given?.type === "AssignmentPattern" ? given.left : given;
+    const variable = scopes.getDeclaredVariables(fn).find((v) => v.defs.some((d) => d.type === "Parameter" && d.name === param));
+    return !!variable && !scopes.acquire(fn, true).set.get("arguments")?.references.length &&
+      variable.references.every((r) => !r.isRead() || onlyProbed(r.identifier));
+  });
+};
+// expect(...), a test's own.
+const isExpect = (node) =>
+  node?.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "expect";
+// expect(x).toBe(m), .not.toEqual(m): a matcher that compares, declared to take any value, never a callback.
+const compared = (node, context) => {
+  const arg = sameValue(node);
+  const call = arg.parent;
+  const callee = call?.type === "CallExpression" && call.arguments[0] === arg ? call.callee : null;
+  if (callee?.type !== "MemberExpression" || callee.computed ||
+    !listed(["toBe", "toEqual", "toStrictEqual"], callee.property.name)) return false;
+  let from = callee.object;
+  while (from.type === "MemberExpression") from = from.object;
+  if (!isExpect(from)) return false;
+  const checker = context.sourceCode.parserServices.program.getTypeChecker();
+  const declarations = symbolOf(callee.property, context)?.declarations ?? [];
+  return declarations.length > 0 && declarations.every((decl) => {
+    const param = (decl.parameters ?? decl.type?.parameters)?.[0];
+    return !!param && !decl.body && !checker.getTypeAtLocation(param).getCallSignatures().length;
+  });
+};
+// m.call(o), m.apply(o, args), m.bind(o): this is given.
+const givenThis = (node) => {
+  const n = sameValue(node);
+  const member = n.parent;
+  if (member?.type !== "MemberExpression" || member.object !== n || member.computed ||
+    !listed(["call", "apply", "bind"], member.property.name)) return false;
+  const [receiver] = member.parent.type === "CallExpression" && member.parent.callee === member ? member.parent.arguments : [];
+  if (!receiver) return false;
+  let value = receiver;
+  while (/^TS/.test(value.type)) value = value.expression;
+  return value.type !== "SpreadElement" && !(value.type === "Literal" && value.value === null) &&
+    !(value.type === "Identifier" && value.name === "undefined") && value.type !== "UnaryExpression";
+};
+// A method saved in a local variable whose every read probes it, compares it, gives it its this, or
+// puts it back under its name on the object it came from (a test's spy, a patched prototype).
+const savedOnly = (node, context) => {
+  const pattern = node.parent?.type === "Property" && node.parent.parent.type === "ObjectPattern" ? node.parent.parent : null;
+  let holder, source;
+  if (pattern) {
+    const value = node.parent.value;
+    holder = value.type === "AssignmentPattern" ? value.left : value;
+    source = pattern.parent.type === "VariableDeclarator" ? pattern.parent.init : null;
+  } else {
+    const n = sameValue(node);
+    const p = n.parent;
+    if (p.type === "VariableDeclarator") holder = p.id;
+    else if (p.type === "AssignmentExpression" && p.operator === "=" && p.right === n &&
+      p.parent.type === "ExpressionStatement") holder = p.left;
+    source = node.object;
+  }
+  if (holder?.type !== "Identifier") return false;
+  const variable = variableOf(context, holder);
+  if (!variable || variable.scope.type === "global" ||
+    variable.defs.some((d) => d.parent?.parent?.type === "ExportNamedDeclaration")) return false;
+  const name = node.type === "Identifier" ? node.name : node.computed ? null : node.property.name;
+  const text = (n) => context.sourceCode.getText(n);
+  const root = (n) => (n.type === "MemberExpression" ? root(n.object) : n);
+  const putBack = (id) => {
+    const p = id.parent;
+    if (p.type !== "AssignmentExpression" || p.operator !== "=" || p.right !== id ||
+      p.parent.type !== "ExpressionStatement") return false;
+    const { left } = p;
+    if (!source || left.type !== "MemberExpression" || left.computed || left.property.name !== name) return false;
+    const from = root(source);
+    const to = root(left.object);
+    return text(left.object) === text(source) && from.type === "Identifier" && to.type === "Identifier" &&
+      variableOf(context, from) === variableOf(context, to);
+  };
+  const reads = variable.references.filter((r) => r.isRead()).map((r) => r.identifier);
+  return reads.length > 0 && reads.every((id) => onlyProbed(id) || givenToProbe(id, context) ||
+    compared(id, context) || givenThis(id) || putBack(id));
+};
+// A static method taken from its class by name (never from a value that may hold a subclass), whose
+// code reads neither this nor super.
+const staticWithoutThis = (node, context) => {
+  if (node.type !== "MemberExpression" || node.computed || node.object.type !== "Identifier") return false;
+  const method = symbolOf(node.property, context);
+  const owner = symbolOf(node.object, context);
+  if (!method?.declarations?.every((decl) => owner?.declarations?.includes(decl.parent))) return false;
+  return declaredAs(method, ["MethodDefinition"], context).some(({ node: decl }) => {
+    if (!decl.static || decl.decorators?.length || !decl.value.body) return false;
+    let reads = false;
+    eachNode(decl.value, (n) => {
+      if (n.type !== "ThisExpression" && n.type !== "Super" && !(n.type === "JSXIdentifier" && n.name === "this")) return;
+      let fn = functionOf(n);
+      while (fn?.type === "ArrowFunctionExpression") fn = functionOf(fn);
+      if (fn === decl.value) reads = true;
+    });
+    return !reads;
+  });
+};
+const safeUse = (node, context) =>
+  givenToProbe(node, context) || compared(node, context) || savedOnly(node, context) || staticWithoutThis(node, context);
+
 // A typescript-eslint rule a wrapper runs only where a typed config gives it types (eslint-run.mjs
 // reads requiresTypeChecking), and leaves out without one, so its check is reported not run.
 const typedOnly = (rule, typeChecked) => rule && typeChecked
@@ -727,14 +926,14 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
     }],
     // The TypeScript pack. unbound-method, on a class's method only, not on a reference handed to
     // a test's expect(), which reads it and never calls it, nor on one assigned as another object's
-    // property (a.toString = b.toString), which is called on that object.
+    // property (a.toString = b.toString), which is called on that object, nor on a use that cannot
+    // lose this (safeUse).
     "unbound-method-outside-expect": [typeChecked ? ts["unbound-method"] : undefined, (d, context) => {
       const parent = d.node?.parent;
-      const expected = parent?.type === "CallExpression" && parent.callee.type === "Identifier" &&
-        parent.callee.name === "expect" && parent.arguments.includes(d.node);
+      const expected = isExpect(parent) && parent.arguments.includes(d.node);
       const reattached = parent?.type === "AssignmentExpression" && parent.right === d.node &&
         parent.left.type === "MemberExpression";
-      return !expected && !reattached && classMethod(d.node, context);
+      return !expected && !reattached && classMethod(d.node, context) && !safeUse(d.node, context);
     }],
     // no-non-null-assertion, only on a field a variant may lack (shape.radius!).
     "no-non-null-assertion-on-values": [typedOnly(ts["no-non-null-assertion"], typeChecked),

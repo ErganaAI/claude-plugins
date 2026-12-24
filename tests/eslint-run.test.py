@@ -197,11 +197,11 @@ write(os.path.join(MODULES, "@types", "react", "index.d.ts"),
       "export interface RefObject<T> {\n  current: T | null;\n}\nexport declare function useRef<T>(initial: null): RefObject<T>;\n")
 
 
-def ts_repo(config):
+def ts_repo(config, cases=tuple(os.path.join(CASES, case) for case in os.listdir(CASES))):
     top = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": config, "web/tsconfig.json": TSCONFIG})
-    for case in os.listdir(CASES):
-        for name in os.listdir(os.path.join(CASES, case)):
-            shutil.copy(os.path.join(CASES, case, name), os.path.join(top, "web", case + "-" + name))
+    for case in cases:
+        for name in os.listdir(case):
+            shutil.copy(os.path.join(case, name), os.path.join(top, "web", os.path.basename(case) + "-" + name))
     git(top, "add", "-A")
     git(top, "commit", "-q", "-m", "cases")
     return top
@@ -223,6 +223,13 @@ r = run_rules(typed, [UNBOUND])
 check("unbound-method-outside-expect: a detached class method fails (.ts, .tsx, generic, class expression, destructured), expect(),"
       " reattached, props and object-literal methods and good pass",
       r.get("outcome") == "failed" and found_in(r) == UNBOUND_FOUND, r)
+# the uses that cannot lose this: each edge.ts is silent, its bad.ts is the same use where the method is really detached
+SAFE_USES = {"compared": [16, 17, 18], "probe": [14, 15, 16, 17, 18], "saved": [14, 18, 23, 27, 30, 31, 34],
+             "static": [19, 20, 21, 22, 28]}
+for use, lines in SAFE_USES.items():
+    r = run_rules(ts_repo(TYPED, [os.path.join(ROOT, "tests", "fixtures", "ts-safe-uses", use)]), [UNBOUND])
+    check("unbound-method-outside-expect: %s, silent where the method keeps its this, an alert where it is detached" % use,
+          r.get("outcome") == "failed" and found_in(r) == [("web/%s-bad.ts" % use, line) for line in lines], found_in(r) or r)
 r = run_rules(typed, [NON_NULL, UNBOUND, "@typescript-eslint/no-explicit-any"])
 check("both wrappers in one check beside an upstream rule: both findings",
       r.get("outcome") == "failed" and len(found_in(r)) == 12, r)
