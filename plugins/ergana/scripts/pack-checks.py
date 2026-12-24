@@ -65,13 +65,16 @@ folder or a parent up to the checkout. Ruff and Squawk are never downloaded or i
 (a Ruff in Poetry's default cache, pipx or global is not looked for) the check is `tool_missing` and nothing runs. A
 parse error the tool reports (a Python syntax error, SQL Squawk cannot parse) is `error`, unless a finding makes the
 check `failed`; Squawk's syntax error in some of its files only (psql's :VAR) leaves those files out with the note
-`unparsed` and judges the others. Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings
-on a statement of a table the same .sql file created before it (IF NOT EXISTS too; sql-engine.mjs's new_tables) are
-dropped: that table is empty and nobody else writes to it yet. So are those on a table the file proves empty with ALTER
+`unparsed` and judges the others. Squawk's require-concurrent-index-creation, constraint-missing-not-valid,
+disallowed-unique-constraint and adding-field-with-default findings on a statement of a table the same .sql file created before it (IF NOT EXISTS too;
+sql-engine.mjs's new_tables) are dropped: that table is empty and nobody else writes to it yet. So are those on a table the file proves empty with ALTER
 TABLE ... ADD COLUMN ... NOT NULL that gives no value, which PostgreSQL refuses on a table with rows; a file whose
 comments show a part run apart (a way back, a Liquibase changeset) proves nothing. Limits: a real finding is lost on a
 table CREATE TABLE IF NOT EXISTS met already there, live and full, on a parent (INHERITS) whose full child table already
-had the column, and on a table that a function run by an ALTER TABLE or CREATE INDEX fills or empties.
+had the column, and on a table that a function run by an ALTER TABLE or CREATE INDEX fills or empties. A
+require-concurrent-index-creation finding is dropped too where PostgreSQL refuses CONCURRENTLY: CREATE INDEX ... ON ONLY,
+and an index on a table the .sql files of the pack's folder prove partitioned (sql-engine.mjs's partitionedTables). With
+no proof it stays: a comment or a name is none.
 
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
@@ -1513,7 +1516,8 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
     count are those on changed lines, older and older_count the others; older is None when the lines are not known.
     Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
     judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
-    a table the same file created before it, or proves empty, are dropped (new_table_spans, before `deadline`)."""
+    a table the same file created before it, or proves empty, are dropped, and INDEX_RULE's on a partitioned parent
+    (new_table_spans, before `deadline`)."""
     def failed(found):
         found = found[:MAX_COUNT]
         if lines is None:
@@ -1545,7 +1549,7 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
         elif unread:
             fatal = True
         if found and check["tool"] == "squawk":
-            spans = new_table_spans(found, top, deadline)
+            spans = new_table_spans(found, top, folder, deadline)
             found = [f for f in found if not on_new_table(f, spans)]
         if code == 1 and found:
             return failed(found)
@@ -1555,46 +1559,67 @@ def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, 
 
 
 #: Squawk's rules whose finding is false on a table the same file created before the statement (empty, written by no one
-#: else yet): the PostgreSQL pack's idx-create-concurrently-production and alter-add-constraint-not-valid rule on a
-#: large live table. The same holds for a table the file proves empty (sql-engine.mjs's provesEmpty). A table made by
-#: CREATE TABLE IF NOT EXISTS counts as new (bench: 15 of its alarms false to 1 true), so one that already existed, live
-#: and full, loses its real finding. Squawk's own --assume-in-transaction is not used: it silences prefer-robust-stmts in
-#: every file.
-NEW_TABLE_RULES = ("require-concurrent-index-creation", "constraint-missing-not-valid")
+#: else yet): the PostgreSQL pack's idx-create-concurrently-production, alter-add-constraint-not-valid,
+#: alter-unique-via-concurrent-index and alter-add-column-volatile-default rule on a large live table. The same holds for a
+#: table the file proves empty (sql-engine.mjs's provesEmpty). A table made by CREATE TABLE IF NOT EXISTS may have existed,
+#: live and full: it counts as new for MAY_EXIST_RULES only (bench: 15 of their alarms there false to 1 true). Squawk's own
+#: --assume-in-transaction is not used: it silences prefer-robust-stmts in every file.
+INDEX_RULE = "require-concurrent-index-creation"
+NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-unique-constraint",
+                   "adding-field-with-default")
+MAY_EXIST_RULES = NEW_TABLE_RULES[:2]
+#: The third element of a span, and the rules it is for; a span without one is for all NEW_TABLE_RULES.
+SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES}
+#: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
+#: the checks that follow. Past it an index keeps its alert. With less than PARENTS_LEAST left the project is not read:
+#: the engine's run is then cut so short that a large pushed file would lose the answer on its own new tables.
+PARENTS = [2.0]
+PARENTS_LEAST = 0.5
 MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 
 
-def new_table_spans(found, top, deadline):
+def new_table_spans(found, top, folder, deadline):
     """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
-    or proves empty (sql-engine.mjs's new_tables), asked only for the files of NEW_TABLE_RULES findings that hold a
-    CREATE ... TABLE or a NOT NULL.
+    or proves empty, [first, last line, "exists"] when it may have existed before, and [first, last line, "index"] of a
+    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned), asked only for the files of INDEX_RULE findings
+    and of the other NEW_TABLE_RULES findings that hold a CREATE ... TABLE or a NOT NULL.
     Empty when the engine fails or runs out of time: every finding then stays."""
     files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
+    indexed = {f["file"] for f in found if f.get("rule_id") == INDEX_RULE and f.get("file")}
     wanted = []
     for f in files:
         try:
             with open(os.path.join(top, f), "rb") as handle:
-                if MAY_BE_EMPTY.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
+                if f in indexed or MAY_BE_EMPTY.search(handle.read(5 * 1024 * 1024).decode("utf-8", "replace")):
                     wanted.append(f)
         except OSError:
             pass
     left = (deadline - time.monotonic()) if deadline is not None else 10.0
     if not wanted or left < 0.05:
         return {}
-    code, out, _err, timed_out, _cut = run(["node", ENGINE_SQL], top, min(left, 30.0),
-                                           json.dumps({"new_tables": wanted, "folder": top}).encode())
-    try:
-        spans = json.loads(out) if code == 0 and not timed_out else {}
-    except ValueError:
-        spans = {}
+    given = {"new_tables": wanted, "folder": top}
+    if indexed and min(left, PARENTS[0]) >= PARENTS_LEAST:
+        given.update(project=os.path.join(top, folder), seconds=PARENTS[0])
+        left = min(left, 2 * PARENTS[0] + 1)  # one large file may outlast `seconds`
+    began = time.monotonic()
+    _code, out, _err, _timed_out, _cut = run(["node", ENGINE_SQL], top, min(left, 30.0), json.dumps(given).encode())
+    if "project" in given:
+        PARENTS[0] -= time.monotonic() - began
+    spans = {}
+    for line in out.splitlines():  # each line is a whole answer, the last the fullest: a timeout keeps the one before
+        try:
+            spans = json.loads(line)
+        except ValueError:
+            break
     return spans if isinstance(spans, dict) else {}
 
 
 def on_new_table(finding, spans):
-    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new-table statements."""
-    line, mine = finding.get("line"), spans.get(finding.get("file"))
-    return finding.get("rule_id") in NEW_TABLE_RULES and isinstance(line, int) and isinstance(mine, list) and any(
-        isinstance(s, list) and len(s) == 2 and all(isinstance(n, int) for n in s) and s[0] <= line <= s[1] for s in mine)
+    """Whether a NEW_TABLE_RULES finding's line is inside one of its file's new_table_spans that its rule is in."""
+    line, mine, rule = finding.get("line"), spans.get(finding.get("file")), finding.get("rule_id")
+    return rule in NEW_TABLE_RULES and isinstance(line, int) and isinstance(mine, list) and any(
+        isinstance(s, list) and (len(s) == 2 or (len(s) == 3 and rule in SPAN_RULES.get(s[2], ())))
+        and all(isinstance(n, int) for n in s[:2]) and s[0] <= line <= s[1] for s in mine)
 
 
 def clean(findings):

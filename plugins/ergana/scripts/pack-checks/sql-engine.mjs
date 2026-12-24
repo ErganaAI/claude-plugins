@@ -667,33 +667,36 @@ function joins(list, want) {
 let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let pushedCode = [];
-// Every .sql file of the folder the parser reads (no dot folder, no build folder), in name order, then the pushed code
-// files the rule reads (their SQL strings; V5): a folder-wide join sees both.
+// The real path of every .sql file of the folder (no dot folder, no build folder), in name order.
+function* sqlPaths(dir = folder) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const e of entries) {
+    if (e.name.startsWith(".")) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!SKIP.has(e.name)) yield* sqlPaths(full);
+    } else if (e.name.endsWith(".sql")) {
+      const real = realOrNull(full);
+      if (real) yield real;
+    }
+  }
+}
+// Every .sql file of the folder the parser reads, then the pushed code files the rule reads (their SQL strings; V5): a
+// folder-wide join sees both.
 function folderFiles() {
   if (all) return all;
   all = [];
-  const scan = (dir) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const e of entries) {
-      if (e.name.startsWith(".")) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!SKIP.has(e.name)) scan(full);
-      } else if (e.name.endsWith(".sql")) {
-        const real = realOrNull(full);
-        const f = real && info(real);
-        if (f) all.push(f);
-        else if (real) unread.add(real);
-      }
-    }
-  };
-  scan(folder);
+  for (const real of sqlPaths()) {
+    const f = info(real);
+    if (f) all.push(f);
+    else unread.add(real);
+  }
   for (const real of pushedCode) {
     const f = info(real);
     if (f) all.push(f);
@@ -890,10 +893,11 @@ function provesEmpty(s) {
 
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
-// Squawk's require-concurrent-index-creation and constraint-missing-not-valid findings there. A table is new after
-// CREATE TABLE (temporary, a partition, AS SELECT), with IF NOT EXISTS too; DROP, a RENAME onto its name, ATTACH
-// PARTITION of another table and SET search_path (for unqualified names) end that. Names match exactly as PostgreSQL
-// folds them: schema-qualified on one side only is not the same table. Squawk's findings carry a line, so a span that
+// Squawk's NEW_TABLE_RULES findings there. A table is new after
+// CREATE TABLE (temporary, a partition, AS SELECT); DROP, a RENAME from or onto its name, SET SCHEMA, SET search_path
+// (for unqualified names) and, for every table, a schema renamed or a set_config() of search_path end that. So does another table that becomes its partition or child (ATTACH PARTITION, INHERIT), or one of its
+// descendants': altering it then alters that table too, and its rows. Names match exactly as PostgreSQL
+// folds them: schema-qualified on one side only is not the same table; the bare name is enough to end newness. Squawk's findings carry a line, so a span that
 // shares a line with an index or ALTER TABLE on another table is left out: that statement's finding stays.
 // A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a
 // created one it stays so only while the statements are SCHEMA_ONLY; the proof also holds back over the CREATE INDEX
@@ -903,17 +907,42 @@ function provesEmpty(s) {
 // ponytail: a full child table (INHERITS) that already had the column lets the ALTER pass; the file cannot show it.
 // ponytail: a function an ALTER TABLE or CREATE INDEX runs (DEFAULT, USING, CHECK) may fill the table after the proof,
 // or empty it before; nothing here reads what a function does.
-// ponytail: IF NOT EXISTS counts as new (the bench judged 15 of its alarms false to 1 true), so when that table already
-// existed, live and full, the file's real finding on it is dropped. Telling the two apart needs the database's state.
-function newTableSpans(f) {
-  const made = new Map(); // table: "created" or "proven" empty
-  const key = (schema, name) => JSON.stringify([schema || "", name]);
+// ponytail: a table made with IF NOT EXISTS may have existed, live and full; telling needs the database's state. A third
+// element "exists" marks its spans: it counts as new for the two rules the bench measured there (15 false alarms to 1
+// true), pack-checks.py's MAY_EXIST_RULES, and as old for the others.
+// A third element "index" marks the span of a CREATE INDEX that PostgreSQL cannot build CONCURRENTLY, whatever the table
+// holds: ON ONLY, or on a table of `parents` (partitionedTables). Only require-concurrent-index-creation is false there.
+function newTableSpans(f, parents) {
+  const made = new Map(); // table: "created", "exists" (perhaps before the file) or "proven" empty
+  const key = tableKey;
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
   const seen = []; // the CREATE INDEX and ALTER TABLE: {table, span, empty}
-  const endProofs = (name) => { // of the tables of that name, whatever the schema, or of all
-    for (const [k, how] of [...made]) {
-      if (how === "proven" && (name === undefined || JSON.parse(k)[1] === name)) made.delete(k);
+  const endProofs = () => {
+    for (const [k, how] of [...made]) if (how === "proven") made.delete(k);
+  };
+  const end = (name) => { // the tables of that name, whatever the schema: it may now be another table's
+    for (const k of [...made.keys()]) if (JSON.parse(k)[1] === name) made.delete(k);
+  };
+  const above = new Map(); // a table's bare name: those of its parents, and of the table itself before a RENAME
+  const link = (child, parent) => above.set(child, (above.get(child) || new Set()).add(parent));
+  const meets = (name, how) => { // the tables of that name and their ancestors get the rows of an old table (no `how`) or a perhaps old one
+    for (const n of (function* up(at, met) {
+      if (met.has(at)) return;
+      met.add(at);
+      yield at;
+      for (const next of above.get(at) || []) yield* up(next, met);
+    })(name, new Set())) {
+      for (const k of [...made.keys()]) {
+        if (JSON.parse(k)[1] !== n) continue;
+        if (how) made.set(k, how);
+        else made.delete(k);
+      }
     }
+  };
+  const create = (rel, s) => {
+    const table = of(rel);
+    if (!s.if_not_exists) made.set(table, "created");
+    else if (made.get(table) !== "created") made.set(table, "exists");
   };
   const runsWhole = !(f.text.match(COMMENT) || []).some((c) => RUN_APART.test(c));
   let since = 0; // the first of `seen` a proof still reaches back to
@@ -925,40 +954,130 @@ function newTableSpans(f) {
     else if (type !== "IndexStmt" && type !== "AlterTableStmt") since = seen.length;
     if (moves || !SCHEMA_ONLY.has(type) || s.removeType === "OBJECT_SCHEMA"
       || (type === "RenameStmt" && s.renameType !== "OBJECT_TABLE" && s.renameType !== "OBJECT_COLUMN")) endProofs();
-    if (type === "CreateStmt") made.set(of(s.relation), "created");
-    else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") made.set(of(s.into && s.into.rel), "created");
+    if (type === "CreateStmt") {
+      create(s.relation, s);
+      for (const { RangeVar: parent } of s.inhRelations || []) link(s.relation.relname, parent.relname);
+    } else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") create(s.into && s.into.rel, s);
     else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
       for (const o of s.objects || []) {
-        const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);
-        made.delete(key(parts.length > 1 ? parts[parts.length - 2] : "", parts[parts.length - 1]));
-        endProofs(parts[parts.length - 1]);
+        end(((o.List && o.List.items) || []).map((i) => i.String && i.String.sval).pop());
       }
     } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
-      const was = of(s.relation);
-      const now = key(s.relation && s.relation.schemaname, s.newname);
-      const how = made.get(was);
-      made.delete(was);
-      endProofs(s.relation && s.relation.relname);
-      endProofs(s.newname);
-      if (how) made.set(now, how);
-      else made.delete(now);
-    } else if (type === "VariableSetStmt" && s.name === "search_path") {
+      const how = made.get(of(s.relation));
+      end(s.relation.relname);
+      end(s.newname);
+      link(s.newname, s.relation.relname);
+      link(s.relation.relname, s.newname);
+      if (how) made.set(key(s.relation.schemaname, s.newname), how);
+    } else if (type === "AlterObjectSchemaStmt" && s.relation) end(s.relation.relname);
+    else if ((type === "RenameStmt" && s.renameType === "OBJECT_SCHEMA") || configsPath(raw.stmt)) made.clear();
+    else if (type === "VariableSetStmt" && s.name === "search_path") {
       for (const k of [...made.keys()]) if (JSON.parse(k)[0] === "") made.delete(k);
     } else if (type === "IndexStmt" || type === "AlterTableStmt") {
       const table = of(s.relation);
-      const attach = (s.cmds || []).some((c) => c.AlterTableCmd && c.AlterTableCmd.subtype === "AT_AttachPartition"
-        && !made.has(of(c.AlterTableCmd.def && c.AlterTableCmd.def.PartitionCmd && c.AlterTableCmd.def.PartitionCmd.name)));
-      if (attach) made.delete(table);
-      else if (type === "AlterTableStmt" && runsWhole && !made.has(table) && provesEmpty(s)) {
+      for (const { AlterTableCmd: c } of s.cmds || []) {
+        const [child, parent] = c && c.subtype === "AT_AttachPartition" ? [c.def.PartitionCmd.name, s.relation]
+          : c && c.subtype === "AT_AddInherit" ? [s.relation, c.def.RangeVar] : [];
+        if (!child) continue;
+        const how = made.get(of(child));
+        if (!how || how === "exists") meets(parent.relname, how);
+        link(child.relname, parent.relname);
+      }
+      if (type === "AlterTableStmt" && runsWhole && !made.has(table) && provesEmpty(s)) {
         made.set(table, "proven");
         for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
       }
-      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table) });
+      const index = type === "IndexStmt";
+      const parent = index && (!s.relation.inh || (parents.has(table) && !(setsPath(f) && !s.relation.schemaname)));
+      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table), exists: made.get(table) === "exists", index, parent });
     }
   }
-  const spans = seen.filter((x) => x.empty).map((x) => x.span);
-  const others = seen.filter((x) => !x.empty).map((x) => x.span);
-  return spans.filter(([a, b]) => !others.some(([c, d]) => c <= b && a <= d));
+  const alone = (list, others) => list.map((x) => x.span)
+    .filter(([a, b]) => !others.some(({ span: [c, d] }) => c <= b && a <= d));
+  const sure = (x) => x.empty && !x.exists;
+  const whole = alone(seen.filter(sure), seen.filter((x) => !sure(x)));
+  return [
+    ...whole,
+    ...alone(seen.filter((x) => x.empty), seen.filter((x) => !x.empty)).filter((x) => !whole.includes(x))
+      .map((x) => [...x, "exists"]),
+    ...alone(seen.filter((x) => x.parent && !x.empty), seen.filter((x) => x.index && !x.parent && !x.empty))
+      .map((x) => [...x, "index"]),
+  ];
+}
+
+const tableKey = (schema, name) => JSON.stringify([schema || "", name]);
+// Whether the file sets search_path, by SET or set_config(): its unqualified names may be another schema's.
+const setsPath = (f) => f.roots.some(({ stmt }) => (stmt.VariableSetStmt && stmt.VariableSetStmt.name === "search_path") || configsPath(stmt));
+function configsPath(stmt) {
+  const tree = stmt && stmt.SelectStmt ? JSON.stringify(stmt) : "";
+  return tree.includes('"set_config"') && /"search_path"/i.test(tree);
+}
+
+// Which tables the project's .sql files prove partitioned, among those `pushed` files index: created PARTITION BY, given
+// a partition (PARTITION OF, ATTACH PARTITION) or losing one (DETACH PARTITION). The order of the files is not known, so
+// a name that another relation also takes (CREATE, AS SELECT, SELECT INTO, RENAME, SET SCHEMA) proves nothing, nor one a
+// file the parser cannot read holds, nor one in a schema that another is renamed to (an unqualified name after any such
+// rename). A test folder's file (TEST_FOLDERS) proves nothing but may take a name. A DROP is no such sign: a down migration has one. Names match as in newTableSpans; an
+// unqualified one proves nothing in a file that sets search_path. Only a file that holds an indexed name is parsed; past
+// `ends` (Date.now()) nothing is proven.
+// ponytail: files sqlPaths leaves out (.SQL, dot and build folders) are not seen, so a plain table made there denies nothing.
+// ponytail: a table migrations replaced by a partitioned one of the same name keeps its alerts, and a plain table made
+// inside a DO block or outside .sql files is not seen; both would need the migrations run in order.
+const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "e2e", "fixtures", "__fixtures__", "testdata"]);
+const RELATIONS = new Set(["OBJECT_TABLE", "OBJECT_MATVIEW", "OBJECT_VIEW", "OBJECT_FOREIGN_TABLE", "OBJECT_INDEX", "OBJECT_SEQUENCE"]);
+// Whether a text may rename a schema; the parser then tells. Two words anywhere: linear, and no comment hides them.
+const mayRenameSchema = (text) => /\bschema\b/i.test(text) && /\brename\b/i.test(text);
+function partitionedTables(pushed, ends) {
+  const names = new Set(pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => (stmt.IndexStmt ? [stmt.IndexStmt.relation.relname] : []))));
+  const holds = [...names].map((n) => [n, new RegExp("(?<![\\w$])" + n.replaceAll('"', '""').replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w$])", "i")]);
+  const proven = new Set();
+  const plain = new Map(); // a bare name: the schemas ("" when not said) of the plain tables that have it
+  const renamed = new Set(); // the names schemas were renamed to
+  const deny = (schema, name) => plain.set(name, (plain.get(name) || new Set()).add(schema || ""));
+  for (const real of sqlPaths()) {
+    if (Date.now() >= ends) return new Set();
+    const text = reads.read(real, readable);
+    if (text === null) return new Set();
+    const held = holds.filter(([, re]) => re.test(text));
+    const schemas = mayRenameSchema(text);
+    if (!held.length && !schemas) continue;
+    const f = info(real);
+    if (!f) {
+      if (schemas) return new Set();
+      for (const [n] of held) deny("", n);
+      continue;
+    }
+    const moved = setsPath(f);
+    const tested = segments(real).some((d) => TEST_FOLDERS.has(d.toLowerCase()));
+    const prove = (rel) => {
+      if (rel && !tested && (rel.schemaname || !moved)) proven.add(tableKey(rel.schemaname, rel.relname));
+    };
+    // CREATE SCHEMA app CREATE TABLE t: the tables it makes are statements of their own, in that schema
+    const statements = f.roots.flatMap(({ stmt }) => [stmt, ...((stmt && stmt.CreateSchemaStmt && stmt.CreateSchemaStmt.schemaElts) || [])
+      .map((e) => (e.CreateStmt ? { CreateStmt: { ...e.CreateStmt, relation: { schemaname: stmt.CreateSchemaStmt.schemaname, ...e.CreateStmt.relation } } } : e))]);
+    for (const stmt of statements) {
+      const [type, s] = Object.entries(stmt || {})[0] || [];
+      const made = type === "CreateTableAsStmt" ? s.into && s.into.rel : type === "SelectStmt" ? s.intoClause && s.intoClause.rel : null;
+      if (made) deny(made.schemaname, made.relname);
+      else if (type === "CreateStmt") {
+        if (!s.partspec) deny(s.relation.schemaname, s.relation.relname);
+        else if (s.relation.relpersistence !== "t") prove(s.relation);
+        if (s.partbound) for (const r of s.inhRelations || []) prove(r.RangeVar);
+      } else if (type === "RenameStmt" && s.renameType === "OBJECT_SCHEMA") renamed.add(s.newname);
+      else if (type === "RenameStmt" && RELATIONS.has(s.renameType)) deny(s.relation.schemaname, s.newname);
+      else if (type === "AlterObjectSchemaStmt" && RELATIONS.has(s.objectType)) deny(s.newschema, s.relation.relname);
+      else if (type === "AlterTableStmt" && s.objtype === "OBJECT_TABLE"
+        && (s.cmds || []).some((c) => c.AlterTableCmd && ["AT_AttachPartition", "AT_DetachPartition"].includes(c.AlterTableCmd.subtype))) {
+        prove(s.relation);
+      }
+    }
+  }
+  return new Set([...proven].filter((k) => {
+    const [schema, name] = JSON.parse(k);
+    if (schema ? renamed.has(schema) : renamed.size) return false;
+    const taken = plain.get(name);
+    return !taken || (schema && !taken.has(schema) && !taken.has(""));
+  }));
 }
 
 let input;
@@ -968,22 +1087,35 @@ try {
   fail("error: no rule on stdin");
 }
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
-  // stdin {"new_tables": [file...], "folder": <absolute>}: stdout {file: [[first line, last line]...]} for each .sql
-  // file of the folder that parses and has statements on its own new or proven empty tables (newTableSpans). Exit 0.
-  let spans = {};
+  // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>, "seconds": n}: stdout
+  // {file: [[first line, last line]...]} for each .sql file of the folder that parses and has statements newTableSpans
+  // names. With a project, a second line answers again with the parents its .sql files prove partitioned, read for at most
+  // `seconds`; the first stands when that fails or runs out of time. Exit 0.
+  const read = new Map();
+  const answer = (parents) => {
+    const spans = {};
+    for (const [file, f] of read) {
+      const found = newTableSpans(f, parents);
+      if (found.length) spans[file] = found;
+    }
+    fs.writeSync(1, JSON.stringify(spans) + "\n");
+  };
   try {
     enter(input.folder);
     for (const file of input.new_tables) {
       const real = typeof file === "string" ? realOrNull(path.resolve(input.folder, file)) : null;
       if (!real || dotted(real) || !real.endsWith(".sql")) continue;
       const f = info(real);
-      const found = f ? newTableSpans(f) : [];
-      if (found.length) spans[file] = found;
+      if (f) read.set(file, f);
+    }
+    answer(new Set());
+    if (typeof input.project === "string") {
+      enter(input.project);
+      answer(partitionedTables([...read.values()], Date.now() + 1000 * (Number(input.seconds) || 0)));
     }
   } catch {
-    spans = {}; // a limit or a parser failure: no span, so every finding stays
+    // a limit or a parser failure: the line written stands, and with none every finding stays
   }
-  fs.writeSync(1, JSON.stringify(spans) + "\n");
   process.exit(0);
 }
 if (input && Array.isArray(input.jobs)) {
