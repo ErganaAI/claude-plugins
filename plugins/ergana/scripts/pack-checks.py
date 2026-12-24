@@ -24,10 +24,15 @@ origin/main, origin/master; no local branch, no network), the working tree is di
 diffs report are changed, so the lines a merge or rebase took from the default branch are not the push's (a path the second
 diff does not list is identical to the default branch: no changed line; with no ref, no D, or D the base or its ancestor,
 there is no second diff). Listing the deleted files, the ref lookup, the merge-base and ancestry tests and both diffs take
-min(10 s, budget / 4) at most together, out of the checks' budget; when any of the second set fails, times out or is cut, the first diff stands alone. A pure deletion marks the lines either side, a pure rename has no changed line, a
+min(10 s, budget / 4) at most together, out of the checks' budget; when any of the second set fails, times out or is cut, the first diff stands alone. A pure deletion marks the lines either side, a
 file with no hunk and no rename is all changed, and a finding with no file, no line or a file outside the diff counts
 as changed. A finding spans from its line to its end line (ESLint's endLine, Ruff's end_location, an SQL node's last
-line) and counts as changed when any of them is. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
+line) and counts as changed when any of them is. A renamed file has its edited lines changed, none when it has no edit; but
+for a check that did not cover its old path (server#3996), it is checked for the first time and all changed. The old path is
+judged by the test that picks a check's files (coverage), with the projects of the diff's base: it is not covered under
+an ignored folder (dist), with an extension the check does not read, or in no project at all. When that cannot be told it
+counts as covered: a project the check's folders do not name (the server names those of the pushed files only), a file
+the project's own configuration or the rule itself leaves out, a base that cannot be read in time. A result carries `findings` (changed lines), `older` (the other lines of a changed file) and
 `older_count`. When the lines are unknown (no base, git fails, times out or is cut, a quoted path), `changed_lines`
 is false and the output is as before: every finding in `findings`, no `older`.
 
@@ -968,6 +973,11 @@ def base_of(top):
     return None
 
 
+def ignored(name):
+    """Whether the file is under a folder no check reads."""
+    return bool(SKIP_DIRS & set(name.split("/")))
+
+
 def changed_files(top, base=False):
     """The files the push changes, repo-relative: between `base` (base_of(top) when not given) and HEAD, deletions left
     out, nothing under the ignored folders. With no base, every tracked file."""
@@ -975,7 +985,7 @@ def changed_files(top, base=False):
     raw = git(top, ["diff", "--name-only", "-z", "--diff-filter=ACMRT", base, "HEAD"]) if base else \
         git(top, ["ls-files", "-z"])
     names = sorted(n for n in (raw or b"").decode("utf-8", "replace").split("\0") if n)
-    return [n for n in names if not SKIP_DIRS & set(n.split("/"))]
+    return [n for n in names if not ignored(n)]
 
 
 def _ranges(spans):
@@ -994,18 +1004,20 @@ HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def parse_changed_lines(text):
-    """{path: None (every line) or (starts, ends) of the added or changed lines} of a `git diff -U0` text, or None when a
-    path is quoted (the text cannot be read with certainty)."""
-    found, name, spans, hunks, renamed = {}, None, [], False, False
+    """({path: None (every line) or (starts, ends) of the added or changed lines}, {renamed path: its old path}) of a
+    `git diff -U0` text, or None when a path is quoted (the text cannot be read with certainty)."""
+    found, moved, name, spans, hunks, renamed = {}, {}, None, [], False, None
 
     def close():
         if name is not None:
             found[name] = None if not (hunks or renamed) else _ranges(spans)
+            if renamed:
+                moved[name] = renamed
 
     for line in text.split("\n"):
         if line.startswith("diff --git "):
             close()
-            spans, hunks, renamed, name = [], False, False, None
+            spans, hunks, renamed, name = [], False, None, None
             rest = line[len("diff --git "):]
             if rest.startswith('"') or ' "' in rest:
                 return None
@@ -1027,19 +1039,20 @@ def parse_changed_lines(text):
             if target.startswith('"'):
                 return None
             name = target[2:] if target.startswith("b/") else None  # /dev/null: a deleted file, nothing to name
+        elif line.startswith("rename from "):  # quoted, the "diff --git" line was too
+            renamed = line[len("rename from "):]
         elif line.startswith("rename to "):
-            renamed = True
             target = line[len("rename to "):]
             if target.startswith('"'):
                 return None
             name = target
     close()
-    return found
+    return found, moved
 
 
 def changed_lines(top, base, files, timeout):
-    """{path: None (every line) or (starts, ends)} of the lines the push adds or changes since `base`, or None
-    when they cannot be known: the diff failed, timed out, was cut at its cap, or names a quoted path."""
+    """parse_changed_lines' answer for the lines the push adds or changes since `base`, or None when they
+    cannot be known: the diff failed, timed out, was cut at its cap, or names a quoted path."""
     # the working tree against the base: the tools read the working tree, so uncommitted edits count as changed
     argv = ["git", "-C", top, "-c", "core.quotePath=false", "--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "-M",
             "--text", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
@@ -1512,7 +1525,7 @@ def rule_counts(found):
 def judge(check, code, out, err, top, folder, lines=None, files=(), notes=None, deadline=None):
     """(outcome, findings, finding_count, older, older_count, rule_counts) of a finished run. The count is after the rule
     filter, before the cap, and so is rule_counts (server#4026: {rule_id: findings}, the MAX_RULE_COUNTS rules with the most,
-    on a failed result only, else None). With `lines` (changed_lines' answer) a failed result's findings are split once, uncapped: the findings and the
+    on a failed result only, else None). With `lines` (lines_for's answer) a failed result's findings are split once, uncapped: the findings and the
     count are those on changed lines, older and older_count the others; older is None when the lines are not known.
     Squawk on `files`: a file it cannot parse (psql's :VAR) adds the note `unparsed` to `notes` and the others are
     judged; the check is an error only when it could read none of them. Its NEW_TABLE_RULES findings on a statement of
@@ -1695,11 +1708,27 @@ def merged_out(mine, trunk):
     return kept
 
 
+def projects_at(top, commit, names, ends):
+    """nearest_project's `known` for the files `names` as `commit` holds them, or None when git cannot tell in time."""
+    folders = {"."}
+    for name in names:
+        while "/" in name:
+            name = posixpath.dirname(name)
+            folders.add(name)
+    known = {(m, f): posixpath.normpath(posixpath.join(f, m)) for m in ("package.json", "pyproject.toml") for f in folders}
+    found = git_within(top, ["--literal-pathspecs", "ls-tree", "-z", "--name-only", commit, "--"] + sorted(known.values()), ends)
+    if found is None or found[0] != 0:
+        return None
+    held = set(found[1].split("\0"))
+    return {key: path in held for key, path in known.items()}
+
+
 def changed_lines_of(top, base, files, budget, capped):
-    """changed_lines for the changed `files` plus the deleted ones (a rename's source must be in the diff to be a rename),
-    or None with no base or no way to know. When the push's base is not the default branch's merge-base with HEAD (the
+    """[(lines, moved, projects)] of one diff or two, for lines_for: changed_lines for the changed `files` plus the
+    deleted ones (a rename's source must be in the diff to be a rename), or None with no base or no way to know. When the push's base is not the default branch's merge-base with HEAD (the
     branch took the default branch in), only the lines that differ from that merge-base too are kept: the lines the
-    default branch brought are not the push's. Every git call together takes at most min(10 s, budget / 4)."""
+    default branch brought are not the push's. `projects` is projects_at's answer on the old paths.
+    Every git call together takes at most min(10 s, budget / 4)."""
     if base is None:
         return None
     ends = time.monotonic() + min(10, budget / 4)
@@ -1714,18 +1743,70 @@ def changed_lines_of(top, base, files, budget, capped):
     mine = changed_lines(top, base, files + deleted, left) if left > 0 else None
     if mine is None:
         return None
+    diffs = [(base, mine)]
     trunk = trunk_base(top, base, ends)
-    if trunk is None:
-        return mine
-    gone = []
-    if not capped:
-        raw = git_within(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", trunk, "HEAD"], ends)
-        if raw is None or raw[0] != 0:
-            return mine
-        gone = [n for n in raw[1].split("\0") if n]
+    raw = (0, "") if capped or trunk is None else \
+        git_within(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", trunk, "HEAD"], ends)
     left = ends - time.monotonic()
-    theirs = changed_lines(top, trunk, list(dict.fromkeys(files + deleted + gone)), left) if left > 0 else None
-    return mine if theirs is None else merged_out(mine, theirs)
+    if trunk is not None and raw is not None and raw[0] == 0 and left > 0:
+        gone = [n for n in raw[1].split("\0") if n]
+        theirs = changed_lines(top, trunk, list(dict.fromkeys(files + deleted + gone)), left)
+        if theirs is not None:
+            diffs.append((trunk, theirs))
+    return [(lines, moved, projects_at(top, commit, moved.values(), ends) if moved else None)
+            for commit, (lines, moved) in diffs]
+
+
+def coverage(check):
+    """(the check's repo-relative folders, `.` for the root, and covers(folder, name, home): whether its run in that folder
+    takes the file `name`, whose nearest package.json is in `home`), the one test of which files a check covers."""
+    # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
+    # (an sql check routes each file as its language's own checks do: JS, TS, Vue and .sql by package.json, the
+    # other code files by folder)
+    folders = [posixpath.normpath(n).strip("/") or "." for n in check["folders"]]
+    python, sql, extensions = is_python(check), is_sql(check), extensions_of(check)
+
+    def covers(folder, name, home):
+        return (folder == "." or name.startswith(folder + "/")) and name.lower().endswith(extensions) \
+            and (deepest(folders, name) == folder if python or (sql and name.lower().endswith(SQL_BY_FOLDER))
+                 else home in (None, folder))
+    return folders, covers
+
+
+def lines_for(check, diffs):
+    """{path: None (every line) or (starts, ends)} of the lines changed for this check (changed_lines_of's `diffs`, None
+    when not known): a file moved from a path the check did not cover is checked for the first time, all changed.
+    Kept on the check: its folders share the answer."""
+    if diffs is None or "lines" in check:
+        return check.get("lines")
+    folders, covers = coverage(check)
+    manifests = ("pyproject.toml",) if is_python(check) else ("package.json", "pyproject.toml") if is_sql(check) \
+        or check["tool"] == "squawk" else ("package.json",)
+
+    def uncovered(old, projects):
+        if ignored(old) or not old.lower().endswith(extensions_of(check)):
+            return True
+        if projects is None:
+            return False
+        home = nearest_project("", old, projects)
+        # in a project these folders do not name, the pack may be on all the same: not known, so covered
+        return not any(covers(f, old, home) for f in folders) \
+            and all(nearest_project("", old, projects, m) is None for m in manifests)
+
+    sides = [{path: None if path in moved and uncovered(moved[path], projects) else lines for path, lines in found.items()}
+             for found, moved, projects in diffs]
+    check["lines"] = sides[0] if len(sides) == 1 else merged_out(*sides)
+    return check["lines"]
+
+
+def is_python(check):
+    return check["tool"] == "ruff" or (check["kind"] == "pattern" and check["rule"]["language"] == "python")
+
+
+def extensions_of(check):
+    """The extensions of the files the check reads."""
+    return CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
+        if check["kind"] == "pattern" else EXTENSIONS[check["tool"]]
 
 
 def is_sql(check):
@@ -1736,9 +1817,9 @@ def unit_result(check, name):
     return {"pack": check["pack"], "check_id": check["check_id"], "folder": name, "findings": [], "finding_count": 0}
 
 
-def run_sql(units, top, left, lines, notes, pushed):
+def run_sql(units, top, left, diffs, notes, pushed):
     """(results, timed out) of a push's SQL checks, run in one sql-engine.mjs process (its parser starts once, Q275),
-    each judged (and split on `lines`) as its own run would be; a check that skipped files its parser cannot read adds
+    each judged (and split on lines_for `diffs`) as its own run would be; a check that skipped files its parser cannot read adds
     the note `unparsed`. When the process ends before a check answers, that check is an error (a crash) or timed out,
     and the checks after it run in a new process."""
     deadline = time.monotonic() + left
@@ -1760,7 +1841,7 @@ def run_sql(units, top, left, lines, notes, pushed):
             check, name, folder, mine = units[answered]
             result = unit_result(check, name)
             result["outcome"], result["findings"], result["finding_count"], older, older_count, counts = judge(
-                check, job_code, job_out, job_err, top, folder, lines)
+                check, job_code, job_out, job_err, top, folder, lines_for(check, diffs))
             if counts is not None:
                 result["rule_counts"] = counts
             if older is not None:
@@ -1808,10 +1889,10 @@ def run_all(payload):
     if len(files) > MAX_FILES:
         files = files[:MAX_FILES]
         notes.append("capped")
-    lines = None
+    diffs = None
     if payload.get("lines") is True and files:
         # its time comes out of the checks' budget, like the base's and the file list's
-        lines = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
+        diffs = changed_lines_of(top, base, files, budget_seconds(payload), "capped" in notes)
     # the files a result may name as checked: what the push holds, so none whose text on disk is not the pushed one, and
     # none when the base is unknown (every tracked file is then checked, pushed or not)
     dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"],
@@ -1832,16 +1913,7 @@ def run_all(payload):
     def plan(check):
         """The check's (check, folder name, folder, files) units, one a folder with files to check."""
         units = []
-        pattern = check["kind"] == "pattern"
-        # a Python file goes to the deepest of the check's folders that holds it; any other to its nearest package.json
-        # (an sql check routes each file as its language's own checks do: JS, TS, Vue and .sql by package.json, the
-        # other code files by folder)
-        ruff = check["tool"] == "ruff" or (pattern and check["rule"]["language"] == "python")
-        sql = is_sql(check)
-        extensions = CODED[check["name"]] if check["kind"] == "coded" else tuple(check["rule"]["files"]["extensions"]) \
-            if pattern else EXTENSIONS[check["tool"]]
-        pack_folders = [posixpath.normpath(n).strip("/") for n in check["folders"]]
-        pack_folders = [("." if n == "" else n) for n in pack_folders]
+        _folders, covers = coverage(check)
         for name in check["folders"]:
             folder = folder_of(top, name)
             name = posixpath.normpath(name) if folder is not None else name
@@ -1850,9 +1922,7 @@ def run_all(payload):
                 continue
             prefix = "" if name.strip("/") in ("", ".") else name.strip("/") + "/"
             here = name.strip("/") or "."
-            mine = [f[len(prefix):] for f in files if f.startswith(prefix) and f.lower().endswith(extensions)
-                    and ((deepest(pack_folders, f) == here) if ruff or (sql and f.lower().endswith(SQL_BY_FOLDER))
-                         else home.get(f) in (None, here))]
+            mine = [f[len(prefix):] for f in files if covers(here, f, home.get(f))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if mine:
                 units.append((check, name.strip("/") or ".", folder, mine))
@@ -1874,7 +1944,7 @@ def run_all(payload):
             if left < 0.05:
                 exhausted = True
                 break
-            done, exhausted = run_sql(units, top, left, lines, notes, pushed)
+            done, exhausted = run_sql(units, top, left, diffs, notes, pushed)
             results += done
             if exhausted:
                 break
@@ -1903,7 +1973,7 @@ def run_all(payload):
                 exhausted = True
             else:
                 result["outcome"], result["findings"], result["finding_count"], older, older_count, counts = judge(
-                    check, code, out, err, top, folder, lines, mine, notes, deadline)
+                    check, code, out, err, top, folder, lines_for(check, diffs), mine, notes, deadline)
                 if counts is not None:
                     result["rule_counts"] = counts
                 if older is not None:
@@ -1956,7 +2026,7 @@ def run_all(payload):
     if unchecked:
         answer["unchecked"] = unchecked
     if payload.get("lines") is True:
-        answer["changed_lines"] = lines is not None
+        answer["changed_lines"] = diffs is not None
     return answer
 
 

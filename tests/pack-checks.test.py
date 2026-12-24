@@ -1716,6 +1716,113 @@ out, r = split_run(top_m, {"web/e.ts": [lm(3), lm(6)]}, lines=True)
 check("a push on the default branch: the commit's lines are changed, the rest older",
       out.get("changed_lines") is True and found_of(r) == [("e.ts", 3)] and found_of(r, "older") == [("e.ts", 6)], (out, r))
 
+# -- changed lines: a file moved from a place the check does not cover is checked for the first time (server#3996) ------
+def moved_repo(moves, edits=None, base_files=None):
+    """A push that moves each old path to its new one, unedited but for `edits`."""
+    top = new_repo(base_files=dict({old: numbered(20, old) for old in moves}, **(base_files or {})))
+    for old, new in moves.items():
+        os.makedirs(os.path.dirname(os.path.join(top, new)), exist_ok=True)
+        git(top, "mv", old, new)
+    commit(top, dict({"web/a.tsx": "export const a = 2\n"}, **(edits or {})))
+    return top
+
+
+def moved_run(old, new, edit=None, base_files=None, path=FAKE_PATH, **extra):
+    """(changed lines, older lines) of the findings on lines 3 and 10 of `new`, line 10 edited when `edit`."""
+    text = numbered(20, old).replace("%s 10\n" % old, "edited\n")
+    top = moved_repo({old: new}, {new: text} if edit else None, base_files)
+    reset()
+    data = [{"filePath": os.path.join(top, new), "messages": [lm(3), lm(10)]}]
+    env = {"FAKE_RC": "1", "FAKE_OUT": out_file(json.dumps(data)), "FAKE_ERR": out_file("")}
+    p, out = run_checks(top, [eslint_check(**extra)], env=env, lines=True, path=path)
+    r = (out.get("results") or [{}])[0]
+    return lines_of(r), lines_of(r, "older")
+
+
+ROOT_PROJECT = {"package.json": "{}"}
+NOTREE = os.path.join(TMP, "no-ls-tree")
+os.mkdir(NOTREE)
+with open(os.path.join(NOTREE, "git"), "w") as f:
+    f.write('#!/bin/sh\ncase " $* " in *" ls-tree "*) exit 1;; esac\nexec "%s" "$@"\n' % shutil.which("git"))
+os.chmod(os.path.join(NOTREE, "git"), 0o755)
+for name, args, more, expected in (
+        ("from an ignored folder (dist/)", ("web/dist/x.ts", "web/src/x.ts"), {}, ([3, 10], [])),
+        ("from a folder outside any project", ("tools/x.ts", "web/src/x.ts"), {}, ([3, 10], [])),
+        ("from a file the tool does not read", ("web/x.txt", "web/src/x.ts"), {}, ([3, 10], [])),
+        ("between two folders of a project", ("web/lib/x.ts", "web/src/x.ts"), {}, ([], [3, 10])),
+        ("between two of the check's projects", ("docs/x.ts", "web/src/x.ts"), {"folders": ("web", "docs")}, ([], [3, 10])),
+        ("from a project the check does not name (it may be covered: unknown)", ("docs/x.ts", "web/src/x.ts"), {},
+         ([], [3, 10])),
+        ("from the root's project, which the check does not name (unknown)", ("tools/x.ts", "web/src/x.ts"),
+         {"base_files": ROOT_PROJECT}, ([], [3, 10])),
+        ("from a folder whose old project is written :odd", (":odd/x.ts", "web/src/x.ts"),
+         {"base_files": {":odd/package.json": "{}"}}, ([], [3, 10])),
+        ("from outside any project, which git cannot tell", ("tools/x.ts", "web/src/x.ts"),
+         {"path": NOTREE + os.pathsep + FAKE_PATH}, ([], [3, 10])),
+        ("with an edit, from an ignored folder", ("web/dist/x.ts", "web/src/x.ts"), {"edit": True}, ([3, 10], [])),
+        ("with an edit, between two covered folders", ("web/lib/x.ts", "web/src/x.ts"), {"edit": True}, ([10], [3]))):
+    got = moved_run(*args, **more)
+    check("moved %s: %s" % (name, "all changed" if not expected[1] else "today's rule"), got == expected, got)
+
+# the old place's project is the one it had before the push: a whole project moved, its package.json too
+top_v = moved_repo({"old/package.json": "new/package.json", "old/x.ts": "new/x.ts"})
+reset()
+env = {"FAKE_RC": "1", "FAKE_ERR": out_file(""),
+       "FAKE_OUT": out_file(json.dumps([{"filePath": os.path.join(top_v, "new/x.ts"), "messages": [lm(3)]}]))}
+r = (run_checks(top_v, [eslint_check(folders=("new",))], env=env, lines=True)[1].get("results") or [{}])[0]
+check("moved with its whole project: today's rule", lines_of(r) == [] and lines_of(r, "older") == [3], r)
+
+# coverage is per check: ESLint never read the .less file, the stylesheet check did
+top_v = moved_repo({"web/x.less": "web/src/x.css"})
+reset()
+env = {"FAKE_RC": "1", "FAKE_ERR": out_file(""),
+       "FAKE_OUT": out_file(json.dumps([{"filePath": os.path.join(top_v, "web/src/x.css"), "messages": [lm(3)]}]))}
+css = {"pack": "tailwind", "check_id": "css", "kind": "pattern", "engine": 6, "result": "exit_code", "folders": ["web"],
+       "rule": {"engine": 6, "language": "css", "files": {"extensions": [".css", ".less"]},
+                "report": {"node": {"at": {"name": ["theme"]}}}}}
+res = {x["check_id"]: x for x in run_checks(top_v, [eslint_check(), css], env=env, lines=True)[1].get("results", [])}
+check("moved: covered by one check only, all changed for the other one alone",
+      lines_of(res.get("eslint-next", {})) == [3] and lines_of(res.get("css", {})) == []
+      and lines_of(res.get("css", {}), "older") == [3], res)
+
+# Python: the old place's project is its pyproject.toml's, a root package.json says nothing of it
+def ruff_moved(old, base_files):
+    top = moved_repo({old: "api/x.py"}, base_files=dict({"api/pyproject.toml": ""}, **base_files))
+    write(os.path.join(top, "api", ".venv", "bin", "ruff"), FAKE)
+    os.chmod(os.path.join(top, "api", ".venv", "bin", "ruff"), 0o755)
+    found = [{"filename": os.path.join(top, "api/x.py"), "code": "F401", "message": "m", "location": {"row": 3, "column": 1},
+              "end_location": {"row": 3, "column": 2}}]
+    env = {"FAKE_RC": "1", "FAKE_OUT": out_file(json.dumps(found)), "FAKE_ERR": out_file("")}
+    ruff = {"pack": "fastapi", "check_id": "ruff", "kind": "tool", "tool": "ruff", "result": "ruff_json", "folders": ["api"]}
+    r = (run_checks(top, [ruff], env=env, lines=True)[1].get("results") or [{}])[0]
+    return lines_of(r), lines_of(r, "older")
+
+
+got = ruff_moved("scripts/x.py", ROOT_PROJECT)
+check("moved Python file from outside any Python project: all changed", got == ([3], []), got)
+got = ruff_moved("other/x.py", {"other/pyproject.toml": ""})
+check("moved Python file from a Python project the check does not name: today's rule", got == ([], [3]), got)
+
+# the default branch made the move: nothing of it is the push's
+top_v = new_repo(base_files={"web/dist/x.ts": numbered(20)})
+commit(top_v, {"web/a.tsx": "export const a = 2\n"})
+git(top_v, "push", "-q", "-u", "origin", "feat/x")
+git(top_v, "checkout", "-q", "main")
+os.makedirs(os.path.join(top_v, "web", "src"))
+git(top_v, "mv", "web/dist/x.ts", "web/src/x.ts")
+git(top_v, "commit", "-q", "-m", "move")
+git(top_v, "push", "-q", "origin", "main")
+git(top_v, "checkout", "-q", "feat/x")
+git(top_v, "merge", "-q", "--no-edit", "origin/main")
+out, r = split_run(top_v, {"web/src/x.ts": [lm(3)]}, lines=True)
+check("moved by the default branch, merged in: no line is the push's", lines_of(r) == [] and lines_of(r, "older") == [3],
+      (out, r))
+git(top_v, "mv", "web/src/x.ts", "web/src/y.ts")
+git(top_v, "commit", "-q", "-m", "again")
+out, r = split_run(top_v, {"web/src/y.ts": [lm(3)]}, lines=True)
+check("moved by the default branch, then by the push between covered folders: today's rule",
+      lines_of(r) == [] and lines_of(r, "older") == [3], (out, r))
+
 # -- unrun_rules through eslint-run.mjs (here the fake node): the rules it names as not run ------------------------------
 top_e = new_repo()
 write(os.path.join(top_e, "web", "node_modules", ".bin", "eslint"), "#!/bin/sh\nexit 0\n")
