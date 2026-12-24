@@ -7,6 +7,11 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 - With product news on, a session start offers to download the demo video tool, with its size and sources: Download now, or Later for that repository.
 - When there is no demo video, the reason now comes from the tool's own check, and a no to announcing a change is no longer read as a no to the download.
 
+## 0.40.3 (2026-12-24)
+
+- Fewer false alarms from the TypeScript checks: a method that is only tested, compared, called with its own object or put back in place no longer raises a "detached from its object" alert.
+- A static method whose code never uses `this` no longer raises that alert either.
+
 ## 0.40.2 (2026-12-24)
 
 - Fewer false alarms from the SQL checks: an index on a partitioned table is no longer asked to be built `CONCURRENTLY`, which PostgreSQL refuses there.
