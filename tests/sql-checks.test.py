@@ -854,6 +854,22 @@ NEW = [
           ("CREATE TABLE mid (id int); ALTER TABLE mid INHERIT p;", [2, 3], "only new children: still new"),
           ("CREATE TABLE q (id int); ALTER TABLE old INHERIT q;", [3], "another new table's old child"),
       ])],
+    *[("ended-%d.sql" % n, "CREATE TABLE t (id int);\n%s\nALTER TABLE t ADD CONSTRAINT x UNIQUE (id);\n" % sql, want, why)
+      for n, (sql, want, why) in enumerate([
+          ("DROP TABLE public.t; ALTER TABLE public.big RENAME TO t;", [], "dropped under another spelling, an old table takes the name"),
+          ("ALTER TABLE public.t RENAME TO gone; ALTER TABLE public.big RENAME TO t;", [], "renamed under another spelling, an old table takes the name"),
+          ("ALTER TABLE public.t SET SCHEMA old; ALTER TABLE public.big RENAME TO t;", [], "moved to another schema, an old table takes the name"),
+          ("ALTER TABLE big.t SET SCHEMA public;", [], "an old table of that name comes from another schema"),
+          ("ALTER SCHEMA public RENAME TO gone; ALTER SCHEMA old RENAME TO public;", [], "two schemas renamed"),
+          ("SELECT pg_catalog.set_config('search_path', 'old', false);", [], "search_path set by set_config"),
+          ("SELECT set_config('Search_Path', 'old', false);", [], "search_path set by set_config, in another case"),
+          ("SELECT set_config('lock_timeout', '5s', false);", [3], "set_config of another setting: still new"),
+          ("DROP TABLE public.u; ALTER TABLE public.big RENAME TO v; ALTER TABLE w SET SCHEMA old;", [3], "other tables' names: still new"),
+      ])],
+    ("ended-schema.sql", "CREATE TABLE app.t (id int);\nALTER SCHEMA app RENAME TO gone;\nALTER SCHEMA old RENAME TO app;\n"
+     "ALTER TABLE app.t ADD UNIQUE (id);\n", [], "two schemas renamed, the table qualified"),
+    ("swap.sql", "CREATE TABLE t_new (id int);\nALTER TABLE t RENAME TO t_old;\nALTER TABLE t_new RENAME TO t;\n"
+     "ALTER TABLE t ADD UNIQUE (id);\n", [4], "a new table that takes an old one's name: still new"),
     ("parts-deep.sql", "CREATE TABLE p (id int) PARTITION BY RANGE (id);\n"
      "CREATE TABLE mid PARTITION OF p DEFAULT PARTITION BY RANGE (id);\nALTER TABLE public.mid ATTACH PARTITION big DEFAULT;\n"
      "CREATE INDEX i ON p (id);\n", [], "an old table attached two levels down, the parent spelled with its schema"),
@@ -1040,6 +1056,10 @@ for why, files, want in [
     ("a constraint on the parent is no index", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (b > 0);\n", "p/a.sql": PARENT}, []),
     ("a new table and its parent index", {"p/i.sql": PARENT + IDX}, [[2, 2]]),
     ("another schema renamed to the table's", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "ALTER SCHEMA app_new RENAME TO app;\n"}, []),
+    *[("another schema renamed to the table's, %s" % how, {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "),
+       "p/b.sql": sql}, []) for how, sql in [
+           ("a comment between ALTER and SCHEMA", "ALTER /* x */ SCHEMA app_new -- y\n RENAME TO app;\n"),
+           ("a comment with a semicolon", "ALTER SCHEMA app_new /* was: old; */ RENAME TO app;\n")]],
     ("another schema renamed to another name", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "ALTER SCHEMA x RENAME TO y;\n"}, [[1, 1, "index"]]),
     ("a schema renamed, the table unqualified", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER SCHEMA x RENAME TO public;\n"}, []),
     ("a plain table made by CREATE SCHEMA", {"p/i.sql": "CREATE INDEX i ON app.t (b);\n", "p/a.sql": PARENT.replace(" t ", " app.t "), "p/b.sql": "CREATE SCHEMA app CREATE TABLE t (id bigint, b bigint);\n"}, []),
@@ -1062,6 +1082,12 @@ check("partitioned: a project over the limit keeps the file's own new tables and
       got == {"p/i.sql": [[2, 2]]}, got)
 got = parent_spans({"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + IDX, "p/a.sql": PARENT}, ["p/i.sql"], seconds=0)
 check("partitioned: out of time, the file's own new tables stand and no parent is proven", got == {"p/i.sql": [[2, 2]]}, got)
+for why, text in [("schema", "INSERT INTO n VALUES\n" + ",\n".join(["('a schema')"] * 60000) + ";\n"),
+                  ("alter schema", "-- " + "alter schema " * 60000 + "\n")]:
+    start = pack_checks.time.monotonic()
+    got = parent_spans({"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": text}, ["p/i.sql"])
+    took = pack_checks.time.monotonic() - start
+    check("partitioned: a file that repeats '%s' is read in linear time" % why, got == {"p/i.sql": [[1, 1, "index"]]} and took < 8, (took, got))
 asked = []
 real_run, pack_checks.run = pack_checks.run, lambda argv, cwd, left, given: asked.append(json.loads(given)) or (0, "{}\n", "", False, False)
 one = [{"rule_id": pack_checks.INDEX_RULE, "file": "p/i.sql", "line": 1}]

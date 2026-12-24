@@ -894,10 +894,10 @@ function provesEmpty(s) {
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
 // Squawk's NEW_TABLE_RULES findings there. A table is new after
-// CREATE TABLE (temporary, a partition, AS SELECT); DROP, a RENAME onto its name and SET search_path (for unqualified
-// names) end that. So does another table that becomes its partition or child (ATTACH PARTITION, INHERIT), or one of its
+// CREATE TABLE (temporary, a partition, AS SELECT); DROP, a RENAME from or onto its name, SET SCHEMA, SET search_path
+// (for unqualified names) and, for every table, a schema renamed or a set_config() of search_path end that. So does another table that becomes its partition or child (ATTACH PARTITION, INHERIT), or one of its
 // descendants': altering it then alters that table too, and its rows. Names match exactly as PostgreSQL
-// folds them: schema-qualified on one side only is not the same table, but there is enough to end newness. Squawk's findings carry a line, so a span that
+// folds them: schema-qualified on one side only is not the same table; the bare name is enough to end newness. Squawk's findings carry a line, so a span that
 // shares a line with an index or ALTER TABLE on another table is left out: that statement's finding stays.
 // A table is proven empty by an ALTER TABLE that provesEmpty(). An existing table has other writers, so unlike a
 // created one it stays so only while the statements are SCHEMA_ONLY; the proof also holds back over the CREATE INDEX
@@ -917,10 +917,11 @@ function newTableSpans(f, parents) {
   const key = tableKey;
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
   const seen = []; // the CREATE INDEX and ALTER TABLE: {table, span, empty}
-  const endProofs = (name) => { // of the tables of that name, whatever the schema, or of all
-    for (const [k, how] of [...made]) {
-      if (how === "proven" && (name === undefined || JSON.parse(k)[1] === name)) made.delete(k);
-    }
+  const endProofs = () => {
+    for (const [k, how] of [...made]) if (how === "proven") made.delete(k);
+  };
+  const end = (name) => { // the tables of that name, whatever the schema: it may now be another table's
+    for (const k of [...made.keys()]) if (JSON.parse(k)[1] === name) made.delete(k);
   };
   const above = new Map(); // a table's bare name: those of its parents, and of the table itself before a RENAME
   const link = (child, parent) => above.set(child, (above.get(child) || new Set()).add(parent));
@@ -959,22 +960,18 @@ function newTableSpans(f, parents) {
     } else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") create(s.into && s.into.rel, s);
     else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
       for (const o of s.objects || []) {
-        const parts = ((o.List && o.List.items) || []).map((i) => i.String && i.String.sval);
-        made.delete(key(parts.length > 1 ? parts[parts.length - 2] : "", parts[parts.length - 1]));
-        endProofs(parts[parts.length - 1]);
+        end(((o.List && o.List.items) || []).map((i) => i.String && i.String.sval).pop());
       }
     } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
-      const was = of(s.relation);
-      const now = key(s.relation && s.relation.schemaname, s.newname);
-      const how = made.get(was);
-      made.delete(was);
-      endProofs(s.relation && s.relation.relname);
-      endProofs(s.newname);
+      const how = made.get(of(s.relation));
+      end(s.relation.relname);
+      end(s.newname);
       link(s.newname, s.relation.relname);
       link(s.relation.relname, s.newname);
-      if (how) made.set(now, how);
-      else made.delete(now);
-    } else if (type === "VariableSetStmt" && s.name === "search_path") {
+      if (how) made.set(key(s.relation.schemaname, s.newname), how);
+    } else if (type === "AlterObjectSchemaStmt" && s.relation) end(s.relation.relname);
+    else if ((type === "RenameStmt" && s.renameType === "OBJECT_SCHEMA") || configsPath(raw.stmt)) made.clear();
+    else if (type === "VariableSetStmt" && s.name === "search_path") {
       for (const k of [...made.keys()]) if (JSON.parse(k)[0] === "") made.delete(k);
     } else if (type === "IndexStmt" || type === "AlterTableStmt") {
       const table = of(s.relation);
@@ -1010,8 +1007,11 @@ function newTableSpans(f, parents) {
 
 const tableKey = (schema, name) => JSON.stringify([schema || "", name]);
 // Whether the file sets search_path, by SET or set_config(): its unqualified names may be another schema's.
-const setsPath = (f) => f.roots.some(({ stmt }) => (stmt.VariableSetStmt && stmt.VariableSetStmt.name === "search_path")
-  || (stmt.SelectStmt && /"set_config".*"search_path"/s.test(JSON.stringify(stmt))));
+const setsPath = (f) => f.roots.some(({ stmt }) => (stmt.VariableSetStmt && stmt.VariableSetStmt.name === "search_path") || configsPath(stmt));
+function configsPath(stmt) {
+  const tree = stmt && stmt.SelectStmt ? JSON.stringify(stmt) : "";
+  return tree.includes('"set_config"') && /"search_path"/i.test(tree);
+}
 
 // Which tables the project's .sql files prove partitioned, among those `pushed` files index: created PARTITION BY, given
 // a partition (PARTITION OF, ATTACH PARTITION) or losing one (DETACH PARTITION). The order of the files is not known, so
@@ -1025,7 +1025,8 @@ const setsPath = (f) => f.roots.some(({ stmt }) => (stmt.VariableSetStmt && stmt
 // inside a DO block or outside .sql files is not seen; both would need the migrations run in order.
 const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "e2e", "fixtures", "__fixtures__", "testdata"]);
 const RELATIONS = new Set(["OBJECT_TABLE", "OBJECT_MATVIEW", "OBJECT_VIEW", "OBJECT_FOREIGN_TABLE", "OBJECT_INDEX", "OBJECT_SEQUENCE"]);
-const RENAMES_SCHEMA = /\bschema\b[^;]*\brename\b/i;
+// Whether a text may rename a schema; the parser then tells. Two words anywhere: linear, and no comment hides them.
+const mayRenameSchema = (text) => /\bschema\b/i.test(text) && /\brename\b/i.test(text);
 function partitionedTables(pushed, ends) {
   const names = new Set(pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => (stmt.IndexStmt ? [stmt.IndexStmt.relation.relname] : []))));
   const holds = [...names].map((n) => [n, new RegExp("(?<![\\w$])" + n.replaceAll('"', '""').replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w$])", "i")]);
@@ -1038,7 +1039,7 @@ function partitionedTables(pushed, ends) {
     const text = reads.read(real, readable);
     if (text === null) return new Set();
     const held = holds.filter(([, re]) => re.test(text));
-    const schemas = RENAMES_SCHEMA.test(text);
+    const schemas = mayRenameSchema(text);
     if (!held.length && !schemas) continue;
     const f = info(real);
     if (!f) {
