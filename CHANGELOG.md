@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.40.2 (2026-12-24)
+
+- Fewer false alarms from the SQL checks: an index on a partitioned table is no longer asked to be built `CONCURRENTLY`, which PostgreSQL refuses there.
+- A unique constraint or a column default on a table the migration just created no longer raises a lock alert.
+- When a migration drops, renames or moves a table of the same name, the alert now stays.
+
 ## 0.40.1 (2026-12-24)
 
 - A rule pack alert can now be shown as fixed: a check names the changed files it read in full, by a hash of their path, and leaves out any file in doubt.
