@@ -10,7 +10,9 @@ probe: Ergana's plugin_settings names the rule packs on in the session's reposit
 (`applies_to`) and how its tool is detected (`detect`). This reads manifest files (package.json, pyproject.toml) of the checkout (tracked files
 only, existence and keys, nothing run), finds the folders each pack applies to and whether its tool is declared there,
 sends report_pack_tools, and prints the install offer or the waiting pull request's line the answer carries, which
-repo-checks.py's probe, run by session-context.sh, puts in the agent's context. A failure is silent. It stays within about 5 s from its first call:
+repo-checks.py's probe, run by session-context.sh, puts in the agent's context. The same plugin_settings answer says
+whether the demo video tool may be offered (news.video_offer): the probe then exits VIDEO_OFFER instead of 0, for
+repo-checks.py. A failure is silent. It stays within about 5 s from its first call:
 session start has 10 s in all. Python 3.9, standard library only.
 """
 import json
@@ -27,6 +29,8 @@ PULL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-
 MAX_TOOLS = 200
 #: The whole probe, from its first call: session start has 10 s in all and buffers every line it prints.
 PROBE_SECONDS = 5
+#: probe's exit code when Ergana says the demo video tool may be offered; repo-checks.py holds the same number.
+VIDEO_OFFER = 10
 
 
 def call(tool, timeout, args, stdin, hard=None):
@@ -92,30 +96,33 @@ def probe(raw):
     until = time.monotonic() + PROBE_SECONDS
     code, out, _ = call("plugin_settings", 3, [], raw, hard=3)
     try:
-        packs = json.loads(out).get("rule_packs") if code == 0 else None
+        settings = json.loads(out) if code == 0 else {}
+        packs, news = settings.get("rule_packs"), settings.get("news")
     except (ValueError, AttributeError):
         return 0
+    # An older Ergana says nothing of news: 0, as before.
+    done = VIDEO_OFFER if isinstance(news, dict) and news.get("video_offer") is True else 0
     if not isinstance(packs, list) or not packs:
-        return 0
+        return done
     try:
         top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                              timeout=1).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return 0
+        return done
     if not top:
-        return 0
+        return done
     body = json.dumps({"session_id": sid, "cwd": cwd, "pack_probe": {"tools": tool_states(top, packs)}})
     left = until - time.monotonic()
     if left < 1.5:
-        return 0
+        return done
     code, out, _ = call("report_pack_tools", 3, ["tools=.pack_probe.tools"], body, hard=left)
     try:
         said = json.loads(out).get("pack_install") if code == 0 else None
     except (ValueError, AttributeError):
-        return 0
+        return done
     if isinstance(said, str) and said.strip():
         print(said)
-    return 0
+    return done
 
 
 def answer(argv):

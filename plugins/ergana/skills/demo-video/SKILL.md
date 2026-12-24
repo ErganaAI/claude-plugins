@@ -145,8 +145,8 @@ Without screens, pick a piece that shows the thing itself (`window` for a screen
 Below, `demo` stands for `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py"`; write it out in each command.
 
 1. `demo check`. Exit 0: go on (a browser "without its sandbox" is only for your information). Exit 5: something is missing.
-2. `demo install` downloads nothing: it lists what would be downloaded, how big and from where. Ask the person, giving those three. Only after their yes: `demo install --yes`. A no, or nobody to ask: no video; send a picture (on sample data) or words.
-3. A system library is missing: show the person the command the tool prints, do not run it yourself, and use a picture or words meanwhile.
+2. `demo install` downloads nothing: it lists what would be downloaded, how big and from where. Ask the person for the download, giving those three, **in its own question**, apart from any question about announcing the change: a no to an announcement is not a no to the download. Only after their yes: `demo install --yes`. A no to the download, or nobody to ask: no video (see "No video").
+3. A system library is missing: show the person the command the tool prints, do not run it yourself, and go without a video meanwhile (see "No video").
 
 ## 5. A silent trial, and a close look
 
@@ -190,4 +190,15 @@ Otherwise:
    Only the words are sent. The file is read once and deleted: before each other run, write it again, with the same command while its link is valid. A run after a fix speaks only what changed. Exit 4: call `record_demo` with `narration: true` once more and write the new command. Read the sheet again.
 3. The person watches it and agrees before it is uploaded, unless the landing instructions say to post without asking. Then call `record_demo` with `gif: "new"` and run the upload command it answers on the MP4's full path.
 
-No video at all: a picture, else words, giving `record_demo` the reason if it asks for one.
+### No video
+
+A picture (on sample data), else words. To record it, give `record_demo` the reason, in one line, in `no_video`, with its `no_video_cause`, only after `demo check` has run for this change and any download was asked for in its own question:
+
+| `no_video_cause` | When | Also give |
+| --- | --- | --- |
+| `tool_missing` | `demo check`, run now, says something is missing | `missing`: a list among `packages`, `ffmpeg`, `browser` (never the check's output or a path). `install_answer`: `declined` (a no to the download itself, never to the announcement), `no_answer` (asked, or nobody to ask) or `nothing_to_download` (`install` listed nothing to download, such as a system library) |
+| `unsupported_system` | the tool says it runs on macOS and Linux only | |
+| `failed` | installing after their yes, writing the script, making or uploading was tried for this change and failed; a missing program is never this | `failed_step`: `install`, `script`, `make` or `upload` |
+| `no_tool` | never from this skill: it is for an agent that has none | |
+
+When `record_demo` lists no `no_video_cause` field, reconnect Ergana's tools.

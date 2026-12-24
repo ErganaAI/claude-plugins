@@ -1891,6 +1891,70 @@ def test_23_long_home():
               and "Socket path too long" in r.stderr, (r.returncode, r.all))
 
 
+# Calls the session start's offer as repo-checks.py does, writing down every program this process starts.
+OFFER = r'''
+import json, sys
+started = []
+def seen(event, args):
+    if event in ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.spawn", "os.system"):
+        started.append(args[0] if event != "subprocess.Popen" else args[1][0])
+sys.addaudithook(seen)
+entry, folder = sys.argv[1:3]
+scope = {"__name__": "offer", "__file__": entry}
+with open(entry, encoding="utf-8") as f:
+    exec(compile(f.read(), entry, "exec"), scope)
+print(json.dumps({"offer": scope["video_offer"](folder, 5), "started": [str(s) for s in started]}))
+'''
+
+
+@group
+def test_24_session_offer():
+    """The offer at session start and "Later": files and git only, nothing downloaded, the question in the person's
+    language."""
+    w = World(browsers={})
+    repo = w.top + "/repo"
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    path = w.bin + os.pathsep + os.path.dirname(shutil.which("git"))
+
+    def offer(folder=repo, lang="en_US.UTF-8"):
+        r = subprocess.run([sys.executable, "-I", "-c", OFFER, ENTRY, folder], capture_output=True, text=True,
+                           env={"PATH": path, "HOME": w.home, "LANG": lang}, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    said = offer()
+    check("24 offered when the tool is absent", said["offer"] and "Download now" in said["offer"], said)
+    check("24 only git is started", said["started"] == ["git"], said["started"])
+    check("24 nothing is downloaded or written", not w.calls() and not os.path.exists(w.home + "/.local"), w.calls())
+    for source in ("pypi.org", "releases.astral.sh", "cdn.playwright.dev"):
+        check("24 names the source " + source, source in said["offer"], said["offer"])
+    sizes = load_module("programs.py")["SIZES"].get((platform.system(), platform.machine()), (18, 124, 133))
+    check("24 names the largest total size", "about %d MB" % (sum(sizes) + 30) in said["offer"], said["offer"])
+    french = offer(lang="fr_FR.UTF-8")["offer"]
+    check("24 in French on a French computer", all(part in french for part in (
+        "outil de vid\u00e9o", "Mo, depuis pypi.org, releases.astral.sh et cdn.playwright.dev",
+        "\"T\u00e9l\u00e9charger maintenant\" first", "\"Plus tard\" second")), french)
+    os.mkdir(w.top + "/plain")
+    check("24 none outside a git checkout", offer(w.top + "/plain")["offer"] is None)
+
+    write(w.env + "/bin/python", "#!/bin/sh\necho '[\"tool python\"]' >> %s/calls\n" % w.top, 0o700)
+    said = offer()
+    check("24 none with the tool installed, which is not started",
+          said == {"offer": None, "started": []} and not w.calls(), (said, w.calls()))
+    shutil.rmtree(w.home + "/.local")
+
+    r = subprocess.run([sys.executable, "-I", ENTRY, "later"], cwd=repo, capture_output=True, text=True,
+                       env={"PATH": path, "HOME": w.home}, timeout=30)
+    check("24 later: kept in the git folder",
+          r.returncode == 0 and os.path.isfile(repo + "/.git/info/ergana-video-later"), r.stdout + r.stderr)
+    check("24 none after later", offer()["offer"] is None)
+    check("24 later downloads nothing", not w.calls() and not os.path.exists(w.home + "/.local"), w.calls())
+    r = subprocess.run([sys.executable, "-I", ENTRY, "later"], cwd=w.top + "/plain", capture_output=True, text=True,
+                       env={"PATH": path, "HOME": w.home}, timeout=30)
+    r.all = r.stdout + r.stderr
+    check("24 later outside a git checkout: one line, exit 1", r.returncode == 1 and one_line(r), r.stderr)
+
+
 def main():
     wanted = sys.argv[1:]
     for f in groups:

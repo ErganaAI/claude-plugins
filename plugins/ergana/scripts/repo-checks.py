@@ -25,7 +25,8 @@ What Ergana is told goes through ergana-hook.py (fresh headers, DR-0059.D1): the
 results, durations, a count, a commit and its date; never a command, an output, a file name or a path. Each run of
 a commit's checks is sent by a detached process (report_repo_checks), so the commit never waits. At session start
 `probe` sends how many checks the default branch declares (report_repo_setup) while pack-install.py probes the rule
-packs, and prints one of the two answers, the packs' first. A failure is written to checks/report.log in the
+packs, and prints one of the two answers, the packs' first; with neither, when pack-install.py's probe says so, the
+offer of the demo video tool (demo-video/demo-video.py). A failure is written to checks/report.log in the
 plugin's data folder, never shown. Python 3.9, standard library only.
 """
 import hashlib
@@ -1385,6 +1386,8 @@ MAX_DURATION_MS = 90000
 REMOTE = re.compile(r"(?:https?|ssh|git)://[^/\s]+/\S+|(?:[\w.-]+@)?[\w.-]{2,}:(?!//)[^\s\\]+")
 #: The whole session-start report, from its first call: the pack probe's own limit.
 PROBE_SECONDS = 5
+#: pack-install.py probe's exit code when the demo video tool may be offered (it holds the same number).
+VIDEO_OFFER = 10
 SEND_SECONDS = 20
 MAX_LOG = 65536
 
@@ -1498,8 +1501,29 @@ def setup(raw, ends):
     return said if isinstance(said, str) and said.strip() else None
 
 
+def video_offer(raw, ends):
+    """The offer of the demo video tool for the session's folder, or None: demo-video.py decides, from files only, in
+    this process."""
+    left = ends - time.monotonic()
+    if left < 0.2:
+        return None
+    try:
+        cwd = json.loads(raw)["cwd"]
+        if not isinstance(cwd, str) or not os.path.isdir(cwd):
+            return None
+        path = script(os.path.join("demo-video", "demo-video.py"))
+        scope = {"__name__": "ergana_demo_video", "__file__": path}
+        with open(path, encoding="utf-8") as f:
+            exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
+        return scope["video_offer"](cwd, left)
+    except Exception as error:  # an offer never costs the session's start
+        log("video offer: %s: %s" % (type(error).__name__, error))
+        return None
+
+
 def probe(raw):
-    """The rule packs' probe and the checks' report at once; one of their answers is printed, the packs' first."""
+    """The rule packs' probe and the checks' report at once; one of their answers is printed, the packs' first. With
+    neither due, the demo video tool's offer."""
     ends = time.monotonic() + PROBE_SECONDS
     packs = None
     try:
@@ -1510,14 +1534,18 @@ def probe(raw):
     except OSError as error:
         log("pack probe: %s" % error)
     said = setup(raw, ends)
-    offered = ""
+    offered, video = "", False
     if packs:
         offered = packs.stdout.read().decode("utf-8", "replace")
-        packs.wait()
+        video = packs.wait() == VIDEO_OFFER
     if offered.strip():
         sys.stdout.write(offered)
     elif said:
         print(said)
+    elif video:
+        offer = video_offer(raw, ends)
+        if offer:
+            print(offer)
     return 0
 
 

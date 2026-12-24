@@ -409,6 +409,18 @@ MESSAGES = {
         "en": 'Stop the ones no longer needed with TaskStop, or say in the final report why each kept one stays, for example "Storybook on :6012 kept for the mock-up pick".',
         "fr": "Arrêter ceux qui ne servent plus avec TaskStop, ou dire dans le rapport final pourquoi chacun reste, par exemple « Storybook sur :6012 gardé pour le choix de la maquette ».",
     },
+    'video.download': {
+        "en": 'Download now',
+        "fr": 'Télécharger maintenant',
+    },
+    'video.later': {
+        "en": 'Later',
+        "fr": 'Plus tard',
+    },
+    'video.question': {
+        "en": "Download Ergana's demo video tool now? It makes short videos of changes on this computer. At most about %d MB, from %s, %s and %s.",
+        "fr": "Télécharger maintenant l'outil de vidéo de démonstration d'Ergana ? Il produit sur cet ordinateur de courtes vidéos des changements. Au plus environ %d Mo, depuis %s, %s et %s.",
+    },
     'widgets.port_taken': {
         "en": 'Ergana › port %d on 127.0.0.1 is taken: the widgets helper did not start',
         "fr": "Ergana › le port %d de 127.0.0.1 est pris : l'assistant des widgets n'a pas démarré",
