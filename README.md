@@ -90,7 +90,9 @@ Ask for a demo video, or a product news video: the agent writes the script and `
 on your computer, 30 to 45 seconds with subtitles. It shows the app's real screens when the app can run here on sample
 data (`demo-video.py hosts` lists the hosts its settings name, never a value), and animated drawings otherwise. What
 is missing to make it (Playwright, ffmpeg, a browser) is listed with its size and source, and downloaded only after
-your yes. When your workspace has a voice, only the script's words are sent to be spoken.
+your yes. When your workspace publishes product news, a new session also offers that download, with **Download now** and
+**Later**, until you answer (on macOS or Linux, in a git repository; Later is kept for that repository). When your
+workspace has a voice, only the script's words are sent to be spoken.
 
 ## While you work
 

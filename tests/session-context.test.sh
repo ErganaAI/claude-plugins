@@ -176,7 +176,9 @@ if LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$' "$kd/inbox/abc-3.key"; then echo "ok 
 
 # The count of the repository's checks (report_repo_setup) goes with the rule packs' probe, and at most one offer is
 # printed, the packs' first. A stub Ergana answers: $stub/packs, the rule packs on (a JSON list); $stub/slow, the
-# tools it sleeps on; a file $stub/old, a server that does not know report_repo_setup.
+# tools it sleeps on; a file $stub/old, a server that does not know report_repo_setup; $stub/news, what
+# plugin_settings says of product news (no file: an older server).
+export XDG_DATA_HOME="$tmp/xdg"  # where the demo video tool would be: never this machine's own
 stub="$tmp/stub"
 mkdir -p "$stub" "$tmp/nogh"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/nogh/gh"
@@ -210,6 +212,8 @@ class H(BaseHTTPRequestHandler):
         answer, error = {}, False
         if name == "plugin_settings":
             answer = {"rule_packs": json.loads(read("packs") or "[]")}
+            if read("news"):
+                answer["news"] = json.loads(read("news"))
         elif name == "report_pack_tools":
             answer = {"pack_install": "PACK OFFER"}
         elif name == "report_repo_setup":
@@ -261,7 +265,7 @@ published listed 'workspace = acme\ncheck.lint = ruff check {files}\ncheck.lint.
 # started <repo>: the hook's output against the stub; the calls it received are in $stub/calls
 started() {
   : >"$stub/calls"
-  printf '{"session_id":"abc-1","cwd":"%s"}' "$tmp/$1" |
+  printf '{"session_id":"abc-1","cwd":"%s","source":"%s"}' "$tmp/$1" "${2:-startup}" |
     ERGANA_AUTH_TEST=1 ERGANA_AUTH_KEYCHAIN=0 ERGANA_ORIGIN="http://127.0.0.1:$port" LANG=C \
       PATH="$tmp/nogh:$PATH" DISABLE_UPDATES=1 /bin/sh "$script"
 }
@@ -310,4 +314,49 @@ has slow-server-context "$out" 'GitHub: gh='
 hasnt slow-server-no-offer "$out" 'OFFER'
 has slow-server-asked-packs "$(calls)" report_pack_tools
 has slow-server-asked-setup "$(calls)" report_repo_setup
+rm "$stub/slow"
+
+# The demo video tool's offer (demo-video.py): with news.video_offer and no tool, one question, when neither other
+# offer is due; in a git checkout, until "Later" there.
+offer='its video tool is not installed'
+printf '[]' >"$stub/packs"
+hasnt video-setting-absent "$(started listed)" "$offer"
+printf '{"video_offer": false}' >"$stub/news"
+hasnt video-setting-off "$(started listed)" "$offer"
+printf '{"video_offer": true}' >"$stub/news"
+out=$(started listed)
+has video-offer-no-pack "$out" "$offer"
+count=$(printf '%s\n' "$out" | grep -c "$offer")
+if [ "$count" = 1 ]; then echo "ok   video-offer-once"; else echo "FAIL video-offer-once: $count"; failed=1; fi
+has video-offer-question "$out" 'from pypi.org, releases.astral.sh and cdn.playwright.dev.'
+has video-offer-labels "$out" '"Download now" first and "Later" second'
+has video-offer-github-line "$out" 'GitHub: gh='
+hasnt video-not-at-compaction "$(started listed compact)" "$offer"
+hasnt video-not-at-resume "$(started listed resume)" "$offer"
+has video-after-clear "$(started listed clear)" "$offer"
+out=$(started nolist)
+has video-after-setup-offer "$out" 'SETUP OFFER'
+hasnt video-not-with-setup-offer "$out" "$offer"
+printf '%s' "$pack" >"$stub/packs"
+out=$(started listed)
+has video-after-pack-offer "$out" 'PACK OFFER'
+hasnt video-not-with-pack-offer "$out" "$offer"
+printf '[]' >"$stub/packs"
+mkdir "$tmp/plain"
+hasnt video-outside-git "$(started plain)" "$offer"
+
+tool="$XDG_DATA_HOME/ergana/demo-video/$(python3 -I -c 'import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:12])' "$here/plugins/ergana/scripts/demo-video/requirements.txt")"
+mkdir -p "$tool/bin"
+: >"$tool/bin/python"
+hasnt video-tool-installed "$(started listed)" "$offer"
+rm -rf "$tool"
+
+published other 'workspace = acme\ncheck.lint = ruff check {files}\ncheck.lint.files = **/*.py\n'
+git -C "$tmp/listed" worktree add -q "$tmp/linked" -b linked
+has video-before-later "$(started linked)" "$offer"
+(cd "$tmp/listed" && python3 -I "$here/plugins/ergana/scripts/demo-video/demo-video.py" later >/dev/null)
+hasnt video-after-later "$(started listed)" "$offer"
+hasnt video-after-later-worktree "$(started linked)" "$offer"
+has video-later-elsewhere "$(started other)" "$offer"
 exit $failed

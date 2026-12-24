@@ -5,6 +5,9 @@ SHA-256>/`: a virtual environment made by uv with the pinned, hashed packages (P
 carries ffmpeg), and the tool's own browser when the machine has none that starts. Nothing is written elsewhere and
 nothing is downloaded outside `install()`.
 
+`to_offer` says whether a session start offers that download, from files and git alone; `later` keeps the person's
+"Later" in the checkout's git folder.
+
 `check`, `offer` and `install` return (exit code, lines to print), or (exit code, one line saying what failed). An
 expected failure is a `Failure` value, never an exception (DR-0432.D1). Loaded by its path, as packs.py is. Python 3.9,
 standard library only.
@@ -28,6 +31,11 @@ PYTHON = ">=3.10"
 OK, FAILED, MISSING = 0, 1, 5
 OWN_VARIABLE = "ERGANA_DEMO_BROWSER"
 ENVIRONMENT = re.compile(r"[0-9a-f]{12}")
+#: In the checkout's git folder, shared by its worktrees: the person answered "Later" to the offer (DR-0312.D1).
+LATER = "info/ergana-video-later"
+#: Variables that would point git at another repository than the folder's.
+REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 PYPI, PYTHON_FROM, BROWSER_FROM = "https://pypi.org", "https://releases.astral.sh", "https://cdn.playwright.dev"
 #: Download sizes in MB of the pinned versions, for the offer: (uv, the packages, the browser).
 SIZES = {("Darwin", "arm64"): (15, 72, 107), ("Darwin", "x86_64"): (18, 78, 113),
@@ -317,6 +325,52 @@ def offer():
         return MISSING, lines + ["There is nothing to download that would repair this."]
     return MISSING, lines + ["install --yes would download, into %s:" % tool_folder()] + \
         ["- " + item for item in items] + ["Nothing was downloaded."]
+
+
+def later_marker(folder, seconds=10):
+    """Where "Later" is kept for the checkout that holds `folder`, None outside a git checkout, or a Failure when git
+    fails otherwise. Only git runs."""
+    env = {k: v for k, v in os.environ.items() if k not in REDIRECTS}
+    env["LC_ALL"] = "C"  # its messages are read below
+    # No --path-format: git before 2.31 does not know it. A relative path is relative to `folder`.
+    found = run(["git", "-C", folder, "rev-parse", "--show-toplevel", "--git-path", LATER], seconds, env=env)
+    lines = found.out.splitlines()
+    if found.code == 0 and len(lines) == 2:
+        return os.path.join(os.path.abspath(folder), lines[1])
+    if "not a git repository" in found.err or "must be run in a work tree" in found.err:
+        return None
+    return Failure("git cannot tell this checkout: " + said(found), FAILED)
+
+
+def to_offer(folder, seconds):
+    """The most `install --yes` could download here, in MB, and from where, when a session in `folder` offers it: macOS
+    or Linux, a git checkout with no "Later", the environment's python not there. None otherwise, or the Failure of
+    git. It reads files and runs git: no program of the tool."""
+    system = platform.system()
+    if system not in ("Darwin", "Linux") or os.path.isfile(python_of(environment())):
+        return None
+    marker = later_marker(folder, seconds)
+    if isinstance(marker, Failure):
+        return marker
+    if not marker or os.path.lexists(marker):
+        return None
+    sizes = SIZES.get((system, platform.machine()), SIZES[("Linux", "x86_64")])
+    return sum(sizes) + PYTHON_MB, [url.split("://", 1)[1] for url in (PYPI, PYTHON_FROM, BROWSER_FROM)]
+
+
+def later(folder):
+    marker = later_marker(folder)
+    if isinstance(marker, Failure):
+        return marker.code, marker.message
+    if not marker:
+        return FAILED, "not in a git checkout: nothing to keep"
+    try:
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        with open(marker, "w"):
+            pass
+    except OSError as error:
+        return FAILED, "cannot write %s: %s" % (marker, error)
+    return OK, ["The video tool's download is not offered again in this repository."]
 
 
 def get_uv(work):

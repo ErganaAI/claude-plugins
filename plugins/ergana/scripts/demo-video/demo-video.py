@@ -4,6 +4,7 @@
     python3 -I demo-video.py check            what is there and what is missing (exit 0 when all is there, 5 otherwise)
     python3 -I demo-video.py install          what would be downloaded, how big and from where; downloads nothing
     python3 -I demo-video.py install --yes    downloads it, with the person's yes
+    python3 -I demo-video.py later            no download offered again at session start in this repository
     python3 -I demo-video.py hosts            the hosts the app's settings name, local or not (hosts.py)
     python3 -I demo-video.py make <script.json> <out.mp4> [--voice <file>]    the video of a script (board.py says
                                               its shape), spoken by the narration command in <file> (voice.py)
@@ -13,15 +14,17 @@ argument or a variable. Without it, or when it is "off", the video is silent. `m
 <out.mp4>.txt (the transcript), <out.mp4>.png (its title frame) and <out.mp4>.sheet.png (one frame per phrase, to look
 at before it is sent). Exit 0: made; 2: usage, or the script is refused; 3: made silent although a voice was asked,
 with why; 4: the voice's link is refused; 5: a program is missing; 1: anything else. Each failure is one line on
-stderr. programs.py beside it holds the install, make.py the making. Python 3.9, standard library only.
+stderr. programs.py beside it holds the install, make.py the making. `video_offer` is the session start's offer of the
+download, which repo-checks.py loads. Python 3.9, standard library only.
 """
 import json
 import os
+import shlex
 import signal
 import stat
 import sys
 
-USAGE = "usage: demo-video.py check | install [--yes] | hosts | make <script.json> <out.mp4> [--voice <file>]"
+USAGE = "usage: demo-video.py check | install [--yes] | later | hosts | make <script.json> <out.mp4> [--voice <file>]"
 HERE = os.path.dirname(os.path.realpath(__file__))
 OLD_VOICE = "ERGANA_NARRATION_COMMAND"  # no longer read; nothing inherits it
 MOST_VOICE = 8192
@@ -43,6 +46,28 @@ def stopped(number, frame):
 def fail(message, code):
     sys.stderr.write("demo-video: %s\n" % " ".join(message.split()))
     return code
+
+
+def video_offer(folder, seconds):
+    """(what a session start in `folder` tells the agent to offer the download, or None; why git could not say, or
+    None). It decides from files and git alone (programs.py's to_offer) and downloads nothing."""
+    programs = load("programs.py")
+    found = programs["to_offer"](folder, seconds)
+    if isinstance(found, programs["Failure"]):
+        return None, found.message
+    if not found:
+        return None, None
+    most, sources = found
+    say = load(os.path.join("..", "texts.py"))["say"]
+    tool = "python3 -I %s" % shlex.quote(os.path.join(HERE, "demo-video.py"))
+    question, now, later = say("video.question") % ((most,) + tuple(sources)), say("video.download"), say("video.later")
+    text = ('Ergana can make demo videos of changes, and its video tool is not installed on this computer. Ask the '
+            'person with AskUserQuestion this exact question: "%s", with exactly two options, "%s" first and "%s" '
+            'second. On "%s", run `%s install`, which lists what will be downloaded, show that list, then run '
+            '`%s install --yes` (allow it 10 minutes). On "%s", or any other no, run `%s later` (the offer is not '
+            'repeated in this repository). With no answer, download nothing and run nothing.'
+            % (question, now, later, now, tool, tool, later, tool))
+    return text, None
 
 
 def take_voice(path):
@@ -125,7 +150,7 @@ def make(script, out, voice):
 def main(argv):
     os.environ.pop(OLD_VOICE, None)  # before any other program starts
     making = argv[:1] == ["make"] and (len(argv) == 3 or len(argv) == 5 and argv[3] == "--voice")
-    if not making and argv not in (["check"], ["hosts"], ["install"], ["install", "--yes"]):
+    if not making and argv not in (["check"], ["later"], ["hosts"], ["install"], ["install", "--yes"]):
         return fail(USAGE, 2)
     if os.name != "posix":
         return fail("this tool runs on macOS and Linux only", 5)
@@ -136,6 +161,8 @@ def main(argv):
         programs = load("programs.py")
         if argv == ["hosts"]:
             code, lines = load("hosts.py")["hosts"](load("board.py")["repository"](os.getcwd()), dict(os.environ))
+        elif argv == ["later"]:
+            code, lines = programs["later"](os.getcwd())
         elif argv == ["check"]:
             code, lines = programs["check"]()
         elif argv == ["install"]:
