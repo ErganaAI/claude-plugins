@@ -69,7 +69,8 @@ FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
 #: A commit of this session, in its record: the HEAD it made and its checkout.
 MADE = re.compile(r"\+([0-9a-f]{40,64}) (/.*)")
-QUIET = re.compile(r"\scommit\s(?:[^;&|\n]*\s)?(?:-[a-zA-Z]*q[a-zA-Z]*|--quiet)\b")
+#: A commit whose answer does not reach the hook whole: `-q`, a pipe (not `||`) or a file, quoted text taken out.
+SILENT = re.compile(r"\bcommit\b(?:[^;&|>\n]|\d?>&\d)*?(?:\s(?:-[a-zA-Z]*q[a-zA-Z]*|--quiet)\b|\|(?!\|)|&?>(?!&))")
 #: A stop looks closely at this many other worktrees at most, and leaves one with nothing to ask alone this long.
 LOOKED_AT = 3
 LATER_SECONDS = 300
@@ -336,44 +337,43 @@ def commit_file(sid, tool_use):
 
 
 def committing(hook, sid):
-    """Before a `git commit` whose folder can be read: its checkout and HEAD, for `committed`."""
+    """Before a `git commit` whose folder can be read (repo-checks.py's reading of a command line): "<HEAD> <path>" of
+    each checkout it commits in, for `committed`."""
     tool_use, tool_input = hook.get("tool_use_id"), hook.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not (hook.get("tool_name") == "Bash" and isinstance(command, str) and "commit" in command
             and isinstance(tool_use, str) and ID.fullmatch(tool_use)) or tool_input.get("run_in_background") is True:
         return
-    found = load("ergana-hook.py")["classify_shell"](command, hook.get("cwd"))
-    top = top_of(found[1]) if found and found[0] == "commit" and os.path.isdir(found[1]) else None
-    head = head_of(top) if top and "\n" not in top else None
-    if head is None:
-        return
-    try:
-        os.makedirs(calls(sid), mode=0o700, exist_ok=True)
-        fd = os.open(commit_file(sid, tool_use), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(head[0] + " " + top)
-    except OSError:
-        pass
+    folders = {one["folder"] for one in load("repo-checks.py")["commits"](command, hook.get("cwd"))}
+    tops = {top_of(folder) for folder in folders if folder and os.path.isdir(folder)}
+    heads = [(head_of(top), top) for top in sorted(filter(None, tops)) if "\n" not in top]
+    if any(head for head, _ in heads):
+        write(os.path.join("own", sid + ".calls"), tool_use + ".commit",
+              "\n".join("%s %s" % (head[0], top) for head, top in heads if head))
 
 
 def committed(hook, sid):
-    """After it: the HEAD it made, when the call succeeded, HEAD moved and git's answer names that commit (or was asked
-    to be quiet): another session's commit meanwhile is not this one's. Any doubt keeps nothing."""
+    """After it: the HEAD it made, when HEAD moved and git's answer names that commit ("[branch 1a2b3c4] ..."), or when
+    the call succeeded and the commit was quiet, piped or redirected, so that nothing names it: another session's
+    commit meanwhile is not this one's. Any doubt keeps nothing."""
     tool_use = hook.get("tool_use_id")
     if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
         return
-    was, _, top = kept("own", sid + ".calls", tool_use + ".commit").partition(" ")
-    if not top:
+    before = kept("own", sid + ".calls", tool_use + ".commit")
+    if not before:
         return
     try:
         os.remove(commit_file(sid, tool_use))
     except OSError:
         return
-    now = head_of(top) if hook.get("hook_event_name") != "PostToolUseFailure" else None
     command = (hook.get("tool_input") or {}).get("command")
-    if now is not None and now[0] != was and (now[0][:7] in json.dumps(hook.get("tool_response"))
-                                              or (isinstance(command, str) and QUIET.search(command))):
-        mark(sid, [top, "+%s %s" % (now[0], top)])
+    silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
+        and SILENT.search(load("ergana-hook.py")["unquoted"](command)) is not None
+    said = json.dumps([hook.get("tool_response"), hook.get("error")])  # `error`: a failed call's output
+    for was, _, top in (line.partition(" ") for line in before.split("\n")):
+        now = head_of(top)
+        if now is not None and now[0] != was and (silent or re.search(r"\[[^\]]* %s[0-9a-f]*\]" % now[0][:7], said)):
+            mark(sid, [top, "+%s %s" % (now[0], top)])
 
 
 def post(hook, sid):
@@ -514,8 +514,9 @@ def unjudged(sid, own, until, hook, landing=False):
     else works there; it is on a branch of its own; it holds something to check. Another repository, or another clone of
     this one, is never read: neither its work nor its git config (fsmonitor, filters) is this session's folder's.
     `state`: "checked" (a check of this very state was sent or cleared), "asked" (a stop was refused for it, or a check
-    begun) or "". `landing`, for a stop: only those pushed, without which nothing lands, LOOKED_AT at most, and none
-    left alone since less than LATER_SECONDS (`leave`). `hook` is ergana-hook.py's names."""
+    begun) or "". `landing`, for a stop: only those pushed, without which nothing lands, LOOKED_AT at most, those
+    never asked about then the least recently asked first, and none left alone since less than LATER_SECONDS (`leave`).
+    `hook` is ergana-hook.py's names."""
     from concurrent.futures import ThreadPoolExecutor  # here only: 13 ms, and `pre` runs before every command
 
     commits = {top: sha for top, sha in made(sid).items()
@@ -534,7 +535,9 @@ def unjudged(sid, own, until, hook, landing=False):
 
     with ThreadPoolExecutor(8) as pool:
         near = each(lambda item: worktree_of(item, common, until, hook, landing), commits.items())
-        return each(lambda found: with_state(sid, found, until, hook), near[:LOOKED_AT] if landing else near)
+        if landing:
+            near = sorted(near, key=lambda found: left_at(sid, found["top"]))[:LOOKED_AT]
+        return each(lambda found: with_state(sid, found, until, hook), near)
 
 
 def common_dir(top, until, hook):
@@ -590,18 +593,23 @@ def later_name(sid, top):
     return "%s.%s.later" % (sid, hashlib.sha256(top.encode("utf-8", "surrogateescape")).hexdigest()[:16])
 
 
-def leave(sid, found):
-    """Nothing to ask of this worktree for now: the next stops look at others, until LATER_SECONDS pass or this session
-    commits there again."""
-    write("due", later_name(sid, found["top"]), found["sha"])
+def leave(sid, found, alone=True):
+    """Nothing to check in this worktree, or checked or refused already: the next stops look at others, until
+    LATER_SECONDS pass or this session commits there again. Not `alone`: Ergana said it is not due, which a pull request
+    marked ready changes with no commit, so it is asked about again, after those asked about longer ago."""
+    write("due", later_name(sid, found["top"]), found["sha"] if alone else "asked")
+
+
+def left_at(sid, top):
+    """When `leave` was last said of this worktree; 0 for never."""
+    try:
+        return os.stat(os.path.join(data(), "due", later_name(sid, top))).st_mtime
+    except OSError:
+        return 0
 
 
 def kept_lately(sid, top, sha):
-    try:
-        age = time.time() - os.stat(os.path.join(data(), "due", later_name(sid, top))).st_mtime
-    except OSError:
-        return False
-    return 0 <= age < LATER_SECONDS and kept("due", later_name(sid, top)) == sha
+    return 0 <= time.time() - left_at(sid, top) < LATER_SECONDS and kept("due", later_name(sid, top)) == sha
 
 
 def refuse(sid, found):

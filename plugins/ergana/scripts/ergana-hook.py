@@ -594,8 +594,7 @@ def stop_facts(arguments, hook, until):
 
 def ask_elsewhere(sid, cwd, deadline, until, call):
     """at_stop=elsewhere: `call` (the arguments to Ergana's answer) for each worktree still to check (own-work.py
-    unjudged), a stop never refused twice at a state, until one is refused. One with nothing to ask is left alone for a
-    few minutes."""
+    unjudged), a stop never refused twice at a state, until one is refused."""
     work = load("own-work.py")
     own = checkout_of(cwd, until) if isinstance(cwd, str) and os.path.isabs(cwd) else None
     if own is not None and work["takes"]("check_done", sid, cwd):
@@ -610,7 +609,7 @@ def ask_elsewhere(sid, cwd, deadline, until, call):
                 if work["refuse"](sid, found):
                     return answer
             else:
-                work["leave"](sid, found)
+                work["leave"](sid, found, alone=answer is None)
     return '{"through":true}'
 
 

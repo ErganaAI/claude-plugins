@@ -370,8 +370,7 @@ quiet("a worktree never pushed")
 bash("git -C %s push -q origin sub" % work)
 bash("cd %s && ls" % theirs, background=True)
 quiet("the worktree is not due, and another session's, only read, is not asked about", through, 1)
-quiet("not due a moment ago, same state", refuse, 1)
-later()
+quiet("not due a moment ago, same state: asked again, it may have become due", through, 2)
 srv.calls.clear()
 check("clean: not due: nothing kept", os.listdir(os.path.join(DATA, "refused")) == [] and cleared_files() == [])
 for name, answer in (("the server fails", lambda body: (500, {"error": "boom"})),
@@ -450,8 +449,16 @@ for path in many:
 branches = lambda: [c["params"]["arguments"]["branch"] for c in asked(srv)]  # noqa: E731
 quiet("five worktrees: three at one stop", through, 3)
 check("clean: the latest commits first", branches() == ["many4", "many3", "many2"], branches())
-quiet("the others at the next stop", through, 5)
-quiet("and none again for a few minutes", through, 5)
+quiet("the others first at the next stop", through, 6)
+check("clean: then the one asked about longest ago", branches()[3:] == ["many1", "many0", "many4"], branches())
+os.makedirs(os.path.join(DATA, "sent"), exist_ok=True)
+for path in many[:4]:
+    key = subprocess.run(["sh", FP, "--key", path], capture_output=True, text=True).stdout.strip()
+    with open(os.path.join(DATA, "sent", "s1.%s.record_check" % key), "w") as f:
+        f.write(fp_of(path) + "\n")
+srv.calls.clear()
+quiet("three already checked", through, 0)
+quiet("they are left alone: the next stop asks about the last one", through, 1)
 later()
 srv.calls.clear()
 srv.answer = lambda body: (time.sleep(20), (200, tool_answer({"through": False})))[1]
