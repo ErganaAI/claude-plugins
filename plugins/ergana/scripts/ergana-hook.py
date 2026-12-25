@@ -34,8 +34,8 @@ once Ergana has not refused, and also when Ergana is slow or unreachable: the wa
 20 s, and its failure becomes one line beside the checks' answer. A machine not signed in runs none.
 
 A push after a commit on the same line (#276): the commit is sent as above and, at the same time, plugin_settings is asked
-for the pushed checkout's packs. With one on, the push gets its own before_edit and the checks run on what it changes and
-on the files the commits are about to take (line_packs). A line that may change files before the commit cannot be judged
+for the pushed checkout's packs, whose answer is not waited for much longer than the commit's. With one on, the push gets its own before_edit and the checks run on what it changes and
+on the files the commits are about to take (line_packs). A line with anything but known commands (repo-checks.py) cannot be judged
 beforehand: it goes through, Enforced or not, and one line says so (DR-0405.D1: only a check that finishes and fails refuses).
 
 Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
@@ -327,6 +327,10 @@ PACK_PART = 200
 #: Seconds the push gives plugin_settings to learn the packs on and where they apply: a cold start of the server
 #: fits; the headers are the ones before_edit is sent with, made once (a token renewal is in their own budget).
 PACK_SETTINGS_SECONDS = 12
+#: On a commit and a push on one line, the packs are asked for with the commit: the seconds they may take after its answer,
+#: and in all when the commit is not one Ergana is told of.
+PACK_LATE_SECONDS = 1
+PACK_ALONE_SECONDS = 3
 #: On a commit and a push on one line, the seconds from the hook's start the packs' part may take when the repository has
 #: checks of its own, which run after it.
 PACK_BEFORE_CHECKS = 60
@@ -436,7 +440,7 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
     if not isinstance(found, dict):
         found = {"results": [], "notes": ["not_run"]}
     lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped"),
-             "unparsed": say("hook.pack_files_unparsed")}
+             "unparsed": say("hook.pack_files_unparsed"), "partly": say("hook.pack_line_partly")}
     shown = [lines[n] for n in found.get("notes", []) if n in lines]
     # a file a check could not lint (a parse error, one the type checker cannot find): named with ESLint's reason
     unchecked = found.get("unchecked")
@@ -533,7 +537,7 @@ def with_lines(text, lines):
 
 def line_pushes(line, base, checks, until):
     """The checkouts a line with a commit before a push pushes: {"top", "branch", "origin", "commits", those the pushes
-    take there}. The session's own, with "top" None, stands for the pushes whose folder the text does not tell."""
+    take there, "sure", whether the text tells them}. The session's own, with "top" None, stands for the pushes whose folder the text does not tell."""
     out = {}
     for push in line["pushes"]:
         folder = push["folder"]
@@ -542,10 +546,14 @@ def line_pushes(line, base, checks, until):
         if there is None:
             own = checkout_of(os.environ.get("CLAUDE_PROJECT_DIR") or base, until)
             repo = own[2] if own else None
-        one = out.setdefault(top, {"top": top, "branch": branch, "origin": repo, "commits": []})
+        one = out.setdefault(top, {"top": top, "branch": branch, "origin": repo, "commits": [], "sure": True})
         exists = lambda name: git(top, ["show-ref", "--verify", "refs/heads/" + name], until) is not None
-        if top and push["commits"] and checks["carries"](push, branch, exists):
-            one["commits"] = push["commits"]  # a later push has the commits before it too
+        if top and push["commits"]:
+            takes = checks["carries"](push, branch, exists) if push["sure"] else None
+            if takes is None:
+                one["sure"] = False
+            elif takes:
+                one["commits"] = push["commits"]  # a later push has the commits before it too
     return list(out.values())
 
 
@@ -559,30 +567,39 @@ def learn_packs(pushes, url, headers, arguments):
         def learn(one=one, asked=asked):
             one["packs"] = packs_on(url, headers, asked, PACK_SETTINGS_SECONDS)
         one["packs"], one["learning"] = None, threading.Thread(target=learn, daemon=True)
-        one["until"] = time.monotonic() + PACK_SETTINGS_SECONDS
+        one["started"] = time.monotonic()
         one["learning"].start()
 
 
 def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, version, here, cwd, deadline, start):
     """The commit's answer with the rule packs' checks of the pushes after it (learn_packs came first): (text, failure).
     No pack on: both as they came. A push that cannot be judged beforehand goes through with one line; "plain", a push this
-    hook judged before it read the whole line, still gets the checks of what is already there."""
+    hook judged before it read the whole line, still gets the checks of what is already there. Packs not learned by the time
+    the commit is answered: no pack is known to be on, and the line goes through as a commit alone does, with no more wait."""
     global HELD
     url, headers = call
+    if failure:  # its line says already that Ergana did not answer
+        return text, failure
+    answered = time.monotonic()
     for one in pushes:
-        one["learning"].join(max(min(one["until"], deadline - MIN_LEFT) - time.monotonic(), 0))
+        ends = one["started"] + (PACK_SETTINGS_SECONDS if one.get("plain") else 0 if text else PACK_ALONE_SECONDS)
+        one["learning"].join(max(min(max(ends, answered + PACK_LATE_SECONDS), deadline - MIN_LEFT) - time.monotonic(), 0))
         packs, top = one["packs"], one["top"]
         if packs == []:
             continue
-        if packs is None or top is None:
-            if packs:
-                text = with_lines(text, [say("hook.pack_line_partly")])
-            elif not failure:  # else its line says already that Ergana did not answer
+        if packs is None:
+            if one.get("plain"):
                 text = with_lines(text, [say("hook.pack_check_not_run")])
+            else:
+                print("ergana: the rule packs on were not learned in time, so this push is not checked", file=sys.stderr)
+            continue
+        if top is None:
+            text = with_lines(text, [say("hook.pack_line_partly")])
             continue
         folder = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
         until = min(deadline, start + PACK_BEFORE_CHECKS) if checks["own_checkouts"](folder, folder) else deadline
-        also, whole = checks["committed"](os.path.realpath(top), one["commits"], min(time.monotonic() + 10, until - 5))
+        also, whole = checks["committed"](os.path.realpath(top), one["commits"], min(time.monotonic() + 10, until - 5)) \
+            if one["sure"] else ((), False)
         folders = projects_of(top, here, packs, also, whole)
         if not folders:
             if folders is None:
@@ -594,7 +611,7 @@ def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, versio
         HELD = True
         try:
             answer = ask("before_edit", url, headers, given, hook, sid, version, None, top, here, cwd, until, start,
-                         commit_wait())
+                         commit_wait() - (time.monotonic() - start))  # both questions in the wait of one
             if denies(answer):
                 return answer, None
             try:
@@ -623,9 +640,7 @@ def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, versio
             HELD = False
         if denies(text):
             return text, None
-    if failure and text:
-        return with_lines(text, [failure]), None
-    return text, failure
+    return text, None
 
 
 def edited_checkout(arguments, sid, until):

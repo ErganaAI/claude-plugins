@@ -243,8 +243,9 @@ workspace has a voice, only the script's words are sent to be spoken.
   is denied. New lines: `Ergana › a rule pack check could not run` and `Ergana › rule pack checks cover the first 2,000
   changed files only`, besides the server's refusal and time-limit lines.
 - A push after a commit on the same command line (`git commit ... && git push`) gets those checks too, on what it changes
-  and on the files the commit is about to take. When something else on the line may change files before the commit (a
-  program, a redirection to a file), the checks cannot run first: the push goes through, whether the pack is Enforced or
+  and on the files the commit is about to take. When the line holds anything that may change what is pushed (a program, a
+  redirection to a file, a file moved or removed, a dry run, a `||`), or the repository has a
+  `pre-commit` or `post-commit` git hook, the checks cannot run first: the push goes through, whether the pack is Enforced or
   Advisory, with the line `Ergana › the rule packs could not fully check this push: commit and push in two separate
   commands to get the full check`. With no rule pack on, nothing changes.
 - From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after

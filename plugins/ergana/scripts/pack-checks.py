@@ -964,6 +964,11 @@ def git(top, args, timeout=20):
 def base_of(top):
     """The commit the push starts from: the merge-base of HEAD with the upstream branch, else with the default branch.
     None when there is none."""
+    return start_of(top)[1]
+
+
+def start_of(top):
+    """(the ref base_of compares HEAD with, the commit it gives), or (None, None)."""
     ref = git(top, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     refs = [ref.decode().strip()] if ref and ref.strip() else []
     if not refs:
@@ -972,8 +977,8 @@ def base_of(top):
     for r in refs:
         found = git(top, ["merge-base", r, "HEAD"])
         if found and found.strip():
-            return found.decode().strip()
-    return None
+            return r, found.decode().strip()
+    return None, None
 
 
 def ignored(name):
@@ -1106,6 +1111,39 @@ def with_also(top, files, also):
     """`files` and those of `also` (repo-relative) that are there to check, sorted."""
     more = [n for n in also if isinstance(n, str) and not ignored(n) and os.path.isfile(os.path.join(top, n))]
     return sorted(set(files) | set(more))
+
+
+def names_in(top, args, ends):
+    """The set of names git prints with `-z`, or None when it fails or runs out of time."""
+    told = git_within(top, args, ends)
+    return None if told is None or told[0] != 0 else {n for n in told[1].split("\0") if n}
+
+
+def once_committed(top, ref, base, files, also, ends):
+    """The files the push will change once those of `also` are committed, or None when that cannot be told from here: a new
+    file beside a deleted one may be a rename, which git sees only once it is committed."""
+    if base is None:
+        return with_also(top, files, also)
+    branch = git_within(top, ["symbolic-ref", "--short", "HEAD"], ends)
+    if branch is None or (branch[0] == 0 and branch[1].strip() == ref):
+        return files if branch else None  # the branch is its own start (no remote yet): a push of it has nothing to compare
+    gone = {n for n in also if not os.path.lexists(os.path.join(top, n))}
+    held = names_in(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"], ends)
+    differs = names_in(top, ["diff", "--name-only", "-z", "--no-renames", "--no-relative", base], ends)
+    if held is None or differs is None:
+        return None
+    new = set(also) - gone - held
+    if new and not gone:
+        for start in (base, trunk_base(top, base, ends)):
+            before = names_in(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", start, "HEAD"], ends) \
+                if start else set()
+            if before is None:
+                return None
+            gone |= before
+    if new and gone:
+        return None
+    # a file the commit brings back to what the base holds is no longer the push's
+    return [n for n in with_also(top, files, also) if n not in also or n in new or n in differs and n not in gone]
 
 
 def project_folders(top, packs, also=(), whole=True):
@@ -1892,9 +1930,13 @@ def run_all(payload):
         return {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
-    base = base_of(top)
-    also = payload.get("also") if isinstance(payload.get("also"), list) else []
-    files = with_also(top, changed_files(top, base), also)
+    ref, base = start_of(top)
+    also = [n for n in payload["also"] if isinstance(n, str)] if isinstance(payload.get("also"), list) else []
+    files = changed_files(top, base)
+    if also:
+        files = once_committed(top, ref, base, files, also, min(deadline, time.monotonic() + 10))
+        if files is None:
+            return {"results": [], "time_budget_exhausted": False, "notes": ["partly"]}
     known = {}
     home = {f: nearest_project(top, f, known) for f in files}
     if len(files) > MAX_FILES:
