@@ -424,6 +424,11 @@ def counting(got):
     return got.status == 200 and got.json == {"machine": MACHINE, "counting": {}}
 
 
+def shows(got, workspace):
+    """The script's own answer: a request whose time is over, or whose ticket could not be checked, is a 200 too."""
+    return got.status == 200 and isinstance(got.json, dict) and got.json.get("label") == "FIGURES of " + workspace
+
+
 # ---- the risky part first (sections 3 and 5): whose page, whose ticket, whose script
 
 @group
@@ -749,7 +754,8 @@ def asks_at_once():
         t.join()
     most = most_at_once(spans(w) + calls)
     check("twelve tickets at once: at most 4 sign-ins and calls at the same time", most == 4, most)
-    check("and all of them are answered, each in its turn", [g.status for g in got] == [200] * 12, got)
+    check("and all of them get their figures, each in its turn",
+          len(got) == 12 and all(any(shows(g, slug) for g in got) for slug in slugs), got)
     order = [line.split()[1] for line in w.asked()]
     check("in the order of arrival", len(order) == 12 and all(abs(i - slugs.index(s)) < 4 for i, s in enumerate(order)), order)
 
@@ -765,8 +771,11 @@ def asks_at_once():
     time.sleep(1)
     check("the fifth waits its turn", len(w.asked()) == before + 4, w.asked()[before:])
     write(os.path.join(w.home, "go"), "")
-    check("a page that stayed gets its answer", Answer(stays).status == 200, w.did())
-    check("and so do the four", [Answer(s).status for s in holding] == [200] * 4, w.did())
+    # How long each took from here tells why one has no figures (#292): at its time, or at once, its check having failed.
+    got = Answer(stays)
+    check("a page that stayed gets its figures", shows(got, "stays"), (got, w.did()))
+    got = [Answer(s) for s in holding]
+    check("and so do the four", all(shows(g, "acme") for g in got), (got, w.did()))
     time.sleep(0.5)
     check("a check nobody waits for any more is not started", [l.split()[1] for l in w.asked()[before + 4:]] == ["stays"]
           and len(w.ergana.calls) == calls + 5, (w.asked()[before:], w.did()))
@@ -783,8 +792,8 @@ def asks_at_once():
     time.sleep(1)
     check("a sign-in under way when its page leaves ends by itself, and nothing starts after it",
           spans(w)[-1][1] == -1 and len(w.ergana.calls) == calls and len(w.log()) == scripts, (spans(w)[done:], w.did()))
-    check("its place is free again", [g.status for g in w.together(*[lambda v=w.ticket(): w.figures(v) for _ in range(5)])]
-          == [200] * 5, w.did())
+    got = w.together(*[lambda v=w.ticket(): w.figures(v) for _ in range(5)])
+    check("its place is free again", all(shows(g, "acme") for g in got), (got, w.did()))
 
     # Its eight seconds go on while it waits.
     w = World("asks-late", answer=1.2, sign_in=14)
