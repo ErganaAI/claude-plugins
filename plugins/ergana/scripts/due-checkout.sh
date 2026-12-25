@@ -31,7 +31,7 @@ if [ "$mode" = of ] || [ "$mode" = begin ]; then
   if [ -z "$began" ] || ! kept "$began"; then
     if ! { [ -n "$file" ] && kept "$file"; }; then
       path=
-      [ "$mode" = begin ] && [ -n "$file" ] && grep -q '^+/' "$data/own/$session" 2>/dev/null &&
+      [ "$mode" = begin ] && [ -n "$file" ] && grep -q '^+[0-9a-f]' "$data/own/$session" 2>/dev/null &&
         "$here/fingerprint.sh" --empty "$folder" &&
         path=$(python3 -I "$here/own-work.py" unjudged "$session" "$folder" 2>/dev/null)
       [ -n "$path" ] || path=$folder

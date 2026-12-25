@@ -25,10 +25,10 @@ git rev-parse --verify -q HEAD >/dev/null 2>&1 || exit 0
 here=$(cd "$(dirname "$0")" && pwd)
 clean=
 if "$here/fingerprint.sh" --empty .; then
-  # Nothing to check here. A session whose own calls were seen changing another checkout (own-work.py's "+" lines: a
+  # Nothing to check here. A session that committed in another checkout (own-work.py's "+<HEAD> <path>" lines: a
   # subagent's worktree, server#3737) is asked about that one; any other stop ends here, as before.
   top=$(git rev-parse --show-toplevel 2>/dev/null)
-  grep '^+/' "${CLAUDE_PLUGIN_DATA:-/nonexistent}/own/$session" 2>/dev/null | grep -Fxvq -- "+$top" || exit 0
+  sed -n 's/^+[0-9a-f]* //p' "${CLAUDE_PLUGIN_DATA:-/nonexistent}/own/$session" 2>/dev/null | grep -Fxvq -- "$top" || exit 0
   clean=1
 fi
 # No workspace signed in for this repository on this machine (none linked, or a .ergana not signed in): no
@@ -64,9 +64,9 @@ refuse() {
   fi
 }
 if [ -n "$clean" ]; then
-  # Refused only on Ergana's own word, once per state of that checkout (ergana-hook.py at_stop=elsewhere): with no
+  # Refused only on Ergana's own word, once per state of that checkout, within 6 s (ergana-hook.py at_stop=elsewhere): with no
   # answer, no python3 or an older Ergana, the stop goes through, as before.
-  verdict=$(printf '%s' "$input" | python3 -I "$here/ergana-hook.py" check_done 9 at_stop=elsewhere 2>/dev/null)
+  verdict=$(printf '%s' "$input" | python3 -I "$here/ergana-hook.py" check_done 7 at_stop=elsewhere 2>/dev/null)
   [ "$verdict" != '{"through":false}' ] || refuse
   exit 0
 fi

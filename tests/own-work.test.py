@@ -210,19 +210,46 @@ def started(sid, cwd, source="startup"):
         f.write(fp)
 
 
-started("s21", mine)
-bash("d=../other; git -C $d log -1; (cd $d && ls)", sid="s21")
-found = listed(sid="s21")
+def through_a_variable(sid, change=None):
+    """What the record says of `mine` after `change`, run on it from outside with its folder in a variable."""
+    git(mine, "config", "user.name", "t")
+    git(mine, "config", "user.email", "t@t")
+    started(sid, mine)
+    bash("n=mine; d=../$n; %s" % change, sid=sid, cwd=outside)
+    return listed(sid=sid)[0]
+
+
+git(mine, "add", "-A")
+git(mine, "commit", "-qm", "all before")
+with open(os.path.join(mine, "a.txt"), "a") as f:
+    f.write("an edit from before the session\n")
+found = through_a_variable("v23", "git -C $d fetch -q origin; git -C $d log -1")
+check("reads and a fetch by variable leave it as it started", found.get("changed") is False, found)
+found = through_a_variable("v24", "git -C $d push -q origin HEAD:pushed-alone")
+check("a push alone by variable is not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v25", "git -C $d commit -qam 'edits from before'")
+check("a commit of edits from before is not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v26", "echo x > $d/r.txt; git -C $d add r.txt; git -C $d commit -qm r; "
+                                  "git -C $d revert --no-edit HEAD")
+check("a commit and its revert are not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v27", "echo x > $d/r.txt; rm $d/r.txt")
+check("a write fully undone leaves it as it started", found.get("changed") is False, found)
+with open(os.path.join(mine, "before.txt"), "w") as f:
+    f.write("from before the session\n")
+
+started("v21", mine)
+bash("d=../other; git -C $d log -1; (cd $d && ls)", sid="v21")
+found = listed(sid="v21")
 check("an unreadable folder leaves the checkout as it started unchanged",
       len(found) == 1 and found[0].get("changed") is False and found[0].get("empty") is False, found)
-check("in another checkout than the start's, it claims nothing", "changed" not in listed(sid="s21", cwd=other)[0])
+check("in another checkout than the start's, it claims nothing", "changed" not in listed(sid="v21", cwd=other)[0])
 with open(os.path.join(mine, "before.txt"), "a") as f:
     f.write("written where no call was seen\n")
-check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="s21")[0])
+check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="v21")[0])
 os.remove(os.path.join(mine, "before.txt"))
-started("s22", mine, source="resume")
-bash("d=../other; git -C $d log -1", sid="s22")
-check("a record with no start of its own claims nothing", "changed" not in listed(sid="s22")[0])
+started("v22", mine, source="resume")
+bash("d=../other; git -C $d log -1", sid="v22")
+check("a record with no start of its own claims nothing", "changed" not in listed(sid="v22")[0])
 
 # A call still running when the list comes: its post still compares what moved later.
 hook("start", {"session_id": "s19", "cwd": mine, "source": "startup"})
@@ -249,6 +276,26 @@ bash("printf 'i\\n' >> a.txt", sid="s17", post=False)
 listed(sid="s17")
 check("a pending call whose checkouts moved is dropped once listed",
       not os.listdir(os.path.join(DATA, "own", "s17.calls")))
+
+# A checkout too slow to read is read once, not before every command, and named once in the record.
+slow = os.path.join(TMP, "slow-bin")
+os.makedirs(slow)
+count = os.path.join(TMP, "status-runs")
+with open(os.path.join(slow, "git"), "w") as f:
+    f.write('#!/bin/sh\ncase " $* " in *" status "*) echo x >> %s; exec sleep 20 ;; esac\nPATH=%s exec git "$@"\n'
+            % (count, os.environ["PATH"]))
+os.chmod(os.path.join(slow, "git"), 0o755)
+hook("start", {"session_id": "v28", "cwd": mine, "source": "startup"})
+for i in range(3):
+    call = {"session_id": "v28", "cwd": mine, "tool_name": "Bash", "tool_use_id": "toolu_slow%d" % i,
+            "tool_input": {"command": "ls"}}
+    hook("pre", call, PATH=slow + os.pathsep + os.environ["PATH"])
+    hook("post", call, PATH=slow + os.pathsep + os.environ["PATH"])
+with open(count) as f:
+    runs = f.read().count("x")
+with open(os.path.join(DATA, "own", "v28")) as f:
+    lines = f.read().split("\n").count(mine)
+check("a checkout too slow to read is read once and recorded once", (runs, lines) == (1, 1), (runs, lines))
 
 # A checkout's own fsmonitor never runs from the hook, before the call is approved.
 proof = os.path.join(TMP, "fsmonitor-ran")

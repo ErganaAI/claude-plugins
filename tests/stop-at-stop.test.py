@@ -270,14 +270,16 @@ def own(mode, **more):
                    capture_output=True, text=True, env=dict(os.environ, HOME=HOME, CLAUDE_PLUGIN_DATA=DATA))
 
 
-def bash(command, background=False):
+def bash(command, background=False, meanwhile=None):
     """One Bash call of the session or of its subagent (same session id), its hooks before and after."""
     CALLS[0] += 1
     call = {"tool_name": "Bash", "tool_use_id": "toolu_%d" % CALLS[0],
             "tool_input": dict({"command": command}, **({"run_in_background": True} if background else {}))}
     own("pre", **call)
-    subprocess.run(["sh", "-c", command], cwd=hub, check=True, capture_output=True)
-    own("post", **call)
+    if meanwhile:
+        meanwhile()
+    said = subprocess.run(["sh", "-c", command], cwd=hub, check=True, capture_output=True, text=True).stdout
+    own("post", tool_response={"stdout": said}, **call)
 
 
 def session():
@@ -304,6 +306,13 @@ def fp_of(path):
     return subprocess.run(["sh", FP, path], capture_output=True, text=True).stdout.strip()
 
 
+def later(minutes=6):
+    """The stops since are `minutes` old."""
+    for folder, _, names in os.walk(os.path.join(DATA, "due")):
+        for n in names:
+            os.utime(os.path.join(folder, n), (time.time() - minutes * 60,) * 2)
+
+
 def quiet(name, answer=None, calls=0):
     srv.answer = answer or refuse
     said = run(srv.origin, hub)
@@ -321,6 +330,38 @@ quiet("another session's worktree, read through a variable")
 bash("cd %s && ls" % theirs, background=True)
 quiet("another session's worktree, a read in the background")
 
+
+
+def their_commit(path=theirs):
+    git(path, "commit", "-q", "--allow-empty", "-m", "their work")
+    git(path, "push", "-q", "origin", "HEAD")
+
+
+bash("cd %s && ls && echo git commit" % theirs, meanwhile=their_commit)
+quiet("another session commits in its worktree while this one reads it")
+bash("cd %s && touch report.xml" % theirs)
+quiet("a file a test left in another session's worktree")
+os.remove(os.path.join(theirs, "report.xml"))
+bash("cd %s && git commit -m none; true" % theirs, meanwhile=their_commit)
+quiet("another session's commit while this one's found nothing to commit")
+
+# another repository, and another clone of this one with a git config of its own: never read nor asked about
+for name, url in (("personal", None), ("again", ORIGIN)):
+    if url is None:
+        path = make_clone(name)
+    else:
+        path = os.path.join(TMP, name)
+        subprocess.run(["git", "clone", "-q", url, path], check=True)
+    git(path, "checkout", "-q", "-b", "mine-" + name)
+    ran = os.path.join(TMP, name + "-ran")
+    with open(os.path.join(TMP, name + ".sh"), "w") as f:
+        f.write("#!/bin/sh\ntouch %s\n" % ran)
+    os.chmod(os.path.join(TMP, name + ".sh"), 0o755)
+    bash("cd %s && echo 'a = 1' > p.py && git add . && git commit -qm p && git push -q origin HEAD" % path)
+    git(path, "config", "core.fsmonitor", os.path.join(TMP, name + ".sh"))
+    quiet("a pushed branch in %s" % ("another repository" if url is None else "another clone"))
+    check("clean: %s: no program of its git config runs" % name, not os.path.exists(ran))
+
 work = os.path.join(TMP, "wt-sub")
 session()
 bash("git worktree add -q -b sub %s" % work)
@@ -329,6 +370,8 @@ quiet("a worktree never pushed")
 bash("git -C %s push -q origin sub" % work)
 bash("cd %s && ls" % theirs, background=True)
 quiet("the worktree is not due, and another session's, only read, is not asked about", through, 1)
+quiet("not due a moment ago, same state", refuse, 1)
+later()
 srv.calls.clear()
 check("clean: not due: nothing kept", os.listdir(os.path.join(DATA, "refused")) == [] and cleared_files() == [])
 for name, answer in (("the server fails", lambda body: (500, {"error": "boom"})),
@@ -351,6 +394,17 @@ quiet("the same state again, on a new turn")
 bash("cd %s && echo 'b = 2' >> sub.py && git commit -qam more && git push -q origin sub" % work)
 out = run(srv.origin, hub)
 check("clean: a new state of the worktree: refused again", out and json.loads(out) == EN, out)
+
+
+bash("cd %s && echo 'c = 3' >> sub.py && git add . && git commit -m \"$(cat <<'EOF'\nLonger; words && more\nEOF\n)\" | cat && git push -q origin sub" % work)
+out = run(srv.origin, hub)
+check("clean: a commit whose message comes in a heredoc is seen", out and json.loads(out) == EN, out)
+session()
+bash("cd %s && echo 'd = 4' >> sub.py && git commit -qam d && git push -q origin sub" % work)
+tip = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+git(work, "reset", "-q", "--hard", "HEAD~1")
+quiet("the worktree no longer holds this session's commit")
+git(work, "reset", "-q", "--hard", tip)
 
 
 def sent(tool):
@@ -386,6 +440,26 @@ quiet("a worktree merged since")
 bash("cd %s && echo '# y' >> sub.py && git commit -qam y && git push -q origin sub" % work)
 git(hub, "worktree", "remove", "--force", work)
 quiet("a worktree deleted since")
+many = []
+for n in range(5):
+    many.append(os.path.join(TMP, "wt-many%d" % n))
+    git(hub, "worktree", "add", "-q", "-b", "many%d" % n, many[-1])
+session()
+for path in many:
+    bash("cd %s && echo 'a = 1' > m.py && git add . && git commit -qm m && git push -q origin HEAD" % path)
+branches = lambda: [c["params"]["arguments"]["branch"] for c in asked(srv)]  # noqa: E731
+quiet("five worktrees: three at one stop", through, 3)
+check("clean: the latest commits first", branches() == ["many4", "many3", "many2"], branches())
+quiet("the others at the next stop", through, 5)
+quiet("and none again for a few minutes", through, 5)
+later()
+srv.calls.clear()
+srv.answer = lambda body: (time.sleep(20), (200, tool_answer({"through": False})))[1]
+t0 = time.monotonic()
+out = run(srv.origin, hub)
+check("clean: a slow server: the stop passes within 8 s", out == "" and time.monotonic() - t0 < 8,
+      (out, time.monotonic() - t0))
+srv.calls.clear()
 review = os.path.join(TMP, "wt-review")
 git(hub, "worktree", "add", "-q", "--detach", review)
 session()
