@@ -176,28 +176,44 @@ def declared_parts(sid, kind):
     return out
 
 
-def plain_name(sid, name):
+def written_since(transcript, size, title):
+    """Whether Claude Code wrote this title (JSON-escaped) in the transcript past its first `size` bytes."""
+    if not size.isdigit() or not isinstance(transcript, str):
+        return False
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(int(size))
+            return ('"customTitle":"' + title + '"').encode() in f.read()
+    except (OSError, ValueError):
+        return False
+
+
+def plain_name(sid, name, transcript=None):
     """The session's name without the parts other tools added to its title. session-name.sh's state file
-    (session-names/<id>: owner, name, last title, title before; JSON-escaped, split on newline only) says which
-    title it set: the hook's title equal to one of the last two is that name alone. Any other title, or a state
-    file missing, short or undecodable (then unused), has the declared prefixes and suffixes removed when it
-    carries them exactly. No plugin data folder or an id outside [A-Za-z0-9-]: the name as given, no file read."""
+    (session-names/<id>: its header says the lines; JSON-escaped, split on newline only) says which title it set: the
+    hook's title equal to the last, or to the one before while the last is not written yet, is that name alone. Any
+    other title is the person's, and loses one prefix and one suffix: those of the last title, else those declared, else
+    those of the title before (#87, #88). A state file missing, short or undecodable is unused. No plugin data
+    folder or an id outside [A-Za-z0-9-]: the name as given, no file read."""
     data = os.environ.get("CLAUDE_PLUGIN_DATA")
     if not data or not isinstance(name, str) or not SESSION_ID.fullmatch(sid):
         return name
+    more = [""] * 5  # the size, the parts of the last title, those of the one before: none in an earlier version's file
     try:
         with open(os.path.join(data, "session-names", sid), "rb") as f:
             lines = f.read().decode("utf-8").split("\n")
         if len(lines) >= 5:
             alone, last, before = (json.loads('"' + line + '"') for line in lines[1:4])
-            if alone and name in (last, before):
+            more = (lines[4:9] + more)[:5]
+            if alone and (name == last or name == before and not written_since(transcript, more[0], lines[2])):
                 return alone
     except (OSError, ValueError):
         pass
-    pre, suf = declared_parts(sid, "prefix"), declared_parts(sid, "suffix")
-    out = name[len(pre):] if pre and name.startswith(pre) else name
-    out = out[:-len(suf)] if suf and out.endswith(suf) else out
-    return out or name
+    out = name
+    pre = next((p for p in (more[1], declared_parts(sid, "prefix"), more[3]) if p and out.startswith(p)), "")
+    out = out[len(pre):]
+    suf = next((p for p in (more[2], declared_parts(sid, "suffix"), more[4]) if p and out.endswith(p)), "")
+    return out[:len(out) - len(suf)] or name
 
 
 def agents_file(sid, agent):
@@ -930,7 +946,7 @@ def main():
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", host):
                 arguments["host"] = host.lower()
         if "name" in arguments:
-            arguments["name"] = plain_name(sid, arguments["name"])
+            arguments["name"] = plain_name(sid, arguments["name"], hook.get("transcript_path"))
     if tool == "session_agent" and arguments.get("event") == "start":
         # what the agent said of it when it started it (agent-said.py): SubagentStart does not carry it
         told = load("agent-said.py")["take"](sid, arguments.get("agent_type"), time.time())

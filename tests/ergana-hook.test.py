@@ -755,9 +755,9 @@ def jesc(t):
     return json.dumps(t, ensure_ascii=False)[1:-1]
 
 
-def named(title, sid="n1", parts=(), state=None, data=True, raw=()):
+def named(title, sid="n1", parts=(), state=None, data=True, raw=(), titles=()):
     """The name session_state sends for the hook's session_title, with parts [(file, bytes)] declared and
-    state (name, last, before) written as session-name.sh does."""
+    state (name, last, before, and what follows) written as session-name.sh does; `titles`: the transcript's."""
     shutil.rmtree(cfg, ignore_errors=True)
     shutil.rmtree(pdata, ignore_errors=True)
     folder = os.path.join(cfg, "session-title", sid.replace("/", "_"))
@@ -776,9 +776,12 @@ def named(title, sid="n1", parts=(), state=None, data=True, raw=()):
     env = {"CLAUDE_CONFIG_DIR": cfg}
     if data:
         env["CLAUDE_PLUGIN_DATA"] = pdata
+    transcript = os.path.join(cfg, "t.jsonl")
+    with open(transcript, "w") as fh:
+        fh.write("".join('{"type":"custom-title","customTitle":"%s"}\n' % jesc(t) for t in titles))
     n = len(srv.calls)
     run(srv.origin, r, ["state=working", "name=.session_title"], tool="session_state", extra_env=env,
-        hook={"session_id": sid, "cwd": r, "session_title": title})
+        hook={"session_id": sid, "cwd": r, "session_title": title, "transcript_path": transcript})
     return srv.calls[-1]["body"]["params"]["arguments"].get("name") if len(srv.calls) > n else None
 
 
@@ -789,6 +792,13 @@ check("name-suffix-stripped", named("Fix billing [x]", parts=[("a.suffix", b" [x
 check("name-no-part-as-given", named("Fix billing", state=("Fix billing", "Fix billing", "")) == "Fix billing")
 check("name-old-title-before", named("F3 \xb7 Old", parts=P, state=("New", "F3 \xb7 New", "F3 \xb7 Old")) == "New")
 check("name-last-title-part-changed", named("Old \xb7 New", state=("New", "Old \xb7 New", "")) == "New")
+# the person back to the title before (#87): the last title was written since it was set; and a title edited after a declared
+# part changed (#88) loses the part it carries. The state's lines after `before`: size, the parts of last, those of before
+BACK = ("New", "F4 \xb7 New", "F3 \xb7 Old", "0", "F4 \xb7 ", "", "F3 \xb7 ", "")
+check("name-renamed-back", named("F3 \xb7 Old", state=BACK, titles=("F4 \xb7 New", "F3 \xb7 Old")) == "Old")
+check("name-last-title-not-written-yet", named("F3 \xb7 Old", state=BACK, titles=("F3 \xb7 Old",)) == "New")
+check("name-edited-after-a-part-changed", named("F3 \xb7 Mine [a]", parts=[("a.prefix", b"F4 \xc2\xb7 ")],
+      state=("Fix", "F3 \xb7 Fix [a]", "", "0", "F3 \xb7 ", " [a]", "", "")) == "Mine")
 check("name-bad-id-as-given", named("F3 \xb7 X", sid="a.b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X"
       and named("F3 \xb7 X", sid="a/b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X")
 check("name-no-data-as-given", named("F3 \xb7 X", parts=P, state=("X", "F3 \xb7 X", ""), data=False) == "F3 \xb7 X")
