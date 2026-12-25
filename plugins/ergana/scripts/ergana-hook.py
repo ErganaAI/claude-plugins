@@ -1076,6 +1076,8 @@ def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, 
                 status, raw = resp.status, resp.read(MAX_ANSWER + 1)
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read(65536)
+        finally:  # before the lines below: the alarm and the socket's own timeout come at the same moment
+            signal.setitimer(signal.ITIMER_REAL, 0)
     except Slow:
         fail(say("hook.server_too_slow"))
     except socket.timeout:

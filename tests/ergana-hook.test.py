@@ -275,6 +275,25 @@ for name, fn in (("stalled", stall), ("trickling", trickle)):
 p, _ = run(srv.origin, r, EDIT, lang="fr", timeout=5)
 check("too-slow-fr", "trop lent" in p.stderr, p.stderr)
 
+# the alarm and the socket's timeout come at the same moment: an alarm during the failure's line is no crash
+race = """
+import importlib.util, sys, time, urllib.request
+spec = importlib.util.spec_from_file_location("hook", sys.argv.pop(1))
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+class Late:
+    def open(self, req, timeout):
+        raise TimeoutError("timed out")
+urllib.request.build_opener = lambda *a: Late()
+say = hook.say
+hook.say = lambda key: (time.sleep(1.5), say(key))[1]
+hook.ask("before_edit", "http://127.0.0.1:9/mcp", {}, {}, {}, "s", "0", None, None, "", "",
+         time.monotonic() + 1.2, 0)
+"""
+p = subprocess.run([sys.executable, "-I", "-c", race, SCRIPT], capture_output=True, text=True, timeout=30,
+                   env={"PATH": os.environ["PATH"], "HOME": HOME, "LANG": "en"})
+check("too-slow-both-timeouts", p.returncode == 1 and p.stderr.strip() == "Ergana › server too slow", p.stderr)
+
 # 8 unreadable
 srv.mcp = (200, b"<html>SECRET-BODY</html>", [])
 p, _ = run(srv.origin, r, EDIT)
