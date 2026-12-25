@@ -1189,7 +1189,13 @@ if (got.every((r) => r.status === 404)) add("kept");
     os.symlink(repo, repo + "/dist/linked")
 
     screens = load_module("screens.py")
-    server = screens["serve_folder"](repo + "/dist")
+    looked, getfqdn = [], socket.getfqdn
+    socket.getfqdn = lambda name="": looked.append(name) or name  # 35 s on a slow resolver
+    try:
+        server = screens["serve_folder"](repo + "/dist")
+    finally:
+        socket.getfqdn = getfqdn
+    check("11 the folder's server asks no name", not looked, looked)
     port = server.server_port
 
     def status(path, host="127.0.0.1"):

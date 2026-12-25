@@ -22,6 +22,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socketserver
 import threading
 import urllib.parse
 import urllib.request
@@ -137,8 +138,15 @@ class Folder(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
+class Server(http.server.ThreadingHTTPServer):
+    # http.server's own server_bind asks for the name of 127.0.0.1, a lookup of 35 s on a slow resolver.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve_folder(folder):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Folder)
+    server = Server(("127.0.0.1", 0), Folder)
     server.daemon_threads = True
     server.root = os.path.realpath(folder)
     threading.Thread(target=server.serve_forever, daemon=True).start()

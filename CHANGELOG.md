@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.43.0 (2026-12-25)
+
+- A push on the same line as its commit now gets its rule pack checks. A line that cannot be judged beforehand goes through and says so.
+- What helper agents commit and push from other worktrees now gets its rules check before the session finishes.
+- A session name you choose is kept, a slow Ergana no longer stops a commit's checks, demo videos start without a slow name lookup, and a rules check says when it ran without similar existing code.
+
 ## 0.42.0 (2026-12-25)
 
 - A rule pack check can now set a minimum version of a library, and skips a project on an older one. When the version cannot be told, the check runs as before.
