@@ -35,8 +35,8 @@ once Ergana has not refused, and also when Ergana is slow or unreachable: the wa
 
 A push after a commit on the same line (#276): the commit is sent as above and, at the same time, plugin_settings is asked
 for the pushed checkout's packs. With one on, the push gets its own before_edit and the checks run on what it changes and
-on the files the commits are about to take (line_packs). A line that may change files in between cannot be judged
-beforehand: refused with what to do when the pack's settings are all Enforced (list_rule_packs), else one line says so.
+on the files the commits are about to take (line_packs). A line that may change files before the commit cannot be judged
+beforehand: it goes through, Enforced or not, and one line says so (DR-0405.D1: only a check that finishes and fails refuses).
 
 Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
 Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
@@ -563,21 +563,10 @@ def learn_packs(pushes, url, headers, arguments):
         one["learning"].start()
 
 
-def only_enforced(names, url, headers, left):
-    """Whether one of these packs is Enforced in every setting that has it on: a line that cannot be judged beforehand is
-    then refused. Unknown is no: only what Ergana says refuses."""
-    try:
-        res = tool_answer(url, headers, "list_rule_packs", {}, left)
-        packs = [p for p in res["structuredContent"]["packs"] if p["id"] in names]
-        modes = [[a["mode"] for a in p["activations"] if a["active"]] for p in packs]
-    except (LookupError, TypeError, AttributeError):
-        return False
-    return any(m and set(m) == {"enforced"} for m in modes)
-
-
 def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, version, here, cwd, deadline, start):
     """The commit's answer with the rule packs' checks of the pushes after it (learn_packs came first): (text, failure).
-    No pack on: both as they came."""
+    No pack on: both as they came. A push that cannot be judged beforehand goes through with one line; "plain", a push this
+    hook judged before it read the whole line, still gets the checks of what is already there."""
     global HELD
     url, headers = call
     for one in pushes:
@@ -586,7 +575,9 @@ def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, versio
         if packs == []:
             continue
         if packs is None or top is None:
-            if packs or not failure:  # else its line says already that Ergana did not answer
+            if packs:
+                text = with_lines(text, [say("hook.pack_line_partly")])
+            elif not failure:  # else its line says already that Ergana did not answer
                 text = with_lines(text, [say("hook.pack_check_not_run")])
             continue
         folder = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
@@ -616,17 +607,16 @@ def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, versio
             pack_checks = served.get("pack_checks")
             if not isinstance(pack_checks, list) or not pack_checks:
                 continue
-            if not whole:
-                names = {c.get("pack") for c in pack_checks if isinstance(c, dict)}
-                if only_enforced(names, url, headers, max(min(until - time.monotonic(), 10), MIN_LEFT)):
-                    body = json.loads(with_lines(text, []))
-                    body["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                  "permissionDecisionReason": say("hook.pack_line_refused")}
-                    return json.dumps(body, separators=(",", ":")), None
+            if not whole and not one.get("plain"):
                 text = with_lines(text, [say("hook.pack_line_partly")])
+                continue
             body = json.loads(with_lines(text, []))
             body.update({k: served[k] for k in ("pack_checks", "pack_lines") if k in served})
-            text = pack_gate(json.dumps(body), hook, sid, top, here, until, True, one["origin"], start, also)
+            text = pack_gate(json.dumps(body), hook, sid, top, here, until, True, one["origin"], start,
+                             also if whole else ())
+            if not whole and not denies(text) and say("hook.pack_check_not_run") not in \
+                    str(json.loads(text).get("systemMessage")).split("\n"):
+                text = with_lines(text, [say("hook.pack_line_partly")])
         except Unanswered as error:
             text = with_lines(text, [str(error)])
         finally:
@@ -928,6 +918,9 @@ def main():
             if any(push["commits"] for push in line["pushes"]):
                 pushes = line_pushes(line, base, checks, min(deadline, start + 3))
                 if shell is not None and shell[0] == "push":  # a commit classify_shell does not read; the push is below
+                    judged = checkout_of(shell[1], min(deadline, start + 3)) if os.path.isdir(shell[1]) else None
+                    for one in pushes:
+                        one["plain"] = judged is not None and one["top"] == judged[0]
                     shell = ("commit",) + shell[1:]
         if shell is None and not found and not pushes:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent

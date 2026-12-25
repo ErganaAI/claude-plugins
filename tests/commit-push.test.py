@@ -85,12 +85,6 @@ class Fake:
                 return COMMIT_ANSWER
             folders = given.get("pack_folders")
             return {"pack_checks": [dict(CHECK, folders=folders)], "pack_lines": True} if self.modes and folders else {}
-        if name == "list_rule_packs":
-            if given:
-                return {"error": "no arguments"}
-            return {"packs": [{"id": "clean", "activations": [
-                {"area": None if i == 0 else "area-%d" % i, "active": True, "mode": m} for i, m in enumerate(self.modes)]
-                + [{"area": "off", "active": False, "mode": "advisory"}]}]}
         if name == "report_pack_checks":
             bad = [f for r in given["results"] if r["outcome"] == "failed" for f in r["findings"]]
             if not bad:
@@ -163,9 +157,7 @@ def run(top, command, modes=("enforced",), slow=None, broken=(), cwd=None, timeo
 
 BAD = {"web/a.py": "y = 1\nz = eval('1')\n"}
 GOOD = {"web/a.py": "y = 1\n"}
-SPLIT = "Ergana › push refused: this line does more than commit and push, so its rule pack checks cannot run first." \
-        " Commit first, then push in a separate command."
-PARTLY = "Ergana › rule pack checks may have missed part of this push: next time, commit first, then push in a separate command"
+PARTLY = "Ergana › the rule packs could not fully check this push: commit and push in two separate commands to get the full check"
 NOT_RUN = "Ergana › a rule pack check could not run"
 
 # -- the violation of an Enforced pack, only about to be committed, is refused ---------------------------------------
@@ -234,27 +226,36 @@ r = run(top, "git add -A && git commit -m x && git -C %s push" % elsewhere)
 check("a commit and a push in two checkouts: the push is judged in its own", not r["deny"]
       and [c.get("repo") for c in srv.named("plugin_settings")] == ["file://" + elsewhere + ".git"], (r, srv.calls))
 
-# -- a line that cannot be judged beforehand ------------------------------------------------------------------------
-top = repo(GOOD)
+# -- a line that cannot be judged beforehand goes through with one line, Enforced or not (DR-0405.D1) ------------------
+top = repo(BAD)
 UNSURE = {"a file the line writes": "echo 'eval(1)' > web/n.py && git add -A && git commit -m x && git push",
           "a program before the commit": "node gen.js && git add -A && git commit -m x && git push",
+          "a formatter, commit -a": "ruff format && git commit -am x && git push",
+          "two pushes": "node gen.js && git add -A && git commit -m x && git push && git push origin HEAD:copy",
           "git add of a variable": 'git add "$F" && git commit -m x && git push',
           "git merge before the commit": "git merge other && git commit --allow-empty -m x && git push"}
 for name, command in UNSURE.items():
-    r = run(top, command)
-    check("Enforced: refused with what to do: " + name, r["deny"] == SPLIT, r)
-    r = run(top, command, modes=("advisory",))
-    check("Advisory: goes through with one line: " + name, not r["deny"] and r["lines"].count(PARTLY) == 1, r)
-r = run(top, UNSURE["a program before the commit"], modes=("enforced", "advisory"))
-check("Enforced in one area, Advisory in another: goes through with the line", not r["deny"] and PARTLY in r["lines"], r)
-r = run(top, UNSURE["a program before the commit"], broken=("list_rule_packs",))
-check("settings that cannot be read: goes through with the line", not r["deny"] and PARTLY in r["lines"], r)
+    for modes in (("enforced",), ("advisory",), ("enforced", "advisory")):
+        r = run(top, command, modes=modes)
+        check("%s: goes through with one line: %s" % ("+".join(modes), name), not r["deny"]
+              and r["lines"] == [COMMIT_ANSWER["systemMessage"], PARTLY], r)
+check("no other tool is asked for it", {name for name, _ in srv.calls} == {"plugin_settings", "before_edit"}, srv.calls)
 r = run(top, UNSURE["a program before the commit"], modes=())
 check("no pack on: nothing is said", json.loads(r["stdout"]) == COMMIT_ANSWER, r)
 r = run(top, 'cd "$D" && git commit -m x && git push')
-check("a folder in a variable: not refused, one line says so", not r["deny"] and r["lines"] == [NOT_RUN], r)
+check("a folder in a variable: goes through with the line", not r["deny"] and r["lines"] == [PARTLY], r)
 r = run(top, 'cd "$D" && git commit -m x && git push', modes=())
 check("a folder in a variable, no pack on: nothing is said", r["stdout"] == "" and r["code"] == 0, r)
+r = run(top, "git add -A && git commit -m x && git push")
+check("the same violation on a line that can be judged is refused", r["deny"] == REFUSED and PARTLY not in r["lines"], r)
+# a push first on the line was judged before the whole line was read: what is already committed still is
+FIRST = "git push; node gen.js && git add -A && git commit -m y && git push"
+git(top, "add", "-A")
+git(top, "commit", "-q", "-m", "x")
+r = run(top, FIRST)
+check("a push first on the line keeps its check, and its refusal", r["deny"] == REFUSED, r)
+r = run(repo(GOOD), FIRST)
+check("a push first on the line, nothing found: one line for the later push", not r["deny"] and r["lines"].count(PARTLY) == 1, r)
 
 # -- everything else is as it was ------------------------------------------------------------------------------------
 top = repo(BAD)
