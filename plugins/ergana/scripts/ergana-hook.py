@@ -36,7 +36,9 @@ once Ergana has not refused, and also when Ergana is slow or unreachable: the wa
 Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
 Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
 {"through": <bool>} from the answer's structuredContent, and fails (exit 1, nothing on stdout) on anything else, so stop.sh
-falls back to its local refusal. `tools_list` (server-fields.py) prints which of the fields the plugin adds only for a newer
+falls back to its local refusal. `at_stop=elsewhere` (a stop in a clean checkout) asks the same of each other checkout this
+session was seen changing that still needs its check (own-work.py unjudged), as a stop there; nothing is asked of an Ergana
+that does not take `checkouts`, and any doubt or failure lets the stop through. `tools_list` (server-fields.py) prints which of the fields the plugin adds only for a newer
 Ergana each tool's schema lists, as {"<tool>": ["<field>", ...]}.
 
 Exit 0 with the text on stdout, or exit 1 with one line on stderr (at most 300 characters): the tool's own
@@ -589,6 +591,25 @@ def stop_facts(arguments, hook, until):
         pass
 
 
+def ask_elsewhere(sid, cwd, deadline, until, call):
+    """at_stop=elsewhere: `call` (the arguments to Ergana's answer) for each checkout still to check, pushed and not
+    refused at this state, until one is refused."""
+    work = load("own-work.py")
+    own = checkout_of(cwd, until) if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    if own is not None and work["takes"]("check_done", sid, cwd):
+        for found in work["unjudged"](sid, own[0], until, globals(), landing=True):
+            if found["asked"]:
+                continue
+            if deadline - time.monotonic() < 1:
+                break
+            there = found["entry"]
+            answer = call({"session_id": sid, "at_stop": True, "origin": True, "checkouts": [there],
+                           **{k: there[k] for k in ("fingerprint", "branch", "repo")}})
+            if answer == '{"through":false}' and work["refuse"](sid, found):
+                return answer
+    return '{"through":true}'
+
+
 def dig(obj, path):
     for k in path.split("."):
         if not isinstance(obj, dict) or k not in obj:
@@ -741,6 +762,7 @@ def main():
     shell = pushed = checks = None
     found = []
     stop_ask = tool == "check_done" and arguments.get("at_stop") == "true"
+    elsewhere = tool == "check_done" and arguments.get("at_stop") == "elsewhere"
     listing = tool == "tools_list"
     if tool == "before_edit" and any(a.startswith("command=") for a in sys.argv[3:]):
         if arguments.get("agent_type") == "ergana:check":
@@ -842,7 +864,13 @@ def main():
         finally:
             HELD = False
         return commit_answer(text, failure, checks, found, hook, sid, start, timeout, parent)
-    text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start)
+    if elsewhere:
+        sent = {"plugin_version": version} if "plugin_version" in arguments else {}
+        text = ask_elsewhere(sid, hook.get("cwd"), deadline, min(deadline - 1, time.monotonic() + 5),
+                             lambda facts: ask(tool, url, headers, dict(sent, **facts), hook, sid, version, shell,
+                                               pushed, here, cwd, deadline, start))
+    else:
+        text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
     return 0
 

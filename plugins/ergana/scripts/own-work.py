@@ -3,6 +3,7 @@
 
     own-work.py start | pre | post                      (hooks, run as python3 -I, the hook input on stdin)
     own-work.py list <tool> <session id> <cwd> [fingerprint]          prints the list, or nothing
+    own-work.py unjudged <session id> <cwd>             prints the one other checkout left to check, or nothing
 
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
@@ -12,8 +13,10 @@ data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and PostToolUseFa
 checkout whose state moved to the record. A Bash in the background (or a Monitor), a state lost, a git error, a call
 that left the shell in a checkout pre did not see, or a pre whose post never came with the checkout changed since:
 changed (Q256: silence never proves nothing
-changed). A folder no reading can tell (`cd $W`) makes the record claim no checkout unchanged, and one its start did
-not write begins "partial". An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
+changed). A folder no reading can tell (`cd $W`) makes the record claim no checkout unchanged but the cwd's when its
+fingerprint is the one kept at the session's start (start/<session id>), and one its start did
+not write begins "partial". A checkout a call was seen changing (its state moved across the call, or an edit) is also
+kept as "+<path>": the others are only counted as changed for want of proof. An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
 The check agent's own calls (agent_type ergana:check) are never recorded.
 
 A checkout's state is the sha256 of its `git status --porcelain=v2` (untracked files included), each listed path's
@@ -31,7 +34,10 @@ checkout by its start, as before (none known: the list is asked in the backgroun
 too). The cwd's checkout comes first, then the others the record names.
 Each says its branch and origin (never a path), `changed`, and, unless the record says unchanged and no fingerprint
 is given for the cwd's, its fingerprint (fingerprint.sh, the given one for the cwd's) and whether it has nothing to
-check; once the time given is spent, "unknown" and not empty. Python 3.9, standard library only.
+check; once the time given is spent, "unknown" and not empty.
+
+`unjudged` (and ergana-hook.py, for a stop in a clean checkout, server#3737) looks at the other checkouts a call was
+seen changing: see `unjudged`'s own words. Python 3.9, standard library only.
 """
 import hashlib
 import json
@@ -60,6 +66,8 @@ FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
+#: What git's reflog of a checkout's HEAD says of a commit made there, never of one only checked out or pulled.
+MADE_HERE = "^(commit|cherry-pick|revert|rebase|am)[ :(]"
 KEEP_RECORDS = 30 * 86400
 KEEP_CALLS = 86400
 
@@ -167,13 +175,13 @@ def top_of(path):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def mark(sid, tops):
+def mark(sid, tops, seen=False):
     """Appends each checkout to the session's record (one write, O_APPEND: concurrent hooks never mix lines);
-    a record its start did not write begins "partial"."""
+    a record its start did not write begins "partial". `seen`: a call was seen changing them."""
     tops = [t for t in tops if t and "\n" not in t]
     if not tops:
         return
-    lines = "".join(t + "\n" for t in tops)
+    lines = "".join(t + "\n" + ("+" + t + "\n" if seen else "") for t in tops)
     try:
         os.makedirs(os.path.dirname(record_path(sid)), mode=0o700, exist_ok=True)
         try:
@@ -187,14 +195,31 @@ def mark(sid, tops):
         pass
 
 
-def recorded(sid):
-    """(whether the record began at the session's start, the checkouts it names)."""
+def kept(*names):
+    """The text of a file of the plugin's data, stripped; "" when it cannot be read."""
     try:
-        with open(record_path(sid), encoding="utf-8", errors="surrogateescape") as f:
-            lines = f.read().split("\n")
+        with open(os.path.join(data(), *names), encoding="utf-8", errors="surrogateescape") as f:
+            return f.read().strip()
     except OSError:
-        return False, set()
-    return lines[0] == "complete" and UNSEEN not in lines, {t for t in lines[1:] if t and t != UNSEEN}
+        return ""
+
+
+def recorded(sid):
+    """(whether the record began at the session's start and read every folder, the checkouts it names)."""
+    lines = kept("own", sid).split("\n")
+    return lines[0] == "complete" and UNSEEN not in lines, {t for t in lines[1:] if t.startswith("/")}
+
+
+def seen_changed(sid):
+    """The checkouts a call of this session was seen changing."""
+    return {t[1:] for t in kept("own", sid).split("\n") if t.startswith("+/")}
+
+
+def as_started(sid, fingerprint):
+    """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
+    a command's folder (server#3270): the fingerprint hashes the checkout's path, so another checkout's never matches."""
+    return kept("own", sid).split("\n")[0] == "complete" and re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") is not None \
+        and kept("start", sid) == fingerprint
 
 
 def checkouts_named(cwd, command):
@@ -220,7 +245,7 @@ def pre(hook, sid):
         return
     if UNSEEN_DIR.search(tool_input.get("command") if isinstance(tool_input.get("command"), str) else ""):
         mark(sid, [UNSEEN])
-    _, done = recorded(sid)
+    done = seen_changed(sid)  # one only counted as changed is still compared, to see whether a call changes it
     states = {}
     for top in checkouts_named(cwd, tool_input.get("command")):
         if top in done:
@@ -233,7 +258,7 @@ def pre(hook, sid):
             states[found[0]] = found[1]
     if tool_input.get("run_in_background") is True or hook.get("tool_name") == "Monitor":
         # it goes on after the call: whatever it touches is changed
-        mark(sid, list(states))
+        mark(sid, [t for t in states if t not in recorded(sid)[1]])
         states = {}
     if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
         mark(sid, list(states))
@@ -257,10 +282,12 @@ def settle(sid, path, until=None):
         return None, None
     if not isinstance(states, dict):
         states = {}
-    done = recorded(sid)[1]
-    still = {top: was for top, was in states.items() if top not in done
-             and not (until is not None and time.monotonic() >= until) and (state(top) or (None, None))[1] == was}
-    mark(sid, [top for top in states if top not in still and top not in done])
+    done, named = seen_changed(sid), recorded(sid)[1]
+    now = {top: state(top) for top in states if top not in done
+           and not (until is not None and time.monotonic() >= until)}
+    still = {top: states[top] for top, found in now.items() if found and found[1] == states[top]}
+    mark(sid, [top for top, found in now.items() if found and top not in still], seen=True)
+    mark(sid, [top for top in states if not now.get(top) and top not in done and top not in named])
     return states, still
 
 
@@ -272,7 +299,7 @@ def post(hook, sid):
         path = tool_input.get("file_path") or tool_input.get("notebook_path")
         if isinstance(path, str) and path:
             base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else "/"
-            mark(sid, [top_of(os.path.join(base, path))])
+            mark(sid, [top_of(os.path.join(base, path))], seen=True)
         return
     tool_use = hook.get("tool_use_id")
     path = os.path.join(calls(sid), tool_use) if isinstance(tool_use, str) and ID.fullmatch(tool_use) else None
@@ -356,7 +383,9 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
             except OSError:
                 pass
     complete, done = recorded(sid)
-    tops = [own[0]] + sorted(t for t in done if t != own[0])
+    # the one the last stop was refused for comes first of the others: it is the one Ergana then names
+    asked = kept("due", sid + ".stop")
+    tops = [own[0]] + sorted((t for t in done if t != own[0]), key=lambda t: (t != asked, t))
     listed = []
     for top in tops:
         found = own if top == own[0] else checkout_of(top, max(until, time.monotonic() + 1))
@@ -373,10 +402,101 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
             entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
         if top in done:
             entry["changed"] = True
-        elif complete:
+        elif complete or (top == own[0] and as_started(sid, entry.get("fingerprint"))):
             entry["changed"] = False
         listed.append(entry)
     return listed
+
+
+def key_of(top):
+    """The name of the checkout's files in the plugin's data (fingerprint.sh --key), or None."""
+    try:
+        r = subprocess.run(["/bin/sh", os.path.join(HERE, "fingerprint.sh"), "--key", top], capture_output=True,
+                           text=True, timeout=GIT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip().isdigit() else None
+
+
+def unjudged(sid, own, until, hook, landing=False):
+    """The checkouts other than `own` (a top level) whose work may still need its check (server#3737):
+    {top, key, pushed, asked, entry}, `entry` as `checkouts` lists it. Any doubt leaves one out. Each: a call of this
+    session was seen changing it, it still exists, on a branch of its own, with a commit made in it, something to
+    check, and no check sent nor cleared at this state. `pushed`: its branch is on origin, without which nothing of
+    it lands (`landing`: only those); `asked`: a stop was already refused, or a check begun, for this state. `hook` is
+    ergana-hook.py's names. Read at once, as each takes git and fingerprint.sh several runs."""
+    def look(top):
+        try:
+            return left_to_check(sid, top, until, hook, landing)
+        except ValueError:  # a name git gives that is not text
+            return None
+
+    tops = sorted(seen_changed(sid) - {own})
+    if not tops:
+        return []
+    from concurrent.futures import ThreadPoolExecutor  # here only: 13 ms, and `pre` runs before every command
+
+    with ThreadPoolExecutor(8) as pool:
+        return [found for found in pool.map(look, tops) if found]
+
+
+def left_to_check(sid, top, until, hook, landing):
+    """One checkout of `unjudged`, or None."""
+    found = hook["checkout_of"](top, until) if os.path.isdir(top) else None
+    if found is None or found[0] != top:
+        return None
+    _, branch, origin, _ = found
+    if not (branch and re.fullmatch(r"[A-Za-z0-9._/+@-]{1,255}", branch)
+            and origin and len(origin) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", origin)):
+        return None
+    git = hook["git"]
+    pushed = git(top, ["rev-parse", "--verify", "-q", "refs/remotes/origin/" + branch], until) is not None
+    if landing and not pushed:
+        return None
+    if git(top, ["rev-parse", "--abbrev-ref", "origin/HEAD"], until) in (None, "origin/" + branch):
+        return None
+    if not git(top, ["log", "-g", "-1", "--no-show-signature", "--format=%h", "-E", "--grep-reflog=" + MADE_HERE,
+                     "HEAD", "--"], until):
+        return None
+    fingerprint, empty = hook["fingerprints"](top, until)
+    key = key_of(top)
+    name = "%s.%s" % (sid, key)
+    if empty or key is None or fingerprint in ("unknown", kept("cleared", name), kept("sent", name + ".record_check")):
+        return None
+    return {"top": top, "key": key, "pushed": pushed,
+            "asked": fingerprint in (kept("refused", name), kept("sent", name + ".begin_check")),
+            "entry": {"branch": branch, "repo": origin, "fingerprint": fingerprint, "empty": False, "changed": True}}
+
+
+def refuse(sid, found):
+    """Keeps that a stop is refused for this checkout at this state, so it never is again (DR-0319.D1); False when it
+    cannot be kept: the stop then goes through."""
+    try:
+        for folder, name, line in (("due", sid + ".stop", found["top"]),
+                                   ("refused", "%s.%s" % (sid, found["key"]), found["entry"]["fingerprint"])):
+            os.makedirs(os.path.join(data(), folder), mode=0o700, exist_ok=True)
+            fd = os.open(os.path.join(data(), folder, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write(line + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def one_unjudged(sid, cwd):
+    """The checkout a check started from a clean one is for: the one the last stop was refused for, else the only one
+    left to check, those pushed first. None when there is none, or no telling which."""
+    until = time.monotonic() + 5
+    hook = load("ergana-hook.py")
+    own = hook["checkout_of"](cwd, until)
+    if own is None or not seen_changed(sid) - {own[0]} or not takes("begin_check", sid, cwd):
+        return None
+    left = unjudged(sid, own[0], until, hook)
+    asked = kept("due", sid + ".stop")
+    for some in ([f for f in left if f["top"] == asked], [f for f in left if f["pushed"]], left):
+        if some:
+            return some[0]["top"] if len(some) == 1 else None
+    return None
 
 
 def main():
@@ -392,6 +512,12 @@ def main():
         found = checkouts(sid, cwd, time.monotonic() + 4, scope["checkout_of"], scope["fingerprints"], given)
         if found is not None:
             sys.stdout.write(json.dumps(found, separators=(",", ":")))
+        return 0
+    if mode == "unjudged":
+        sid, cwd = (sys.argv[2:4] + ["", ""])[:2]
+        top = one_unjudged(sid, cwd) if ID.fullmatch(sid) and os.path.isabs(cwd) else None
+        if top:
+            sys.stdout.buffer.write(top.encode("utf-8", "surrogateescape") + b"\n")
         return 0
     try:
         hook = json.load(sys.stdin)

@@ -195,6 +195,35 @@ found = listed(sid="s20")
 check("a variable inside the path, in a `bash -c`, claims no checkout unchanged", "changed" not in found[0], found)
 os.remove(os.path.join(other, "new.txt"))
 
+# The checkout the session stands in is then compared with its state at the session's start (server#3270), files from
+# before included; a write there, another checkout's start or a record with no start says nothing.
+with open(os.path.join(mine, "before.txt"), "w") as f:
+    f.write("from before the session\n")
+FP = os.path.join(ROOT, "plugins", "ergana", "scripts", "fingerprint.sh")
+
+
+def started(sid, cwd, source="startup"):
+    hook("start", {"session_id": sid, "cwd": cwd, "source": source})
+    os.makedirs(os.path.join(DATA, "start"), exist_ok=True)
+    fp = subprocess.run(["/bin/sh", FP, cwd], capture_output=True, text=True).stdout
+    with open(os.path.join(DATA, "start", sid), "w") as f:
+        f.write(fp)
+
+
+started("s21", mine)
+bash("d=../other; git -C $d log -1; (cd $d && ls)", sid="s21")
+found = listed(sid="s21")
+check("an unreadable folder leaves the checkout as it started unchanged",
+      len(found) == 1 and found[0].get("changed") is False and found[0].get("empty") is False, found)
+check("in another checkout than the start's, it claims nothing", "changed" not in listed(sid="s21", cwd=other)[0])
+with open(os.path.join(mine, "before.txt"), "a") as f:
+    f.write("written where no call was seen\n")
+check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="s21")[0])
+os.remove(os.path.join(mine, "before.txt"))
+started("s22", mine, source="resume")
+bash("d=../other; git -C $d log -1", sid="s22")
+check("a record with no start of its own claims nothing", "changed" not in listed(sid="s22")[0])
+
 # A call still running when the list comes: its post still compares what moved later.
 hook("start", {"session_id": "s19", "cwd": mine, "source": "startup"})
 running = bash("cd ../other && ls", sid="s19", post=False)

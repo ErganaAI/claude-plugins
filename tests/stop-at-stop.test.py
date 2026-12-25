@@ -257,6 +257,142 @@ for agent in ("claude-code_2-1-162_agent", ""):
     check("old-claude-code-block:%s" % agent, out and json.loads(out) == BLOCK, out)
     reset()
 
+# 6b. a stop in a clean checkout (server#3737): asked about the worktrees this session's own calls changed, as a stop
+# there, refused once per state of each, and only on the server's own word
+OWN = os.path.join(SCRIPTS, "own-work.py")
+hub = make_clone("hub")
+ORIGIN = os.path.join(TMP, "hub-origin")
+CALLS = [0]
+
+
+def own(mode, **more):
+    subprocess.run([sys.executable, "-I", OWN, mode], input=json.dumps(dict({"session_id": "s1", "cwd": hub}, **more)),
+                   capture_output=True, text=True, env=dict(os.environ, HOME=HOME, CLAUDE_PLUGIN_DATA=DATA))
+
+
+def bash(command, background=False):
+    """One Bash call of the session or of its subagent (same session id), its hooks before and after."""
+    CALLS[0] += 1
+    call = {"tool_name": "Bash", "tool_use_id": "toolu_%d" % CALLS[0],
+            "tool_input": dict({"command": command}, **({"run_in_background": True} if background else {}))}
+    own("pre", **call)
+    subprocess.run(["sh", "-c", command], cwd=hub, check=True, capture_output=True)
+    own("post", **call)
+
+
+def session():
+    reset()
+    srv.calls.clear()
+    with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+        json.dump({"at": time.time(), "ok": True, "fields": {"check_done": ["checkouts"]}}, f)
+    own("start", source="startup")
+
+
+def worktree(name):
+    """A worktree another agent made: a branch with one commit of its own, pushed."""
+    path = os.path.join(TMP, "wt-" + name)
+    git(hub, "worktree", "add", "-q", "-b", name, path)
+    with open(os.path.join(path, name + ".py"), "w") as f:
+        f.write("a = 1\n")
+    git(path, "add", ".")
+    git(path, "commit", "-qm", name)
+    git(path, "push", "-q", "origin", name)
+    return path
+
+
+def fp_of(path):
+    return subprocess.run(["sh", FP, path], capture_output=True, text=True).stdout.strip()
+
+
+def quiet(name, answer=None, calls=0):
+    srv.answer = answer or refuse
+    said = run(srv.origin, hub)
+    check("clean: %s: the stop passes" % name, said == "", said)
+    check("clean: %s: %d question(s)" % (name, calls), len(asked(srv)) == calls, srv.calls)
+
+
+theirs = worktree("theirs")
+session()
+quiet("a session that changed nothing")
+bash("cd %s && git log -1 && ls" % theirs)
+quiet("another session's worktree, only read")
+bash("d=%s; cd $d && ls" % theirs)
+quiet("another session's worktree, read through a variable")
+bash("cd %s && ls" % theirs, background=True)
+quiet("another session's worktree, a read in the background")
+
+work = os.path.join(TMP, "wt-sub")
+session()
+bash("git worktree add -q -b sub %s" % work)
+bash("cd %s && echo 'a = 1' > sub.py && git add . && git commit -qm sub" % work)
+quiet("a worktree never pushed")
+bash("git -C %s push -q origin sub" % work)
+bash("cd %s && ls" % theirs, background=True)
+quiet("the worktree is not due, and another session's, only read, is not asked about", through, 1)
+srv.calls.clear()
+check("clean: not due: nothing kept", os.listdir(os.path.join(DATA, "refused")) == [] and cleared_files() == [])
+for name, answer in (("the server fails", lambda body: (500, {"error": "boom"})),
+                     ("an unreadable answer", lambda body: (200, tool_answer({"through": "no"})))):
+    quiet(name, answer, 1)
+    srv.calls.clear()
+srv.answer = refuse
+out = run(srv.origin, hub)
+check("clean: a due worktree: refused", out and json.loads(out) == EN, out)
+args = asked(srv)[0]["params"]["arguments"] if asked(srv) else {}
+check("clean: asked as a stop in that worktree", args.get("at_stop") is True and args.get("branch") == "sub"
+      and args.get("fingerprint") == fp_of(work) and args.get("origin") is True and args.get("checkouts") == [
+          {"branch": "sub", "repo": args.get("repo"), "fingerprint": fp_of(work), "empty": False, "changed": True}], args)
+check("clean: the worktree's path is never sent", work not in json.dumps(srv.calls), srv.calls)
+listed = subprocess.run([sys.executable, "-I", OWN, "list", "check_done", "s1", hub], capture_output=True, text=True,
+                        env=dict(os.environ, HOME=HOME, CLAUDE_PLUGIN_DATA=DATA)).stdout
+check("clean: the agent's own check_done lists it too", '"branch":"sub"' in listed, listed)
+srv.calls.clear()
+quiet("the same state again, on a new turn")
+bash("cd %s && echo 'b = 2' >> sub.py && git commit -qam more && git push -q origin sub" % work)
+out = run(srv.origin, hub)
+check("clean: a new state of the worktree: refused again", out and json.loads(out) == EN, out)
+
+
+def sent(tool):
+    session()
+    bash("cd %s && echo '# x' >> sub.py && git commit -qam x && git push -q origin sub" % work)
+    if tool:
+        key = subprocess.run(["sh", FP, "--key", work], capture_output=True, text=True).stdout.strip()
+        os.makedirs(os.path.join(DATA, "sent"))
+        with open(os.path.join(DATA, "sent", "s1.%s.%s" % (key, tool)), "w") as f:
+            f.write(fp_of(work) + "\n")
+
+
+sent("begin_check")
+quiet("a check of it is running")
+sent("record_check")
+quiet("this state was checked")
+sent(None)
+with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+    json.dump({"at": time.time(), "ok": True, "fields": {"check_done": []}}, f)
+quiet("an Ergana that takes no list")
+sent(None)
+os.chmod(os.path.join(DATA, "refused"), 0o500)
+quiet("a refusal that cannot be kept", refuse, 1)
+os.chmod(os.path.join(DATA, "refused"), 0o700)
+session()
+bash("cd %s && git checkout -q --detach origin/theirs" % work)
+quiet("someone's commit only checked out, detached")
+bash("git -C %s checkout -q sub" % work)
+srv.calls.clear()
+git(ORIGIN, "merge", "-q", "sub")
+git(hub, "pull", "-q", "--ff-only")
+quiet("a worktree merged since")
+bash("cd %s && echo '# y' >> sub.py && git commit -qam y && git push -q origin sub" % work)
+git(hub, "worktree", "remove", "--force", work)
+quiet("a worktree deleted since")
+review = os.path.join(TMP, "wt-review")
+git(hub, "worktree", "add", "-q", "--detach", review)
+session()
+bash("cd %s && git checkout -q -b look origin/theirs" % review)
+git(review, "push", "-q", "origin", "look")
+quiet("a branch only checked out to read it")
+
 # 7. the server cannot answer: today's local refusal, once per fingerprint; unchanged since the start passes
 bad = {
     "http-500": lambda body: (500, {"error": "boom"}),

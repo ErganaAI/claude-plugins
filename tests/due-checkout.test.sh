@@ -118,4 +118,36 @@ own "$stands" "$named"
 rm -f "$due"
 printf '%s\n' "$named" >"$tmp/data/due/s2.$key"
 has another-sessions-name-ignored "$(pre begin_check '{"x":1}')" '"path":"stands.py"'
+# a check started from a clean checkout with none named (a merge, a landing): the only other checkout this session was
+# seen changing that is left to check, else the folder itself (server#3737)
+origin="$tmp/origin" hub="$tmp/hub"
+git init -q -b main "$origin" && git -C "$origin" commit -q --allow-empty -m init && git clone -q "$origin" "$hub"
+printf '{"at":%s,"ok":true,"fields":{"check_done":["checkouts"],"begin_check":["checkouts"]}}' "$(date +%s)" >"$tmp/data/server-fields.json"
+work() {
+  git -C "$hub" worktree add -q -b "$1" "$tmp/$1" && echo 'x = 1' >"$tmp/$1/$1.py" &&
+    git -C "$tmp/$1" add . && git -C "$tmp/$1" commit -q -m "$1"
+}
+from=$hub
+again() { rm -rf "$tmp/data/due" "$tmp/data/sent" "$tmp/data/check"; }
+work one && work two
+again && own "$tmp/one"
+hasnt one-only-counted-as-changed-is-not-taken "$(pre begin_check '{"x":1}')" 'one.py'
+again && own "$tmp/one" "+$tmp/one"
+out=$(pre begin_check '{"x":1}')
+has the-only-worktree-left-is-judged "$out" '"path":"one.py"'
+hasnt the-worktrees-path-is-not-sent "$out" "$tmp/one"
+has its-verdicts-are-recorded-there "$(pre record_check '{"edit_seq":1,"verdicts":[]}')" "\"diff_sha256\":\"$("$fp" "$tmp/one")\""
+again && own "$tmp/one" "+$tmp/one" "$tmp/two" "+$tmp/two"
+out=$(pre begin_check '{"x":1}')
+hasnt several-left-judges-the-folder "$out" '.py"'
+git -C "$tmp/two" push -q origin two
+again
+has the-pushed-one-comes-first "$(pre begin_check '{"x":1}')" '"path":"two.py"'
+again && mkdir -p "$tmp/data/due" && printf '%s\n' "$tmp/one" >"$tmp/data/due/s1.stop"
+has the-one-the-stop-was-refused-for-comes-first "$(pre begin_check '{"x":1}')" '"path":"one.py"'
+pre record_check '{"edit_seq":1,"verdicts":[]}' >/dev/null
+post record_check '{"structuredContent":{"outcome":"fail","through":false}}'
+absent its-recorded-check-forgets-it "$tmp/data/due/s1.stop"
+again && echo 'y = 1' >"$hub/here.py"
+has a-folder-with-work-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"here.py"'
 exit $failed

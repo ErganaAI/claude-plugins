@@ -5,7 +5,9 @@
 #   due-checkout.sh name <session> <folder> [<fingerprint>]   after a check_done answered in <folder>: keeps the path
 #       of the checkout of that fingerprint in due/<session>.<folder's checkout>; with none, or none found, nothing is kept
 #   due-checkout.sh begin <session> <folder> [<agent>]        prints the checkout to judge, as of;
-#       and keeps it for that agent's check (due/<session>@<agent>), which stays on it whatever check_done answers since
+#       and keeps it for that agent's check (due/<session>@<agent>), which stays on it whatever check_done answers since;
+#       with no path kept and nothing to check in <folder>, the one other checkout this session's work still has to
+#       check (own-work.py unjudged, server#3737: a check asked by a merge or a landing, which names none)
 #   due-checkout.sh of <session> <folder> [<agent>]           prints the checkout that agent's check began on, else the
 #       path kept, else <folder>
 #   due-checkout.sh forget <session> <folder> [<agent>]       that agent's check of <folder>'s checkout is recorded: every
@@ -27,7 +29,13 @@ kept() {
 case $agent in '' | *[!A-Za-z0-9_-]*) began= ;; *) began=${session:+$data/due/$session@$agent} ;; esac
 if [ "$mode" = of ] || [ "$mode" = begin ]; then
   if [ -z "$began" ] || ! kept "$began"; then
-    [ -n "$file" ] && kept "$file" || path=$folder
+    if ! { [ -n "$file" ] && kept "$file"; }; then
+      path=
+      [ "$mode" = begin ] && [ -n "$file" ] && grep -q '^+/' "$data/own/$session" 2>/dev/null &&
+        "$here/fingerprint.sh" --empty "$folder" &&
+        path=$(python3 -I "$here/own-work.py" unjudged "$session" "$folder" 2>/dev/null)
+      [ -n "$path" ] || path=$folder
+    fi
   fi
   if [ "$mode" = begin ] && [ -n "$began" ]; then
     (umask 077 && mkdir -p "$data/due" && printf '%s\n' "$path" >"$began") 2>/dev/null

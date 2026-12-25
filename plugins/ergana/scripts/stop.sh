@@ -2,8 +2,8 @@
 # Stop: the done gate's local half (DR-0028.D1). The stop goes through when the git checkout holding
 # the session's folder has nothing to check (fingerprint.sh --empty: a merge base with origin/HEAD,
 # no diff from it and no untracked file git does not ignore, so the rules check would judge nothing,
-# whatever the session's start was; DR-0028.D1 amended), is as it was at the session's start
-# (start/<session>, session-context.sh), or is as the last check the server cleared for this
+# whatever the session's start was; DR-0028.D1 amended) and Ergana says no other checkout this
+# session changed is due (server#3737), is as it was at the session's start (start/<session>, session-context.sh), or is as the last check the server cleared for this
 # checkout left it (cleared/<session>.<checkout>, cleared.sh: a check another agent of the session
 # runs in another checkout, such as a worktree nested in this one, never replaces it). Otherwise it
 # is refused once per fingerprint (DR-0033.D1): a continued stop passes only while the repository is exactly the one refused (refused/<session>); the
@@ -23,7 +23,14 @@ git rev-parse --show-toplevel >/dev/null 2>&1 || exit 0
 git rev-parse --verify -q HEAD >/dev/null 2>&1 || exit 0
 
 here=$(cd "$(dirname "$0")" && pwd)
-"$here/fingerprint.sh" --empty . && exit 0
+clean=
+if "$here/fingerprint.sh" --empty .; then
+  # Nothing to check here. A session whose own calls were seen changing another checkout (own-work.py's "+" lines: a
+  # subagent's worktree, server#3737) is asked about that one; any other stop ends here, as before.
+  top=$(git rev-parse --show-toplevel 2>/dev/null)
+  grep '^+/' "${CLAUDE_PLUGIN_DATA:-/nonexistent}/own/$session" 2>/dev/null | grep -Fxvq -- "+$top" || exit 0
+  clean=1
+fi
 # No workspace signed in for this repository on this machine (none linked, or a .ergana not signed in): no
 # check can run, so nothing is gated (0.21.5).
 dir=$PWD
@@ -31,6 +38,38 @@ top=$(git rev-parse --show-toplevel 2>/dev/null)
 . "$here/ergana-repo.sh"
 ergana_find
 ergana_signed_in || exit 0
+# refuse: the refusal itself, one line
+refuse() {
+  . "$here/texts.sh"
+  line=$(say stop_checking)
+  # Hook feedback, not decision:block: Claude Code shows a block as "Stop hook reported a problem", while
+  # additionalContext continues the turn the same way (stop_hook_active, the continuation cap) as a normal step
+  # (0.21.0, John, 1 Dec 2026). Claude Code reads it on Stop from 2.1.163 and ignores it before, which would let
+  # the stop through: with no version known from AI_AGENT (claude-code_2-1-333_..., which Claude Code sets for its
+  # hooks), the stop is still blocked.
+  feedback() {
+    v=${AI_AGENT:-}
+    case $v in claude-code_[0-9]*-[0-9]*-[0-9]*) ;; *) return 1 ;; esac
+    v=${v#claude-code_}
+    v=${v%%_*}
+    major=${v%%-*} rest=${v#*-}
+    minor=${rest%%-*} patch=${rest#*-}
+    for n in "$major" "$minor" "$patch"; do case $n in '' | *[!0-9]*) return 1 ;; esac; done
+    [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && { [ "$minor" -gt 1 ] || { [ "$minor" -eq 1 ] && [ "$patch" -ge 163 ]; }; }; }
+  }
+  if feedback; then
+    printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"%s"}}\n' "$line"
+  else
+    printf '{"decision":"block","reason":"%s"}\n' "$line"
+  fi
+}
+if [ -n "$clean" ]; then
+  # Refused only on Ergana's own word, once per state of that checkout (ergana-hook.py at_stop=elsewhere): with no
+  # answer, no python3 or an older Ergana, the stop goes through, as before.
+  verdict=$(printf '%s' "$input" | python3 -I "$here/ergana-hook.py" check_done 9 at_stop=elsewhere 2>/dev/null)
+  [ "$verdict" != '{"through":false}' ] || refuse
+  exit 0
+fi
 sum=$("$here/fingerprint.sh" .) &&
   printf '%s' "$sum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || sum=unknown
 # Without a data folder it can write, the stop cannot be refused once per fingerprint: it goes
@@ -66,26 +105,5 @@ fi
 [ "$verdict" = '{"through":false}' ] || [ "$(cat "$data/start/$session" 2>/dev/null)" != "$sum" ] || exit 0
 find "$data/refused" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 printf '%s\n' "$sum" >"$data/refused/$session" 2>/dev/null || exit 0
-. "$here/texts.sh"
-line=$(say stop_checking)
-# Hook feedback, not decision:block: Claude Code shows a block as "Stop hook reported a problem", while
-# additionalContext continues the turn the same way (stop_hook_active, the continuation cap) as a normal step
-# (0.21.0, John, 1 Dec 2026). Claude Code reads it on Stop from 2.1.163 and ignores it before, which would let
-# the stop through: with no version known from AI_AGENT (claude-code_2-1-333_..., which Claude Code sets for its
-# hooks), the stop is still blocked.
-feedback() {
-  v=${AI_AGENT:-}
-  case $v in claude-code_[0-9]*-[0-9]*-[0-9]*) ;; *) return 1 ;; esac
-  v=${v#claude-code_}
-  v=${v%%_*}
-  major=${v%%-*} rest=${v#*-}
-  minor=${rest%%-*} patch=${rest#*-}
-  for n in "$major" "$minor" "$patch"; do case $n in '' | *[!0-9]*) return 1 ;; esac; done
-  [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && { [ "$minor" -gt 1 ] || { [ "$minor" -eq 1 ] && [ "$patch" -ge 163 ]; }; }; }
-}
-if feedback; then
-  printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"%s"}}\n' "$line"
-else
-  printf '{"decision":"block","reason":"%s"}\n' "$line"
-fi
+refuse
 exit 0
