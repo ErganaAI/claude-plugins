@@ -213,6 +213,22 @@ MESSAGES = {
         "en": 'Workspaces connected on this machine: %s',
         "fr": 'Espaces connectés sur cette machine : %s',
     },
+    'check.existing_base': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it has no commit yet',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il n'a encore aucun commit",
+    },
+    'check.existing_files': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it has too many files',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il contient trop de fichiers",
+    },
+    'check.existing_other': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it could not be read',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il n'a pas pu être lu",
+    },
+    'check.existing_time': {
+        "en": 'Ergana › this check runs without some of the similar code already in the repository: looking it up took too long',
+        "fr": "Ergana › cette vérification se fait sans une partie du code semblable déjà présent dans le dépôt : sa recherche a pris trop de temps",
+    },
     'checks.agent_ask': {
         "en": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',
         "fr": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',

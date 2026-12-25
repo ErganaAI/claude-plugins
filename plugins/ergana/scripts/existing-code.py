@@ -5,7 +5,8 @@ Usage: python3 -I existing-code.py --cwd <folder> --folder <check folder> [--sec
 (standard library only; Python 3.9; git). The check folder is the one check-prepare.py wrote (files.json and one
 <sha256>.diff per file). For each file whose prepared diff has not been looked at yet it writes
 `existing/<diff sha256>.txt` in that folder (0600; empty when nothing resembles it) and prints one JSON object:
-{"units": <how many units the files hold in all>, "computed": [<paths looked at now>], "indexed": <units indexed now>}.
+{"units": <how many units the files hold in all>, "computed": [<paths looked at now>], "indexed": <units indexed now>},
+and "skipped", why files were left without an answer now: "files" (too many), "time", "base" (no base commit) or "other".
 
 Where the code comes from: the change's base commit (`git merge-base HEAD origin/HEAD`, else HEAD), read as git
 objects (`git ls-tree`, `git cat-file --batch`), never the working tree: a file the change edits is seen as the base
@@ -96,6 +97,8 @@ def git(top, args, data=None, timeout=20):
     timeout = max(1.0, timeout)
     try:
         done = subprocess.run(["git", "-C", top] + args, input=data, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Skip("time")
     except (OSError, subprocess.SubprocessError):
         raise Skip("git")
     if done.returncode != 0:
@@ -107,7 +110,10 @@ def base_of(top):
     try:
         return git(top, ["merge-base", "HEAD", "origin/HEAD"]).decode().strip()
     except Skip:
-        return git(top, ["rev-parse", "HEAD"]).decode().strip()
+        try:
+            return git(top, ["rev-parse", "--verify", "HEAD"]).decode().strip()
+        except Skip:
+            raise Skip("base")
 
 
 def wanted(path):
@@ -134,7 +140,7 @@ class Index:
             if wanted(path) and int(fields[3]) <= MAX_FILE_BYTES:
                 chosen.append((path, fields[2].decode(), int(fields[3])))
         if len(chosen) > MAX_INDEXED_FILES:
-            raise Skip("too many files")
+            raise Skip("files")
         chosen.sort()
         total, kept = 0, []
         for item in chosen:
@@ -242,14 +248,14 @@ def run(cwd, folder, seconds):
             os.remove(os.path.join(mine, name))
         write_private(marker, base + "\n")
     if os.path.exists(os.path.join(mine, "failed")):
-        raise Skip("failed before for this base")
+        raise Skip(None)  # it failed before for this base, and that was told
     todo = []
     for entry in files:
         sha, path = entry.get("sha256"), entry.get("path")
         if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) and isinstance(path, str):
             if not os.path.exists(os.path.join(mine, sha + ".txt")):
                 todo.append((path, sha))
-    computed, indexed = [], 0
+    computed, indexed, skipped = [], 0, {}
     if todo:
         try:
             index = Index(top, base, until)
@@ -259,13 +265,14 @@ def run(cwd, folder, seconds):
         indexed = len(index.units)
         for path, sha in todo:
             if time.monotonic() > until:
+                skipped = {"skipped": "time"}
                 break  # the files left are looked at by the next call
             diff = read_text(os.path.join(folder, sha + ".diff")) or ""
             found = [] if path.endswith(PROSE) else index.closest(path, diff)
             write_private(os.path.join(mine, sha + ".txt"), "\n\n".join(found) + ("\n" if found else ""))
             computed.append(path)
     units = sum(1 for e in files if (read_text(os.path.join(mine, str(e.get("sha256")) + ".txt")) or "").strip())
-    return {"units": units, "computed": computed, "indexed": indexed}
+    return {"units": units, "computed": computed, "indexed": indexed, **skipped}
 
 
 def main(argv):
@@ -276,8 +283,11 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         result = run(args.cwd, args.folder, args.seconds)
-    except (Skip, OSError, ValueError, LookupError):
+    except (Skip, OSError, ValueError, LookupError) as error:
         result = {"units": 0, "computed": [], "indexed": 0}
+        why = error.args[0] if isinstance(error, Skip) else "other"
+        if why:
+            result["skipped"] = why if why in ("files", "time", "base") else "other"
     print(json.dumps(result))
     return 0
 

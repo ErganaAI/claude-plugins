@@ -45,7 +45,7 @@ class Texts(unittest.TestCase):
     def test_every_key_a_python_script_says_exists(self):
         known = messages()
         for name in ("ergana-auth.py", "ergana-hook.py", "repo-checks.py", "shells.py", "widgets-helper.py",
-                     "demo-video/demo-video.py"):
+                     "check-input.py", "demo-video/demo-video.py"):
             said = set(re.findall(r'\bsay\("([a-z0-9_.]+)"\)', read(name)))
             self.assertTrue(said, name)
             self.assertEqual(said - set(known), set(), name)
