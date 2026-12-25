@@ -1062,11 +1062,7 @@ class FileStoreTest(Base):
         self.assertIsNone(self.get())
 
     def test_page_token_endpoint_unreachable(self):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        self.addCleanup(s.close)  # held, never listening: refused, and no suite beside this one is given the port
-        closed = "http://127.0.0.1:%d" % s.getsockname()[1]
-        os.environ["ERGANA_ORIGIN"] = closed
+        os.environ["ERGANA_ORIGIN"] = "http://127.0.0.1:1"  # nothing listens there, nor can a suite beside this one
         r, status, headers, body = self._page("redirect + '?state=' + state + '&code=code-9'")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("server unreachable", r.stderr)

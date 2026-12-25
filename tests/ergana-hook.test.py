@@ -9,7 +9,6 @@ import re
 import os
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -242,12 +241,9 @@ p, _ = run(srv.origin, r, EDIT)
 check("cut-300", len(p.stderr.strip()) == 300, len(p.stderr))
 
 # 7 down, stalled, trickling
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-dead = "http://127.0.0.1:%d" % s.getsockname()[1]  # held, never listening: no suite beside this one is given the port
+dead = "http://127.0.0.1:1"  # nothing listens there, nor can a suite beside this one
 store(dead)
 p, _ = run(dead, r, EDIT)
-s.close()
 check("unreachable", p.returncode == 1 and p.stderr.strip() == "Ergana › server unreachable", p.stderr)
 
 
