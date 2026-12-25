@@ -314,8 +314,9 @@ workspace has a voice, only the script's words are sent to be spoken.
 From 0.40.0 a repository can list its own quick checks (lint, types, a few tests) in `.ergana`, at its root. When your
 agent commits, the ones that concern the committed files run: nothing is said when they pass, and a failing one
 refuses the commit until it passes or you allow that one commit in the question your agent asks. It needs a machine
-signed in to Ergana, and your own commits in a terminal are never checked. With no list, Ergana offers to have your
-agent write one. To add a check by hand, add lines like these:
+signed in to Ergana, and your own commits in a terminal are never checked. With no list, your agent finds the checks
+the repository already has and opens a pull request with them, then one person of the company is asked once to approve
+the commands. No commit is checked before that yes. To add a check by hand, add lines like these:
 
 ```
 # lint the Python files the commit takes
