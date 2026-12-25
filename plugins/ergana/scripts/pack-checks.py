@@ -1121,14 +1121,18 @@ def names_in(top, args, ends):
 
 def once_committed(top, ref, base, files, also, ends):
     """The files the push will change once those of `also` are committed, or None when that cannot be told from here: a new
-    file beside a deleted one may be a rename, which git sees only once it is committed."""
+    file beside a deleted one may be a rename, which git sees only once it is committed, and a file taken out of the index but
+    still on disk (`git rm --cached`) may leave the push or come back into it."""
+    gone = {n for n in also if not os.path.lexists(os.path.join(top, n))}
+    held = names_in(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"], ends)
+    kept = names_in(top, ["ls-files", "-z", "--full-name"], ends)
+    if kept is None or (set(also) & (held or set())) - gone - kept:
+        return None
     if base is None:
         return with_also(top, files, also)
     branch = git_within(top, ["symbolic-ref", "--short", "HEAD"], ends)
     if branch is None or (branch[0] == 0 and branch[1].strip() == ref):
         return files if branch else None  # the branch is its own start (no remote yet): a push of it has nothing to compare
-    gone = {n for n in also if not os.path.lexists(os.path.join(top, n))}
-    held = names_in(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"], ends)
     differs = names_in(top, ["diff", "--name-only", "-z", "--no-renames", "--no-relative", base], ends)
     if held is None or differs is None:
         return None

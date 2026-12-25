@@ -940,7 +940,8 @@ def read_line(command, base, line, depth=0, read=True):
             if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
                 here = None
         elif name == "git":
-            steady = git_words(values, followed) in STEADY_GIT
+            steady = (verb := git_words(values, followed)) in STEADY_GIT or verb == "diff" and not any(
+                v[2] is None or re.match("--(q|ex|che|no-in)", v[0]) for v in values)  # those fail when something differs
 
     def git_words(values, followed):
         """Reads one git command; its verb, or None."""
