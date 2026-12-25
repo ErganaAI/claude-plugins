@@ -4,8 +4,8 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.42.0 (2026-12-25)
 
-- Rule pack checks now read the version of the library in your project, and skip a project older than the version they need. When the version cannot be told, the check runs as before.
-- Fewer false alarms from the React checks: a ref filled once on first render, a ref read by a debounced function, and a page element kept in state and changed inside an Effect.
+- A rule pack check can now set a minimum version of a library, and skips a project on an older one. When the version cannot be told, the check runs as before.
+- Fewer false alarms from the React checks: methods called on a ref just filled on first render, refs read in a lodash debounce callback, and DOM elements held in state and changed in an Effect.
 
 ## 0.41.1 (2026-12-25)
 
