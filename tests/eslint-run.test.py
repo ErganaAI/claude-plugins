@@ -114,7 +114,17 @@ if ci.returncode != 0:
         sys.exit(0)
 MODULES = os.path.join(TOOLS, "node_modules")
 
-top = repo(lambda nm: os.symlink(MODULES, nm))
+
+def without(*left_out):
+    def node_modules(nm):
+        os.mkdir(nm)
+        for name in os.listdir(MODULES):
+            if name not in left_out:
+                os.symlink(os.path.join(MODULES, name), os.path.join(nm, name))
+    return node_modules
+
+
+top = repo(without("eslint-plugin-react-hooks"))
 change(top, "web/a.js", "const unused = 1;\nconsole.log(1 == 2);\n")
 cli = subprocess.run(["npm", "exec", "--no", "--", "eslint"] + FLAGS + ["--", "a.js"], cwd=os.path.join(top, "web"),
                      capture_output=True, text=True, env=ENV)
@@ -192,28 +202,38 @@ INDEX_KEY_FOUND = {"bad": [7], "bad-component-arm": [7], "bad-constant-objects":
                    "bad-repeated-no-id": [8], "bad-constant-address": [9, 10, 11],
                    "bad-list-not-constant": list(range(27, 40)), "bad-nested-changed": [12, 17], "bad-reordered-in-place": [11, 12],
                    "bad-self-reference": [12, 14], "bad-parts-with-id": [12, 13, 14], "bad-outer-index": [8, 9, 10],
-                   "bad-literals-changed": [14, 15, 16],
+                   "bad-literals-changed": [14, 15, 16], "bad-email-repeated": [9],
                    "bad-text-not-constant": list(range(11, 16))}
-INDEX_KEY_CONFIG = (
-    "import eslintReact from '@eslint-react/eslint-plugin';\nimport tseslint from 'typescript-eslint';\n"
-    "export default [{files: ['**/*.tsx'], plugins: {'@eslint-react': eslintReact},\n"
+REACT_CONFIG = (
+    "import eslintReact from '@eslint-react/eslint-plugin';\nimport reactHooks from 'eslint-plugin-react-hooks';\n"
+    "import tseslint from 'typescript-eslint';\n"
+    "export default [{files: ['**/*.tsx'], plugins: {'@eslint-react': eslintReact, 'react-hooks': reactHooks},\n"
     "  languageOptions: {parser: tseslint.parser, parserOptions: {ecmaFeatures: {jsx: true}}}}];\n")
 
 
-def index_key_run(name):
+def react_run(path, rule):
     """One case in its own checkout: an answer lists 20 findings at most."""
-    top = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": INDEX_KEY_CONFIG})
-    with open(os.path.join(INDEX_KEY_CASES, name), encoding="utf-8") as f:
-        change(top, "web/" + name, f.read())
-    return run_rules(top, [INDEX_KEY])
+    top = repo(lambda nm: os.symlink(MODULES, nm), extra={"web/eslint.config.mjs": REACT_CONFIG})
+    with open(path, encoding="utf-8") as f:
+        change(top, "web/" + os.path.basename(path), f.read())
+    return run_rules(top, [rule])
 
 
-cases = sorted(os.listdir(INDEX_KEY_CASES))
+# The React pack's wrappers of the compiler's rules, on the alerts a file proves wrong and the faults beside them
+RENDER_CASES = os.path.join(ROOT, "tests", "fixtures", "react-render")
+RENDER_FOUND = {"refs-bad": [14, 20, 24, 32, 39, 40, 49, 56, 57, 63, 64, 70, 76, 82], "refs-bad-import-require": [6], "refs-bad-flush": [7],
+                "refs-bad-own-debounce": [7], "immutability-bad": [8, 14, 20, 26, 32, 38, 44, 53]}
+cases = [(os.path.join(INDEX_KEY_CASES, case), INDEX_KEY, INDEX_KEY_FOUND) for case in sorted(os.listdir(INDEX_KEY_CASES))]
+cases += [(os.path.join(RENDER_CASES, case), "ergana/%s-items" % case.split("-")[0], RENDER_FOUND)
+          for case in sorted(os.listdir(RENDER_CASES))]
 with ThreadPoolExecutor(4) as pool:
-    for case, r in zip(cases, pool.map(index_key_run, cases)):
-        want = INDEX_KEY_FOUND.get(case[:-4], [])
-        check("no-array-index-key-data: %s %s" % (case, "alerts on its lines" if want else "is silent"),
-              r.get("outcome") == ("failed" if want else "passed") and found(r) == [(INDEX_KEY, n) for n in want], r)
+    for (path, rule, lines), r in zip(cases, pool.map(lambda c: react_run(*c[:2]), cases)):
+        case = os.path.basename(path)
+        want = lines.get(case[:-4], [])
+        # The compiler may report one line twice.
+        got = sorted(set(found(r)))
+        check("%s: %s %s" % (rule[7:], case, "alerts on its lines" if want else "is silent"),
+              r.get("outcome") == ("failed" if want else "passed") and got == [(rule, n) for n in want], r)
 
 
 # The TypeScript pack's wrappers, on the pack's bench cases (tests/fixtures/ts-wrappers, copied from ErganaAI/server's
@@ -313,15 +333,6 @@ results = run_answer(any_rule, [UNBOUND, "@typescript-eslint/no-explicit-any"]).
 check("unbound-method-outside-expect without a typed config is not run (tool_missing) beside another rule's findings",
       [r.get("outcome") for r in results] == ["failed", "tool_missing"]
       and ("web/z.ts", 1) in found_in(results[0]), results)
-
-
-def without(*left_out):
-    def node_modules(nm):
-        os.mkdir(nm)
-        for name in os.listdir(MODULES):
-            if name not in left_out:
-                os.symlink(os.path.join(MODULES, name), os.path.join(nm, name))
-    return node_modules
 
 
 bare_js = repo(without("typescript-eslint", "@typescript-eslint", "typescript"))

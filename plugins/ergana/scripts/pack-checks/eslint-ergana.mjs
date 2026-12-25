@@ -440,6 +440,47 @@ const within = (node, ancestor) => {
   for (let n = node; n; n = n.parent) if (n === ancestor) return true;
   return false;
 };
+const EFFECTS = ["useEffect", "useLayoutEffect", "useInsertionEffect"];
+const inEffect = (node) => {
+  for (let fn = functionOf(node); fn; fn = functionOf(fn))
+    if (fn.parent?.type === "CallExpression" && fn.parent.arguments[0] === fn && listed(EFFECTS, callName(fn.parent))) return true;
+  return false;
+};
+// Whether an identifier is a state typed as a DOM element or nothing: useState<HTMLInputElement | null>(null).
+// A name the file declares or imports itself (type HTMLBoxElement = {...}) is no DOM type.
+const holdsElement = (context, id) => {
+  const def = id?.type === "Identifier" ? variableOf(context, id)?.defs[0] : null;
+  const pair = def?.node.type === "VariableDeclarator" && def.node.id.type === "ArrayPattern" ? def.node : null;
+  if (pair?.id.elements[0] !== def?.name || callName(pair?.init) !== "useState") return false;
+  const type = (pair.init.typeArguments ?? pair.init.typeParameters)?.params[0];
+  const types = (type?.type === "TSUnionType" ? type.types : [type]).filter((t) => !/^TS(Null|Undefined)Keyword$/.test(t?.type));
+  return (
+    types.length > 0 &&
+    types.every(
+      (t) =>
+        t?.type === "TSTypeReference" &&
+        /^(HTML|SVG)(\w+)?Element$/.test(t.typeName.name ?? "") &&
+        !variableOf(context, t.typeName)?.defs.length,
+    )
+  );
+};
+// Whether a function is handed to lodash's debounce with no options: it then runs from a timer, never at
+// once. Options may ask for a first call at once (leading), and flush() runs a waiting call. In
+// useRef(debounce(fn)).current the statement reads a ref itself, and this report is the only one on it.
+const LODASH_DEBOUNCE = /^lodash(-es)?[./]debounce(\.js)?$/;
+const debounced = (context, fn) => {
+  const call = fn?.parent;
+  if (call?.type !== "CallExpression" || call.arguments[0] !== fn || call.arguments.length > 2) return false;
+  if (call.arguments[1]?.type === "SpreadElement") return false;
+  for (let n = call.parent; n && !/Function|Statement/.test(n.type); n = n.parent)
+    if (n.type === "MemberExpression" && n.property.name === "current") return false;
+  const def = call.callee.type === "Identifier" ? variableOf(context, call.callee)?.defs[0] : null;
+  if (def?.type !== "ImportBinding" || /\bflush\b/.test(context.sourceCode.text)) return false;
+  // import debounce = require("lodash/debounce") has no source here: not proven.
+  const from = def.parent?.source?.value;
+  const name = def.node.type === "ImportSpecifier" ? `${from}/${def.node.imported.name}` : from;
+  return def.node.type !== "ImportNamespaceSpecifier" && LODASH_DEBOUNCE.test(name);
+};
 const browserSource = /\b(localStorage|sessionStorage|document|window|navigator|matchMedia)\b/;
 const noMemoOrCallback = /\b(?:React\.)?use(?:Memo|Callback|ImperativeHandle)\b/;
 
@@ -871,6 +912,8 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
       const fn = functionOf(node);
       const nested = fn != null && !isComponentOrHook(fn);
       if (/Modifying a variable defined outside a component or hook/.test(message)) return !nested;
+      // A DOM element kept in state, changed in an Effect: the DOM is changed there, never in render.
+      if (inEffect(node) && holdsElement(context, node)) return false;
       // A ref's current written: refs are there to be written, and a write while rendering is
       // refs-not-in-render's, through ergana/refs-items.
       let write = node;
@@ -1013,27 +1056,43 @@ export function erganaPlugin({ reactHooks, eslintReact, builtinRules, typescript
     }],
     "refs-items": [hooks.refs, (d, context) => {
       // The ruling's one exception, in any empty check: if (!ref.current) ref.current = make()
-      // fills the ref once, on the first render, while it is still empty. The compiler accepts
-      // `=== null` and flags the read in `!ref.current`.
+      // fills the ref once, on the first render, while it is still empty, and may then call the
+      // new value's own methods (ref.current.init(props)) and drop what they return. The compiler
+      // accepts the read in `=== null` and flags the one in `!ref.current`, and those calls in both.
       const node = nodeOf(d, context);
-      let test = node;
-      while (test && !(test.parent?.type === "IfStatement" && test.parent.test === test)) test = test.parent;
-      const fill = test?.parent;
+      // The report points at the start of the function handed over, its first parameter's in (x => ...).
+      const fn = /Function/.test(node.type) ? node : functionOf(node);
+      if (fn?.range[0] === node.range[0] && debounced(context, fn)) return false;
+      let fill = node;
+      while (fill && fill.type !== "IfStatement") fill = fill.parent;
       if (!fill || fill.alternate) return true;
-      const empty = test.type === "UnaryExpression" && test.operator === "!" ? test.argument : null;
-      if (empty?.type !== "MemberExpression" || empty.property?.name !== "current" || empty.object?.type !== "Identifier")
-        return true;
-      const ref = empty.object.name;
-      const body = fill.consequent.type === "BlockStatement" ? fill.consequent.body : [fill.consequent];
+      const { test } = fill;
+      const empty =
+        test.type === "UnaryExpression" && test.operator === "!"
+          ? test.argument
+          : test.type === "BinaryExpression" && /^===?$/.test(test.operator) && test.right.raw === "null"
+            ? test.left
+            : null;
+      const current = (n) =>
+        n?.type === "MemberExpression" && !n.computed && n.property.name === "current" && n.object.type === "Identifier"
+          ? n.object.name
+          : null;
+      const ref = current(empty);
+      if (!ref) return true;
+      const [first, ...rest] = fill.consequent.type === "BlockStatement" ? fill.consequent.body : [fill.consequent];
       const fillsRef = (st) =>
-        st.type === "ExpressionStatement" &&
+        st?.type === "ExpressionStatement" &&
         st.expression.type === "AssignmentExpression" &&
         st.expression.operator === "=" &&
-        st.expression.left.type === "MemberExpression" &&
-        st.expression.left.property?.name === "current" &&
-        st.expression.left.object?.type === "Identifier" &&
-        st.expression.left.object.name === ref;
-      return !(body.length > 0 && body.every(fillsRef));
+        current(st.expression.left) === ref;
+      const callsIt = (st) => {
+        let n = st.type === "ExpressionStatement" && st.expression.type === "CallExpression" ? st.expression : null;
+        while (n && current(n) !== ref) n = n.type === "CallExpression" ? n.callee : n.type === "MemberExpression" ? n.object : null;
+        return n !== null;
+      };
+      if (!fillsRef(first) || !rest.every((st) => fillsRef(st) || callsIt(st))) return true;
+      // What a call is given (init(other.current)) is read while rendering all the same.
+      return !(within(node, test) || rest.some((st) => callsIt(st) && node.range[0] === st.range[0]));
     }],
     "no-array-index-key-data": [eslintReact?.rules?.["no-array-index-key"], (d, context) => {
       const node = nodeOf(d, context);
