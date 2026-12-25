@@ -61,12 +61,10 @@ if ! git -C "$tmp/tree" -c user.name=preflight -c user.email=preflight@localhost
   exit 1
 fi
 # The suites get none of this Mac's variables and a throwaway home folder, so no token or setting of
-# yours steers them. Not a sandbox: the code still runs as you. The real python3 and node go first on
-# PATH: a version manager's shim (mise, pyenv, nvm) needs the home folder it is denied.
+# yours steers them (but SUITES_AT_ONCE, how many run side by side). Not a sandbox: the code still runs as you.
 mkdir "$tmp/home"
-py=$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))') || die "python3 is missing"
-node=$(node -p 'require("path").dirname(process.execPath)') || die "node is missing"
-{ (cd "$tmp/tree" && env -i PATH="$py:$node:$PATH" HOME="$tmp/home" LANG=en_US.UTF-8 \
+path=$(sh "$(dirname "$0")/real-path.sh") || die "cannot find the tools the suites need"
+{ (cd "$tmp/tree" && env -i PATH="$path" HOME="$tmp/home" LANG=en_US.UTF-8 ${SUITES_AT_ONCE:+"SUITES_AT_ONCE=$SUITES_AT_ONCE"} \
     https_proxy=$refused HTTPS_PROXY=$refused http_proxy=$refused HTTP_PROXY=$refused \
     all_proxy=$refused ALL_PROXY=$refused no_proxy=$direct NO_PROXY=$direct CI=true sh scripts/suites.sh) 2>&1
   echo $? >"$tmp/rc"; } | tee "$tmp/log"

@@ -11,6 +11,7 @@ import hmac
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -34,7 +35,7 @@ TOKEN = "SIGNIN-of-person-one"
 KEY = b"only Ergana holds it"
 #: The port of the plugin up to 0.36.0: a ticket for it names no port (`p`), and a helper that names none is on it.
 LEGACY_PORT = 47615
-failed, groups, worlds, tickets = [], [], [], []
+failed, groups, worlds, tickets, ports = [], [], [], [], set()
 # The contract's times in seconds, shortened; a world changes the one it looks at.
 TIMES = {"headers": 0.6, "answer": 6, "sign_in": 5, "run": 20, "kill": 0.5, "kept": 20, "tick": 60, "idle": 600,
          "hello": 0.5}
@@ -72,9 +73,19 @@ def runs(pid):
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port for a helper to take a moment later: below those a system hands out at random (32768 up on Linux, 49152 up
+    on macOS), which any server of a suite that runs beside this one could be given meanwhile; and never one twice."""
+    while True:
+        port = random.randrange(20000, 32768)
+        if port in ports:
+            continue
+        ports.add(port)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass  # taken
 
 
 def write(path, text, mode=0o600):

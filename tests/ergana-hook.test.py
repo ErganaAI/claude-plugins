@@ -244,10 +244,10 @@ check("cut-300", len(p.stderr.strip()) == 300, len(p.stderr))
 # 7 down, stalled, trickling
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-dead = "http://127.0.0.1:%d" % s.getsockname()[1]
-s.close()
+dead = "http://127.0.0.1:%d" % s.getsockname()[1]  # held, never listening: no suite beside this one is given the port
 store(dead)
 p, _ = run(dead, r, EDIT)
+s.close()
 check("unreachable", p.returncode == 1 and p.stderr.strip() == "Ergana › server unreachable", p.stderr)
 
 
