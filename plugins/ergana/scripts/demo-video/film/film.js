@@ -549,8 +549,7 @@
     const size = given.w > 0 && given.h > 0 ? { w: given.w, h: given.h } : sizes.get(shots[0].src);
     const title = str(scene.title, where, "title");
     const BAR = 23, MAX = { w: 604, h: 262 };
-    /* The whole picture leaves room for the slow drift, so that nothing of it is cut. */
-    const fit = Math.min(MAX.w / size.w, MAX.h / size.h) / 1.035;
+    const fit = Math.min(MAX.w / size.w, MAX.h / size.h);
     const win = windowFrame(root, "screen", title, where);
     win.classList.remove("card", "win");
     win.style.width = Math.max(240, fit * size.w) + "px";
@@ -610,8 +609,6 @@
         const p = inOut(span(t, z.at, ZOOM));
         s = mix(z.from.s, z.to.s, p); cx = mix(z.from.x, z.to.x, p); cy = mix(z.from.y, z.to.y, p);
       }
-      /* A slow drift in, so that a picture that stays never stands still. */
-      s *= 1 + 0.035 * span(t, scene.start, scene.len);
       const W = Math.min(MAX.w, s * size.w), H = Math.min(MAX.h, s * size.h);
       const x = clamp(W / 2 - s * cx, W - s * size.w, 0), y = clamp(H / 2 - s * cy, H - s * size.h, 0);
       const enter = span(t, scene.start, 18);
@@ -900,8 +897,8 @@
       l.layer.style.visibility = "visible";
       /* The outgoing scene stays whole under the incoming one's first half, then leaves: no grey dip between them. */
       l.layer.style.opacity = String(n3(p * (1 - inOut(q))));
-      const push = 1 + 0.028 * span(t, l.start, l.len);
-      l.content.style.transform = `translateY(${n3(14 * (1 - p) - 10 * q)}px) scale(${n3(push * (0.97 + 0.03 * p))})`;
+      /* A scene comes in, then holds still: the camera moves only to go to its content. */
+      l.content.style.transform = `translateY(${n3(14 * (1 - p) - 10 * q)}px) scale(${n3(0.97 + 0.03 * p)})`;
       return l.draw ? l.draw(t) : null;
     })));
     drawers.push(captions);
