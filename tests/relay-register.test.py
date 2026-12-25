@@ -12,9 +12,10 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "relay-register.sh")
 TMP = tempfile.mkdtemp()
@@ -54,7 +55,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+httpd = loopback.Server(("127.0.0.1", 0), H)
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 origin = "http://127.0.0.1:%d" % httpd.server_address[1]
 where = os.path.join(HOME, ".config", "ergana", origin.split("//")[1].replace(":", "_"))

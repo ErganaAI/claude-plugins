@@ -8,7 +8,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t \
-  GIT_COMMITTER_EMAIL=t@t
+  GIT_COMMITTER_EMAIL=t@t HOME="$tmp/home"
+mkdir "$HOME"
 
 # same|differs <name> <before> <after>
 same() {

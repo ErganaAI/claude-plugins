@@ -27,6 +27,7 @@ import urllib.parse
 import urllib.request
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "plugins", "ergana", "scripts", "demo-video")
 ENTRY = os.path.join(TOOL, "demo-video.py")
@@ -1023,7 +1024,7 @@ def serve_on(address, pages, hits):
 
         do_POST = do_HEAD = do_GET
 
-    server = http.server.ThreadingHTTPServer((address, 0), Handler)
+    server = loopback.Server((address, 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

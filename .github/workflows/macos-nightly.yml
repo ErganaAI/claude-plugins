@@ -2,7 +2,8 @@ name: macos nightly
 
 # ci.yml's suites on macOS, once a night on main's head (Q94): pull requests run them on their author's Mac
 # (scripts/preflight.sh), and a macOS minute is billed 10x Linux. A red night opens or updates the issue
-# "claude-plugins macOS nightly is red"; the next green night closes it.
+# "claude-plugins macOS nightly is red"; the next green night closes it. Red is every night that was to test and did
+# not end green: failed, cancelled, out of time, or never started.
 on:
   schedule:
     - cron: "30 2 * * *"
@@ -50,12 +51,13 @@ jobs:
       - name: Production unreachable
         run: echo "127.0.0.1 app.ergana.ai" | sudo tee -a /etc/hosts
       - name: Tests
-        run: sh scripts/suites.sh
+        # exec: the runner signals the step's own shell alone, and a cancelled or late run must say which suite hung.
+        run: exec sh scripts/suites.sh
 
   issue:
-    needs: suites
-    # The issue is main's: a manual run on another branch leaves it alone.
-    if: always() && github.ref == 'refs/heads/main' && (needs.suites.result == 'success' || needs.suites.result == 'failure')
+    needs: [head, suites]
+    # The issue is main's: a manual run on another branch leaves it alone, and so does a head already tested green.
+    if: always() && github.ref == 'refs/heads/main' && !(needs.head.result == 'success' && needs.head.outputs.tested == 'true')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -63,16 +65,22 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TITLE: claude-plugins macOS nightly is red
+      HEAD_JOB: ${{ needs.head.result }}
       RESULT: ${{ needs.suites.result }}
       RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - run: |
           open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
             -q "[.[] | select(.title == env.TITLE)][0].number // empty")
+          case $RESULT in
+            failure) how="failed" ;;
+            cancelled) how="were cancelled or ran out of time" ;;
+            *) how="did not run (the job before them: $HEAD_JOB)" ;;
+          esac
           if [ "$RESULT" = success ]; then
             [ -z "$open" ] || gh issue close "$open" --comment "Green again on $GITHUB_SHA: $RUN"
           elif [ -n "$open" ]; then
-            gh issue comment "$open" --body "Still red on $GITHUB_SHA: $RUN"
+            gh issue comment "$open" --body "Still red on $GITHUB_SHA, the suites $how: $RUN"
           else
-            gh issue create --title "$TITLE" --body "ci.yml's suites failed on macOS on main's $GITHUB_SHA: $RUN"
+            gh issue create --title "$TITLE" --body "ci.yml's suites $how on macOS on main's $GITHUB_SHA: $RUN"
           fi

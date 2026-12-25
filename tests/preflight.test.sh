@@ -34,7 +34,7 @@ git init -q --bare -b main "$tmp/origin.git"
 git clone -q "$tmp/origin.git" "$tmp/repo" 2>/dev/null
 cd "$tmp/repo" || exit 1
 mkdir tests scripts
-cp "$here/scripts/suites.sh" scripts/
+cp "$here/scripts/suites.sh" "$here/scripts/real-path.sh" scripts/
 # The suites run with none of this environment, and production is unreachable: every proxy variable
 # points to a refused loopback port.
 echo '[ -z "${GH_LOG:-}" ] && [ "$HOME" != "'"$HOME"'" ]' >tests/home.test.sh

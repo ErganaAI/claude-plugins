@@ -481,7 +481,8 @@ sh scripts/preflight.sh <pr-number> [<reviewed-commit>]
 ```
 
 It runs `scripts/suites.sh` (the suites, as CI runs them, with `CI=true`) on the pull request's head merged into
-`origin/main`, in a throwaway clone, with a throwaway home folder and none of your variables, and with every HTTP(S)
+`origin/main`, in a throwaway clone, with a throwaway home folder and none of your variables but `SUITES_AT_ONCE` (how
+many suites run side by side; by default half your cores, four at most), and with every HTTP(S)
 proxy variable on a refused loopback port (only loopback and the npm and PyPI registries skip it) so nothing reaches
 `app.ergana.ai`. It then posts the commit status `preflight` on the head. It is not a sandbox: the pull request's code
 runs as you, so run it only on a pull request whose code you would run yourself. On

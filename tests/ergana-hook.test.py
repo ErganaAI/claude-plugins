@@ -9,15 +9,15 @@ import re
 import os
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "ergana-hook.py")
 VERSION = json.load(open(os.path.join(ROOT, "plugins", "ergana", ".claude-plugin", "plugin.json")))["version"]
@@ -79,7 +79,7 @@ class Fake:
                     return m(self)
                 self.reply(*m)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd = loopback.Server(("127.0.0.1", 0), H)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.origin = "http://127.0.0.1:%d" % self.port
@@ -241,10 +241,7 @@ p, _ = run(srv.origin, r, EDIT)
 check("cut-300", len(p.stderr.strip()) == 300, len(p.stderr))
 
 # 7 down, stalled, trickling
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-dead = "http://127.0.0.1:%d" % s.getsockname()[1]
-s.close()
+dead = "http://127.0.0.1:1"  # nothing listens there, nor can a suite beside this one
 store(dead)
 p, _ = run(dead, r, EDIT)
 check("unreachable", p.returncode == 1 and p.stderr.strip() == "Ergana › server unreachable", p.stderr)

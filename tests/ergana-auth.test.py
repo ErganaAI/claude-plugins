@@ -21,11 +21,12 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "ergana-auth.py")
 
@@ -172,7 +173,7 @@ class FakeOAuth:
                     return self._json(200, body)
                 return self._json(400, {})
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd = loopback.Server(("127.0.0.1", 0), H)
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         self.host = "127.0.0.1:%d" % self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -1061,11 +1062,7 @@ class FileStoreTest(Base):
         self.assertIsNone(self.get())
 
     def test_page_token_endpoint_unreachable(self):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        closed = "http://127.0.0.1:%d" % s.getsockname()[1]
-        s.close()
-        os.environ["ERGANA_ORIGIN"] = closed
+        os.environ["ERGANA_ORIGIN"] = "http://127.0.0.1:1"  # nothing listens there, nor can a suite beside this one
         r, status, headers, body = self._page("redirect + '?state=' + state + '&code=code-9'")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("server unreachable", r.stderr)

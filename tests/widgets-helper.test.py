@@ -11,6 +11,7 @@ import hmac
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -22,9 +23,10 @@ import threading
 import time
 import traceback
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
 TMP = os.path.realpath(tempfile.mkdtemp())
@@ -33,7 +35,7 @@ TOKEN = "SIGNIN-of-person-one"
 KEY = b"only Ergana holds it"
 #: The port of the plugin up to 0.36.0: a ticket for it names no port (`p`), and a helper that names none is on it.
 LEGACY_PORT = 47615
-failed, groups, worlds, tickets = [], [], [], []
+failed, groups, worlds, tickets, ports = [], [], [], [], set()
 # The contract's times in seconds, shortened; a world changes the one it looks at.
 TIMES = {"headers": 0.6, "answer": 6, "sign_in": 5, "run": 20, "kill": 0.5, "kept": 20, "tick": 60, "idle": 600,
          "hello": 0.5}
@@ -71,9 +73,19 @@ def runs(pid):
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port for a helper to take a moment later: below those a system hands out at random (32768 up on Linux, 49152 up
+    on macOS), which any server of a suite that runs beside this one could be given meanwhile; and never one twice."""
+    while True:
+        port = random.randrange(20000, 32768)
+        if port in ports:
+            continue
+        ports.add(port)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass  # taken
 
 
 def write(path, text, mode=0o600):
@@ -148,7 +160,7 @@ class Ergana:
                     return self.reply(403, {"error": "ticket_refused"})
                 self.reply(200, {"expires_at": "x", "person": says["u"], "workspace": says["t"], "helper": says["h"]})
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = loopback.Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -410,6 +422,11 @@ def query(add=(), **change):
 
 def counting(got):
     return got.status == 200 and got.json == {"machine": MACHINE, "counting": {}}
+
+
+def shows(got, workspace):
+    """The script's own answer: a request whose time is over, or whose ticket could not be checked, is a 200 too."""
+    return got.status == 200 and isinstance(got.json, dict) and got.json.get("label") == "FIGURES of " + workspace
 
 
 # ---- the risky part first (sections 3 and 5): whose page, whose ticket, whose script
@@ -737,7 +754,8 @@ def asks_at_once():
         t.join()
     most = most_at_once(spans(w) + calls)
     check("twelve tickets at once: at most 4 sign-ins and calls at the same time", most == 4, most)
-    check("and all of them are answered, each in its turn", [g.status for g in got] == [200] * 12, got)
+    check("and all of them get their figures, each in its turn",
+          len(got) == 12 and all(any(shows(g, slug) for g in got) for slug in slugs), got)
     order = [line.split()[1] for line in w.asked()]
     check("in the order of arrival", len(order) == 12 and all(abs(i - slugs.index(s)) < 4 for i, s in enumerate(order)), order)
 
@@ -753,8 +771,11 @@ def asks_at_once():
     time.sleep(1)
     check("the fifth waits its turn", len(w.asked()) == before + 4, w.asked()[before:])
     write(os.path.join(w.home, "go"), "")
-    check("a page that stayed gets its answer", Answer(stays).status == 200, w.did())
-    check("and so do the four", [Answer(s).status for s in holding] == [200] * 4, w.did())
+    # How long each took from here tells why one has no figures (#292): at its time, or at once, its check having failed.
+    got = Answer(stays)
+    check("a page that stayed gets its figures", shows(got, "stays"), (got, w.did()))
+    got = [Answer(s) for s in holding]
+    check("and so do the four", all(shows(g, "acme") for g in got), (got, w.did()))
     time.sleep(0.5)
     check("a check nobody waits for any more is not started", [l.split()[1] for l in w.asked()[before + 4:]] == ["stays"]
           and len(w.ergana.calls) == calls + 5, (w.asked()[before:], w.did()))
@@ -771,8 +792,8 @@ def asks_at_once():
     time.sleep(1)
     check("a sign-in under way when its page leaves ends by itself, and nothing starts after it",
           spans(w)[-1][1] == -1 and len(w.ergana.calls) == calls and len(w.log()) == scripts, (spans(w)[done:], w.did()))
-    check("its place is free again", [g.status for g in w.together(*[lambda v=w.ticket(): w.figures(v) for _ in range(5)])]
-          == [200] * 5, w.did())
+    got = w.together(*[lambda v=w.ticket(): w.figures(v) for _ in range(5)])
+    check("its place is free again", all(shows(g, "acme") for g in got), (got, w.did()))
 
     # Its eight seconds go on while it waits.
     w = World("asks-late", answer=1.2, sign_in=14)
