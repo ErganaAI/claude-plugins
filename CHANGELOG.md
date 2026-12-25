@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.42.0 (2026-12-25)
+
+- Rule pack checks now read the version of the library in your project, and skip a project older than the version they need. When the version cannot be told, the check runs as before.
+- Fewer false alarms from the React checks: a ref filled once on first render, a ref read by a debounced function, and a page element kept in state and changed inside an Effect.
+
 ## 0.41.1 (2026-12-25)
 
 - Fewer false alarms from the React check on array indexes used as keys: a list the file itself proves constant no longer raises an alert, nor do lines cut from a constant text.
