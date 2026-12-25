@@ -29,6 +29,7 @@ expect one-at-once "$? $(most) $(wc -l <"$MARKS/most" | tr -d ' ')" "0 1 5"
 rm "$MARKS/most"
 SUITES_AT_ONCE=3 sh scripts/suites.sh >"$tmp/out"
 expect three-at-once "$? $(most) $(wc -l <"$MARKS/most" | tr -d ' ')" "0 3 5"
+expect says-each-start "$(grep -c '^-- tests/[1-5].test.sh starts$' "$tmp/out")" 5
 for bad in 0 x -1 03; do
   SUITES_AT_ONCE=$bad sh scripts/suites.sh >/dev/null 2>&1
   expect "refused-$bad" $? 2
@@ -104,4 +105,69 @@ sleep 0.5
 left=
 for p in $(cat "$MARKS/clean" "$MARKS/deaf"); do kill -0 "$p" 2>/dev/null && left="$left $p"; done
 expect interrupted-nothing-left "$left" ""
+
+# Interrupted as Ctrl-C does it under scripts/preflight.sh: what reads the output (tee) dies first. Two suites that
+# ignore the interruption are stopped all the same, and the temporary folder goes. Then the reader alone dies: the
+# next line written has nobody to read it, which stops the suites too.
+round=0
+deaf() {
+  fresh
+  round=$((round + 1)) # a pipe of its own each time
+  for n in 1 2; do
+    suite "deaf$n.test.sh" <<'SH'
+trap '' INT TERM
+echo "$HOME" >"$MARKS/home"
+echo $$ >"$MARKS/$(basename "$0")"
+i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+SH
+  done
+  echo 'until [ -e "$MARKS/end" ]; do sleep 0.1; done' | suite short.test.sh
+  mkfifo "$tmp/pipe$round"
+  cat "$tmp/pipe$round" >/dev/null &
+  reader=$!
+  SUITES_AT_ONCE=3 sh scripts/suites.sh >"$tmp/pipe$round" 2>/dev/null &
+  pid=$!
+  i=0
+  until [ "$(ls "$MARKS" | grep -c "^deaf")" -eq 2 ] || [ $i -gt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -s KILL "$reader"
+  wait "$reader" 2>/dev/null
+}
+# nothing_left <name>: no deaf suite, no temporary folder
+nothing_left() {
+  sleep 0.5
+  left=
+  for p in $(cat "$MARKS"/deaf*); do kill -0 "$p" 2>/dev/null && left="$left $p" && kill -s KILL "$p"; done
+  [ ! -e "$(cat "$MARKS/home")" ] || left="$left $(cat "$MARKS/home")"
+  expect "$1" "$(ls "$MARKS" | grep -c '^deaf')$left" 2
+}
+deaf
+kill -s TERM "$pid"
+wait "$pid"
+expect no-reader-status $? 143
+nothing_left no-reader-nothing-left
+deaf
+: >"$MARKS/end"
+i=0
+while kill -0 "$pid" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+nothing_left reader-gone-nothing-left
+
+# The shell that waits for a suite is killed, so nobody writes how the suite ended: it counts as failed, and is stopped.
+fresh
+suite lost.test.py <<'PY'
+import os, signal, time
+with open(os.environ["MARKS"] + "/lost", "w") as f:
+    f.write(str(os.getpid()))
+os.kill(os.getppid(), signal.SIGKILL)
+time.sleep(30)
+PY
+echo : | suite other.test.sh
+sh scripts/suites.sh >"$tmp/out" 2>&1 &
+pid=$!
+i=0
+while kill -0 "$pid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+kill -s TERM "$pid" 2>/dev/null
+wait "$pid"
+expect lost-status $? 1
+expect lost-named "$(tail -n 1 "$tmp/out")" "suites failed: lost.test.py"
+expect lost-nothing-left "$(kill -0 "$(cat "$MARKS/lost")" 2>/dev/null && echo alive)" ""
 exit $failed
