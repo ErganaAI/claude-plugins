@@ -821,6 +821,9 @@ FLOW = r'''() => ({dot: new DOMMatrix(getComputedStyle(document.querySelector(".
 # How much each visible scene is enlarged as a whole, and the screen's picture inside its window.
 HELD = r'''() => ({scenes: Array.from(document.querySelectorAll("#stage .scene > .content"))
     .filter((n) => getComputedStyle(n.parentElement).visibility === "visible").map((n) => new DOMMatrix(getComputedStyle(n).transform).a),
+  ground: Array.from(document.querySelectorAll("#ground *"), (n) => getComputedStyle(n).transform),
+  floating: Array.from(document.querySelectorAll("#stage .card, #stage .win, #stage .closing-panel, #stage .column"))
+    .filter((n) => getComputedStyle(n).visibility === "visible").map((n) => getComputedStyle(n).transform),
   picture: Array.from(document.querySelectorAll("#stage .view img"))
     .filter((n) => getComputedStyle(n).visibility === "visible").map((n) => getComputedStyle(n).transform)})'''
 SIZES = r'''() => ({figure: getComputedStyle(document.querySelector(".value")).fontSize,
@@ -835,7 +838,7 @@ for scene in films["en"]["scenes"]:
     end = scene["start"] + scene["len"] - 7
     seen["contrast"] += [[scene["kind"]] + found for found in page(film, end, CONTRAST)]
     # Once a scene is in, and once the camera has reached the last thing it goes to, nothing zooms any more.
-    seen.setdefault("held", []).append([scene["kind"]] + [page(film, f, HELD) for f in range(end - 24, end + 1, 6)])
+    seen.setdefault("held", []).append([scene["kind"]] + [page(film, f, HELD) for f in range(end - 12, end + 1, 3)])
     if scene["kind"] == "steps":
         seen["ticks"] = page(film, end, TICKS)
     if scene["kind"] == "flow":
@@ -897,9 +900,12 @@ def test_9_film_design():
     faint = sorted({"%s: %s %.2f" % (kind, where, ratio) for kind, where, _, ratio in seen["contrast"] if ratio < 4.5})
     check("9 every text has a contrast of 4.5 or more", len(seen["contrast"]) > 60 and not faint, faint)
     moving = [kind for kind, *frames in seen["held"]
-              if any(at["scenes"] != [1] for at in frames) or len({json.dumps(at["picture"]) for at in frames}) != 1]
-    check("9 no scene zooms slowly: each is at its own size, and a screen's picture stays where the camera left it",
-          len(seen["held"]) == 9 and not moving and any(at["picture"] for _, *frames in seen["held"] for at in frames),
+              if any(at["scenes"] != [1] for at in frames)
+              or len({json.dumps([at["picture"], at["ground"], at["floating"]]) for at in frames}) != 1]
+    check("9 nothing zooms or floats: each scene is at its own size, its cards and the ground hold still, and a "
+          "screen's picture stays where the camera left it",
+          len(seen["held"]) == 9 and not moving and any(at["picture"] for _, *frames in seen["held"] for at in frames)
+          and sum(len(frames[0]["floating"]) for _, *frames in seen["held"]) > 8 and seen["held"][0][1]["ground"],
           (moving, seen["held"]))
     check("9 every step has its tick before the scene leaves", seen["ticks"] == [1] * 5, seen["ticks"])
     strays = [at for at in seen["flow"] if abs(at["dot"] - at["boxes"][-1]) > 1 or at["lit"] != [0, 0, 0, 0, 1]]

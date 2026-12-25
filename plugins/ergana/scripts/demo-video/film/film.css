@@ -12,10 +12,10 @@
   --ground-a: #f7f8fa;
   --ground-b: #e6eaf2;
   --dot: rgba(20, 24, 33, 0.09);
-  --accent: #2563eb;
-  --accent-soft: #e3ecff;
-  --accent-text: #1d4ed8;
-  --accent-glow: rgba(37, 99, 235, 0.30);
+  --accent: #6a55dd;
+  --accent-soft: #ece9fb;
+  --accent-text: #5843c8;
+  --accent-glow: rgba(106, 85, 221, 0.30);
   --good: #0f7a4a;
   --good-soft: #dcf4e6;
   --warm: #e59a1f;
@@ -30,7 +30,7 @@
   --on-deep-soft: #b9c7e6;
   --deep-line: rgba(255, 255, 255, 0.14);
   --deep-fill: rgba(255, 255, 255, 0.07);
-  --blob-a: rgba(37, 99, 235, 0.16);
+  --blob-a: rgba(106, 85, 221, 0.16);
   --blob-b: rgba(229, 154, 31, 0.13);
   --blob-c: rgba(15, 122, 74, 0.10);
   --term: #101725;
@@ -276,7 +276,7 @@ body {
 .screen { border-radius: var(--radius-l); background: var(--paper); box-shadow: var(--shadow-m); border: var(--line-s) solid var(--line); overflow: hidden; position: absolute; }
 .view { position: absolute; left: 0; top: 23px; overflow: hidden; background: var(--paper); }
 .view img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; }
-.ring { position: absolute; border: var(--line-l) solid var(--accent); border-radius: var(--radius-s); box-shadow: var(--shadow-ring); }
+.ring { position: absolute; left: 0; top: 0; border: var(--line-l) solid var(--accent); border-radius: var(--radius-s); box-shadow: var(--shadow-ring); }
 .pointer { position: absolute; left: 0; top: 0; width: 22px; height: 26px; transform-origin: 3px 2px; z-index: 3; }
 .pointer path { fill: var(--ink); stroke: var(--paper); stroke-width: var(--stroke-s); stroke-linejoin: round; }
 .ripple { position: absolute; left: -20px; top: -20px; width: 40px; height: 40px; border-radius: var(--radius-round); border: var(--line-xl) solid var(--accent); background: var(--accent-glow); z-index: 2; }

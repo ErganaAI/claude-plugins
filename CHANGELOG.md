@@ -5,6 +5,8 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.43.1 (2026-12-25)
 
 - Demo videos no longer zoom slowly all along: the camera goes to what is shown, then holds still. A screen's picture now fills its whole frame.
+- Nothing floats up and down any more: cards, panels and the background hold still once they have arrived.
+- A highlight closes on its target once, smoothly, and stays there. The accent colour is now a deep purple instead of blue.
 
 ## 0.43.0 (2026-12-25)
 
