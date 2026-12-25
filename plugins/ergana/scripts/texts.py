@@ -213,6 +213,22 @@ MESSAGES = {
         "en": 'Workspaces connected on this machine: %s',
         "fr": 'Espaces connectés sur cette machine : %s',
     },
+    'check.existing_base': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it has no commit yet',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il n'a encore aucun commit",
+    },
+    'check.existing_files': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it has too many files',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il contient trop de fichiers",
+    },
+    'check.existing_other': {
+        "en": 'Ergana › this check runs without the similar code already in the repository: it could not be read',
+        "fr": "Ergana › cette vérification se fait sans le code semblable déjà présent dans le dépôt : il n'a pas pu être lu",
+    },
+    'check.existing_time': {
+        "en": 'Ergana › this check runs without some of the similar code already in the repository: looking it up took too long',
+        "fr": "Ergana › cette vérification se fait sans une partie du code semblable déjà présent dans le dépôt : sa recherche a pris trop de temps",
+    },
     'checks.agent_ask': {
         "en": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',
         "fr": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',
@@ -364,6 +380,10 @@ MESSAGES = {
     'hook.pack_check_not_run': {
         "en": 'Ergana › a rule pack check could not run',
         "fr": "Ergana › une vérification d'un pack de règles n'a pas pu s'exécuter",
+    },
+    'hook.pack_line_partly': {
+        "en": 'Ergana › the rule packs could not fully check this push: commit and push in two separate commands to get the full check',
+        "fr": "Ergana › les packs de règles n'ont pas pu vérifier entièrement ce push : faire le commit et le push dans deux commandes séparées pour obtenir la vérification complète",
     },
     'hook.pack_files_capped': {
         "en": 'Ergana › rule pack checks cover the first 2,000 changed files only',

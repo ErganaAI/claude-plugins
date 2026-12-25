@@ -275,6 +275,25 @@ for name, fn in (("stalled", stall), ("trickling", trickle)):
 p, _ = run(srv.origin, r, EDIT, lang="fr", timeout=5)
 check("too-slow-fr", "trop lent" in p.stderr, p.stderr)
 
+# the alarm and the socket's timeout come at the same moment: an alarm during the failure's line is no crash
+race = """
+import importlib.util, sys, time, urllib.request
+spec = importlib.util.spec_from_file_location("hook", sys.argv.pop(1))
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+class Late:
+    def open(self, req, timeout):
+        raise TimeoutError("timed out")
+urllib.request.build_opener = lambda *a: Late()
+say = hook.say
+hook.say = lambda key: (time.sleep(1.5), say(key))[1]
+hook.ask("before_edit", "http://127.0.0.1:9/mcp", {}, {}, {}, "s", "0", None, None, "", "",
+         time.monotonic() + 1.2, 0)
+"""
+p = subprocess.run([sys.executable, "-I", "-c", race, SCRIPT], capture_output=True, text=True, timeout=30,
+                   env={"PATH": os.environ["PATH"], "HOME": HOME, "LANG": "en"})
+check("too-slow-both-timeouts", p.returncode == 1 and p.stderr.strip() == "Ergana › server too slow", p.stderr)
+
 # 8 unreadable
 srv.mcp = (200, b"<html>SECRET-BODY</html>", [])
 p, _ = run(srv.origin, r, EDIT)
@@ -679,7 +698,11 @@ for name, command, cwd, kind, top, branch, origin in [
     root = hashlib.sha256(top.encode()).hexdigest()
     # a push asks plugin_settings for the packs on first (pack_folders), then sends before_edit
     names = [x["body"]["params"]["name"] for x in srv.calls[len(srv.calls) - n:]]
-    check(name, names == (["plugin_settings", "before_edit"] if kind == "push" else ["before_edit"]) and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
+    if name == "shell-commit-chain":  # a push after the commit asks for the packs at the same time (#276)
+        names.sort(reverse=True)
+        c = next(x for x in srv.calls[len(srv.calls) - n:] if x["body"]["params"]["name"] == "before_edit")
+        a = c["body"]["params"]["arguments"]
+    check(name, names == (["plugin_settings", "before_edit"] if "push" in command else ["before_edit"]) and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
           and a.get("root_hash") == root and a.get("session_id") == "s1" and "command" not in a
           and "file_path" not in a and command not in json.dumps(c["body"]), a)
     check(name + "-no-path", all(top not in str(v) for v in a.values()), a)
@@ -751,9 +774,9 @@ def jesc(t):
     return json.dumps(t, ensure_ascii=False)[1:-1]
 
 
-def named(title, sid="n1", parts=(), state=None, data=True, raw=()):
+def named(title, sid="n1", parts=(), state=None, data=True, raw=(), titles=()):
     """The name session_state sends for the hook's session_title, with parts [(file, bytes)] declared and
-    state (name, last, before) written as session-name.sh does."""
+    state (name, last, before, and what follows) written as session-name.sh does; `titles`: the transcript's."""
     shutil.rmtree(cfg, ignore_errors=True)
     shutil.rmtree(pdata, ignore_errors=True)
     folder = os.path.join(cfg, "session-title", sid.replace("/", "_"))
@@ -772,9 +795,12 @@ def named(title, sid="n1", parts=(), state=None, data=True, raw=()):
     env = {"CLAUDE_CONFIG_DIR": cfg}
     if data:
         env["CLAUDE_PLUGIN_DATA"] = pdata
+    transcript = os.path.join(cfg, "t.jsonl")
+    with open(transcript, "w") as fh:
+        fh.write("".join('{"type":"custom-title","customTitle":"%s"}\n' % jesc(t) for t in titles))
     n = len(srv.calls)
     run(srv.origin, r, ["state=working", "name=.session_title"], tool="session_state", extra_env=env,
-        hook={"session_id": sid, "cwd": r, "session_title": title})
+        hook={"session_id": sid, "cwd": r, "session_title": title, "transcript_path": transcript})
     return srv.calls[-1]["body"]["params"]["arguments"].get("name") if len(srv.calls) > n else None
 
 
@@ -785,6 +811,13 @@ check("name-suffix-stripped", named("Fix billing [x]", parts=[("a.suffix", b" [x
 check("name-no-part-as-given", named("Fix billing", state=("Fix billing", "Fix billing", "")) == "Fix billing")
 check("name-old-title-before", named("F3 \xb7 Old", parts=P, state=("New", "F3 \xb7 New", "F3 \xb7 Old")) == "New")
 check("name-last-title-part-changed", named("Old \xb7 New", state=("New", "Old \xb7 New", "")) == "New")
+# the person back to the title before (#87): the last title was written since it was set; and a title edited after a declared
+# part changed (#88) loses the part it carries. The state's lines after `before`: size, the parts of last, those of before
+BACK = ("New", "F4 \xb7 New", "F3 \xb7 Old", "0", "F4 \xb7 ", "", "F3 \xb7 ", "")
+check("name-renamed-back", named("F3 \xb7 Old", state=BACK, titles=("F4 \xb7 New", "F3 \xb7 Old")) == "Old")
+check("name-last-title-not-written-yet", named("F3 \xb7 Old", state=BACK, titles=("F3 \xb7 Old",)) == "New")
+check("name-edited-after-a-part-changed", named("F3 \xb7 Mine [a]", parts=[("a.prefix", b"F4 \xc2\xb7 ")],
+      state=("Fix", "F3 \xb7 Fix [a]", "", "0", "F3 \xb7 ", " [a]", "", "")) == "Mine")
 check("name-bad-id-as-given", named("F3 \xb7 X", sid="a.b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X"
       and named("F3 \xb7 X", sid="a/b", parts=P, state=("X", "F3 \xb7 X", "")) == "F3 \xb7 X")
 check("name-no-data-as-given", named("F3 \xb7 X", parts=P, state=("X", "F3 \xb7 X", ""), data=False) == "F3 \xb7 X")

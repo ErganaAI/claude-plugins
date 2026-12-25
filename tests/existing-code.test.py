@@ -251,12 +251,45 @@ check("one file added: the files already judged are not handed again", all(("pkg
 plain = os.path.join(TMP, "plain")
 os.makedirs(plain)
 r = existing(plain, folder)
-check("not a repository: nothing, no error", r == {"units": 0, "computed": [], "indexed": 0}, r)
+check("not a repository: nothing, no error", r == {"units": 0, "computed": [], "indexed": 0, "skipped": "other"}, r)
 shutil.rmtree(os.path.join(folder2, "existing"))
 r = existing(big, folder2, seconds=-1)
 check("over its time budget: nothing, remembered", r["units"] == 0 and os.path.exists(os.path.join(folder2, "existing", "failed")), r)
+check("over its time budget: the reason is told", r.get("skipped") == "time", r)
 r = existing(big, folder2)
 check("and not tried again for the same base", r["units"] == 0 and r["indexed"] == 0, r)
+check("and not told again", "skipped" not in r, r)
+
+# --- a check with no index says so, once, in the person's language (#204) ------------------------------------------------
+def told(lang="en_US.UTF-8", session="s2"):
+    HOOK_ENV["LANG"] = lang
+    HOOK_ENV.pop("LC_ALL", None)
+    out, raw = check_input("begin_check", {"session_id": session}, session=session)
+    return json.loads(raw).get("systemMessage"), out
+
+
+repo = make_repo("many")
+for i in range(8001):  # one more than the index takes
+    put(repo, "lib/m%d.py" % i, "")
+git(repo, "add", ".")
+git(repo, "commit", "-qm", "many")
+git(repo, "remote", "remove", "origin")
+put(repo, "pkg/cart.py", PRICING)
+line, out = told()
+check("too many files: one line says so", line == "Ergana › this check runs without the similar code already in the repository: it has too many files", line)
+check("too many files: the check goes on", out.get("permissionDecision") == "allow" and "existing_code" not in out["updatedInput"]
+      and "skipped" not in out["updatedInput"], out)
+check("too many files: said once", told()[0] is None)
+line, _ = told("fr_FR.UTF-8", "s3")
+check("too many files: in the person's language", line and line.startswith("Ergana › ") and "without" not in line, line)
+repo = os.path.join(TMP, "unborn")
+subprocess.run(["git", "init", "-q", repo], check=True, env=ENV)
+put(repo, ".ergana", "workspace = acme\n")
+put(repo, "a.py", PRICING)
+prepared, folder = prepare(repo)
+check("no commit yet: the reason is told", existing(repo, folder).get("skipped") == "base")
+repo = big
+check("an index that works says nothing", told(session="s4")[0] is None)
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failed:
