@@ -679,7 +679,11 @@ for name, command, cwd, kind, top, branch, origin in [
     root = hashlib.sha256(top.encode()).hexdigest()
     # a push asks plugin_settings for the packs on first (pack_folders), then sends before_edit
     names = [x["body"]["params"]["name"] for x in srv.calls[len(srv.calls) - n:]]
-    check(name, names == (["plugin_settings", "before_edit"] if kind == "push" else ["before_edit"]) and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
+    if name == "shell-commit-chain":  # a push after the commit asks for the packs at the same time (#276)
+        names.sort(reverse=True)
+        c = next(x for x in srv.calls[len(srv.calls) - n:] if x["body"]["params"]["name"] == "before_edit")
+        a = c["body"]["params"]["arguments"]
+    check(name, names == (["plugin_settings", "before_edit"] if "push" in command else ["before_edit"]) and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
           and a.get("root_hash") == root and a.get("session_id") == "s1" and "command" not in a
           and "file_path" not in a and command not in json.dumps(c["body"]), a)
     check(name + "-no-path", all(top not in str(v) for v in a.values()), a)

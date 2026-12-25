@@ -242,6 +242,11 @@ workspace has a voice, only the script's words are sent to be spoken.
   tools `report_pack_checks`, `report_pack_tools` and `answer_pack_install` are the hooks' own and an agent's direct call
   is denied. New lines: `Ergana › a rule pack check could not run` and `Ergana › rule pack checks cover the first 2,000
   changed files only`, besides the server's refusal and time-limit lines.
+- A push after a commit on the same command line (`git commit ... && git push`) gets those checks too, on what it changes
+  and on the files the commit is about to take. When something else on the line may change files before the commit (a
+  program, a redirection to a file), the checks cannot run first: the push is refused, asking for two commands, when the
+  pack is Enforced everywhere it is on (the hook asks `list_rule_packs`, with no arguments), else it goes through with
+  one line. With no rule pack on, nothing changes.
 - From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after
   its review: the plugin's hook approves Ergana's three check calls (`check_done`, `begin_check`, `record_check`), so
   they ask no permission. Your own deny rules still hold, and every other call keeps your permission settings.

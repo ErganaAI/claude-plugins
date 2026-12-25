@@ -16,8 +16,8 @@ be sent, no setup offered. There is no fallback to another branch.
     check.<name>.dir = <folder>            optional: the command runs there, with the files under it only
 
 Other lines are not this script's. Callers load it by its path (with `__file__`) and use `read`, `plan` (one check's command for a
-list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
-commits of a command line), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
+list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `line_of` (the
+commits and the pushes of a command line, #276), `commits`, `carries` and `committed` (what such a push takes), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
 question dialog: `asked` and `answered` read their answer (DR-0492.D1).
 
@@ -352,6 +352,17 @@ WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
 READ = {"git", "cd", "pushd", "popd", "eval"}
 ADDS = ("add", "stage")
 DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
+#: Commands that change no file and no branch, and git's: what stands before a commit and is none of these may write what
+#: it takes. MOVES may point a branch somewhere else, and change no file.
+QUIET = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "which", "type", "test", "[", "[[", "export", "set", "for",
+         "true", "false", ":", "ls", "cat", "head", "tail", "wc", "jq", "basename", "dirname", "pwd", "date", "sleep",
+         "exit", "fi", "done", "cd", "pushd", "popd"}
+QUIET_GIT = {"add", "stage", "commit", "push", "status", "diff", "log", "show", "fetch", "rev-parse", "rev-list",
+             "ls-files", "ls-remote", "remote", "config", "describe", "merge-base", "rm"}
+MOVES = {"branch", "tag", "symbolic-ref"}
+#: `git push`'s options whose value is the next word, and those that push every branch.
+PUSH_VALUES = {"-o", "--push-option", "--receive-pack", "--exec"}
+PUSH_ALL = {"--all", "--branches", "--mirror", "--repo"}
 #: Programs that only print or search the words they are given, and those of which it is only sure when they come
 #: first: elsewhere such a word may be another program's value (`sudo -u claude git commit`).
 PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "man", "which", "whereis", "tldr",
@@ -588,12 +599,13 @@ def braces(word, live, depth=0):
 
 
 def tokens(text):
-    """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )) and ("inner", what
-    a `$(...)` or backquotes hold), which comes before the word it is in. Redirections and comments are left out. A
+    """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), ("inner", what
+    a `$(...)` or backquotes hold), which comes before the word it is in, and ("write",) for a redirection to a file
+    (/dev/ apart). Other redirections and comments are left out. A
     word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
     makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
     braces)."""
-    out, word, live, literal, known, redirect, quote, i = [], None, [], True, True, False, "", 0
+    out, word, live, literal, known, redirect, quote, i = [], None, [], True, True, "", "", 0
 
     def add(more, unquoted=False):
         nonlocal word
@@ -604,7 +616,12 @@ def tokens(text):
     def end():
         nonlocal word, literal, known, redirect
         if word is not None:
-            if not redirect:
+            if redirect:
+                target = "".join(word)
+                if ">" in redirect and not target.startswith("/dev/") \
+                        and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
+                    out.append(("write",))
+            else:
                 word, words = "".join(word), None
                 if known:
                     try:
@@ -612,7 +629,7 @@ def tokens(text):
                     except TooMany:
                         pass
                 out.append(("word", word, literal, words))
-            word, literal, known, redirect = None, True, True, False
+            word, literal, known, redirect = None, True, True, ""
             del live[:]
 
     while i < len(text):
@@ -659,12 +676,13 @@ def tokens(text):
                 word = None  # the descriptor of `2>&1`
                 del live[:]
             end()
+            first = i
             while i + 1 < len(text) and text[i + 1] in "<>&|":
                 i += 1
-            redirect = True
+            redirect = text[first:i + 1]
         elif c in ";&|()\n":
             end()
-            redirect = False
+            redirect = ""
             out.append(("op", ";" if c == "\n" else c))
         else:
             literal, known = literal and c not in "$*?[{", known and c != "$"
@@ -839,29 +857,48 @@ def script_of(values):
     return None
 
 
+def line_of(command, base):
+    """{"commits", "pushes"} of a command line, each in order. A commit: {"folder", "base", "all", "include", "paths",
+    "unknown", "adds", "sure"}, `adds` being the `git add`s before it, each (folder, words after `add`), None for what
+    the text does not tell, and `sure` whether nothing else before it may change files. A push: {"folder", "words", as
+    `expanded` gives them, "commits", those before it, "moved", whether a branch may have changed before it}. `folder`
+    is None for one the text shows without telling its folder."""
+    line = {"adds": [], "commits": [], "pushes": [], "sure": True, "moved": False, "base": base}
+    if isinstance(command, str):
+        read_line(command, base, line)
+    return {"commits": line["commits"], "pushes": line["pushes"]}
+
+
 def commits(command, base):
-    """The `git commit`s of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
-    `adds` being the `git add`s before it, each (folder, words after `add`), None for what the text does not tell.
-    `folder` is None for a commit the text shows without telling its folder."""
-    return [dict(one, base=base) for one in commits_in(command, base)] if isinstance(command, str) else []
+    """The commits of `line_of`."""
+    return line_of(command, base)["commits"]
 
 
-def commits_in(command, base, depth=0, read=True, adds=None):
-    """`commits`, without `base`. `read` is False behind a program that is not read through: none is placed. `adds`:
-    the `git add`s already seen, to which this command's are added."""
-    adds = [] if adds is None else adds
+def read_line(command, base, line, depth=0, read=True):
+    """Adds to `line` (line_of) what this command holds. `read` is False behind a program that is not read through:
+    nothing is placed."""
+    def unsure():
+        line["sure"], line["moved"] = False, True
+
     if depth > 3:
-        return []
-    found, here, outer, words = [], base, [], []
+        unsure()
+        return
+    here, outer, words = base, [], []
 
     def segment():
         nonlocal here
+        first = next((os.path.basename(w) for w in (word[0] for word in words)
+                      if w not in LEADING and not ASSIGNMENT.match(w)), "")
         values, followed = unwrapped(list(words))
         del words[:]
         if not values:
+            if not followed and first not in QUIET:
+                unsure()
             return
         followed = followed and read
         name = os.path.basename(values[0][0])
+        if not followed or not (name in QUIET or name in ("git", "eval") or (name in SHELLS and script_of(values))):
+            unsure()
         if name == "cd":
             args = [v for v in values[1:] if v[0] == "-" or not v[0].startswith("-")]
             here = folder_after(here, args[0], here) if args else os.path.expanduser("~")
@@ -870,11 +907,13 @@ def commits_in(command, base, depth=0, read=True, adds=None):
         elif name in SHELLS:
             script = script_of(values)
             if script:
-                found.extend(commits_in(script[0], here, depth + 1, followed, adds))
+                read_line(script[0], here, line, depth + 1, followed)
         elif name == "eval":
             told = followed and all(v[2] is not None for v in values)
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
-            found.extend(commits_in(text, here, depth + 1, told, adds))
+            if not told:
+                unsure()
+            read_line(text, here, line, depth + 1, told)
             if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
                 here = None
         elif name == "git":
@@ -897,17 +936,30 @@ def commits_in(command, base, depth=0, read=True, adds=None):
                 i += 2 if option in GLOBAL_ELSEWHERE else 1
         verb = values[i][0] if i < len(values) else None
         where = where if followed else None
+        after = expanded(values[i + 1:])
+        new_branch = verb in ("checkout", "switch") and len(after) == 2 and after[0][0] in ("-b", "-B", "-c", "-C")
+        if verb in MOVES or new_branch:
+            line["moved"] = True
+        elif verb is not None and verb not in QUIET_GIT:
+            unsure()
         if verb in ADDS:
-            adds.append((where, add_words(expanded(values[i + 1:]))))
+            line["adds"].append((where, add_words(after)))
         elif verb == "commit":
-            found.append(dict(commit_options(expanded(values[i + 1:])), folder=where, adds=list(adds)))
+            line["commits"].append(dict(commit_options(after), folder=where, base=line["base"], adds=list(line["adds"]),
+                                        sure=line["sure"]))
+        elif verb == "push":
+            line["pushes"].append({"folder": where, "words": after, "commits": list(line["commits"]),
+                                   "moved": line["moved"]})
 
     for token in tokens(without_heredocs(command)):
         if token[0] == "word":
             words.append(token[1:])
             continue
+        if token[0] == "write":
+            unsure()
+            continue
         if token[0] == "inner":  # it runs first, from the folder reached so far
-            found.extend(commits_in(token[1], here, depth + 1, read, adds))
+            read_line(token[1], here, line, depth + 1, read)
             continue
         segment()
         if token[1] == "(":
@@ -915,7 +967,48 @@ def commits_in(command, base, depth=0, read=True, adds=None):
         elif token[1] == ")" and outer:
             here = outer.pop()
     segment()
-    return found
+
+
+def carries(push, branch, exists):
+    """Whether a push of `line_of` takes this checkout's HEAD, where the commits before it land; yes unless its words tell
+    another branch. `exists` says whether a local branch of that name is there already."""
+    words, names, i = push["words"], [], 0
+    if push["moved"] or not all(told for _, told in words) or any(w.partition("=")[0] in PUSH_ALL for w, _ in words):
+        return True
+    while i < len(words):
+        word = words[i][0]
+        if not word.startswith("-"):
+            names.append(word)
+        elif word in ("-d", "--delete"):
+            return False
+        i += 2 if word in PUSH_VALUES else 1
+    if len(names) < 2:  # no refspec: the current branch
+        return True
+    for spec in names[1:]:
+        source, colon, _ = spec.lstrip("+").partition(":")
+        source = source[len("refs/heads/"):] if source.startswith("refs/heads/") else source
+        if not source and colon and spec.lstrip("+") != ":":  # `:name` deletes
+            continue
+        if source in ("HEAD", "@", branch) or not exists(source):
+            return True
+    return False
+
+
+def committed(top, found_commits, ends):
+    """(the files, from the root, that these commits take in the checkout at `top`; whether those are all of them, as they
+    will be: not when the text does not tell, git fails, or something before them may change files)."""
+    files, whole = set(), True
+    for one in found_commits:
+        try:
+            there = checkout(one["folder"]) if one["folder"] else None
+            if there is not None and there[0] != top:
+                continue
+            more, told = taken(top, one, ends) if there else (set(), False)
+        except Failed as error:
+            print("repo-checks: %s" % error, file=sys.stderr)
+            more, told = set(), False
+        files, whole = files | more, whole and told and one["sure"]
+    return files, whole
 
 
 def may_have_list(folder):

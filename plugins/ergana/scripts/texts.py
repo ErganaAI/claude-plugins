@@ -365,6 +365,14 @@ MESSAGES = {
         "en": 'Ergana › a rule pack check could not run',
         "fr": "Ergana › une vérification d'un pack de règles n'a pas pu s'exécuter",
     },
+    'hook.pack_line_partly': {
+        "en": 'Ergana › rule pack checks may have missed part of this push: next time, commit first, then push in a separate command',
+        "fr": "Ergana › les vérifications des packs de règles ont pu manquer une partie de ce push : la prochaine fois, faire le commit d'abord, puis le push dans une commande séparée",
+    },
+    'hook.pack_line_refused': {
+        "en": 'Ergana › push refused: this line does more than commit and push, so its rule pack checks cannot run first. Commit first, then push in a separate command.',
+        "fr": "Ergana › push refusé : cette ligne fait plus que valider et envoyer, donc les vérifications des packs de règles ne peuvent pas passer avant. Faire le commit d'abord, puis le push dans une commande séparée.",
+    },
     'hook.pack_files_capped': {
         "en": 'Ergana › rule pack checks cover the first 2,000 changed files only',
         "fr": 'Ergana › les vérifications des packs de règles ne couvrent que les 2 000 premiers fichiers modifiés',

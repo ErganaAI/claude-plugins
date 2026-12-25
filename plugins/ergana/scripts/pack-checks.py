@@ -3,12 +3,15 @@
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
     pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the
-                                     folders of its projects a pack applies to, a JSON list on stdout)
+                                     folders of its projects a pack applies to, a JSON list on stdout; or {"packs",
+                                     "also", "all"}: with the files about to be committed, or those of every tracked file)
     pack-checks.py pattern -- <file>...   (a Python pattern check, run by this script itself: {"check_id", "rule"}
                                            on stdin, ESLint's JSON shape on stdout, exit 0, 1 or 2 as a coded check)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
-         "checks": the server's pack_checks, "budget": seconds the checks may take in all}
+         "checks": the server's pack_checks, "budget": seconds the checks may take in all,
+         "also": files a commit on the push's own command line is about to take, repo-relative (#276): checked as the
+         push's, never named as checked}
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true,
          "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
@@ -1099,11 +1102,18 @@ def nearest_project(top, name, known, project_file="package.json"):
         parts.pop()
 
 
-def project_folders(top, packs):
+def with_also(top, files, also):
+    """`files` and those of `also` (repo-relative) that are there to check, sorted."""
+    more = [n for n in also if isinstance(n, str) and not ignored(n) and os.path.isfile(os.path.join(top, n))]
+    return sorted(set(files) | set(more))
+
+
+def project_folders(top, packs, also=(), whole=True):
     """The push's projects, for before_edit's `pack_folders`: for each pack on (`packs`, from plugin_settings'
     `rule_packs`) and each file the push changes, the repo-relative folder of the nearest file the pack's `applies_to`
     names (package.json, pyproject.toml) above it within the checkout (`.` for the root), kept only when the pack
-    applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path (DR-0314.D1)."""
+    applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path (DR-0314.D1). `also`: files about to be
+    committed; not `whole`: which ones is not known, so every tracked file counts."""
     top = os.path.realpath(top)
     shared = load_packs()
     rules = [r for r in map(shared["rule_of"], packs if isinstance(packs, list) else []) if r is not None]
@@ -1111,7 +1121,7 @@ def project_folders(top, packs):
         return []
     applies = shared["applies"]
     known, found = {}, set()
-    for name in changed_files(top):
+    for name in with_also(top, changed_files(top) if whole else changed_files(top, None), also):
         for rule in rules:
             folder = nearest_project(top, name, known, rule["file"])
             if folder is not None and applies(top, rule, folder):
@@ -1883,7 +1893,8 @@ def run_all(payload):
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
     base = base_of(top)
-    files = changed_files(top, base)
+    also = payload.get("also") if isinstance(payload.get("also"), list) else []
+    files = with_also(top, changed_files(top, base), also)
     known = {}
     home = {f: nearest_project(top, f, known) for f in files}
     if len(files) > MAX_FILES:
@@ -1897,7 +1908,7 @@ def run_all(payload):
     # none when the base is unknown (every tracked file is then checked, pushed or not)
     dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"],
                        min(deadline, time.monotonic() + PROOF)) if base and files else None
-    pushed = set(files) - set(dirty[1].split("\0")) if dirty and dirty[0] == 0 else set()
+    pushed = set(files) - set(dirty[1].split("\0")) - set(also) if dirty and dirty[0] == 0 else set()
     patterns, valid_checks = 0, []
     for raw in checks:
         check = valid(raw)
@@ -2048,7 +2059,9 @@ def main():
         return code
     if sys.argv[1:2] == ["folders"]:
         try:
-            folders = project_folders(sys.argv[2], json.loads(sys.stdin.read()))
+            given = json.loads(sys.stdin.read())
+            folders = project_folders(sys.argv[2], given["packs"], given["also"], not given["all"]) \
+                if isinstance(given, dict) else project_folders(sys.argv[2], given)
         except Exception:  # a crash never blocks a push: the server then gets no folder
             folders = []
         sys.stdout.write(json.dumps(folders))
