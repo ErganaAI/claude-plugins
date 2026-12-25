@@ -15,9 +15,10 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "ergana-hook.py")
 VERSION = json.load(open(os.path.join(ROOT, "plugins", "ergana", ".claude-plugin", "plugin.json")))["version"]
@@ -79,7 +80,7 @@ class Fake:
                     return m(self)
                 self.reply(*m)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd = loopback.Server(("127.0.0.1", 0), H)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.origin = "http://127.0.0.1:%d" % self.port

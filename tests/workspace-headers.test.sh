@@ -4,6 +4,7 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 helper="$here/plugins/ergana/scripts/workspace-headers.sh"
+. "$here/tests/loopback.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
@@ -259,7 +260,9 @@ expect slow-git-no-token-file "$(cd "$tmp/home3/.config/ergana" && ls -lR | grep
 # still ends within 9 s, with no token, and never reaches the remote and branch calls.
 cat >"$tmp/sg/origin.py" <<'EOF'
 import sys, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+sys.path.insert(0, sys.argv[2])
+import loopback
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self): self.send_response(404); self.end_headers()
@@ -268,14 +271,11 @@ class H(BaseHTTPRequestHandler):
         time.sleep(4)
         try: self.send_response(400); self.end_headers()
         except OSError: pass
-s = ThreadingHTTPServer(("127.0.0.1", 0), H)
-open(sys.argv[1], "w").write(str(s.server_address[1]))
-s.serve_forever()
+loopback.serve(H, sys.argv[1])
 EOF
-python3 -I "$tmp/sg/origin.py" "$tmp/sg/port" &
+python3 -IB "$tmp/sg/origin.py" "$tmp/sg/port" "$here/tests" &
 srv=$!
-while [ ! -s "$tmp/sg/port" ]; do sleep 0.1; done
-port=$(cat "$tmp/sg/port")
+loopback_wait "$tmp/sg/port" "$srv" || { kill "$srv" 2>/dev/null; exit 1; }
 mkdir -p "$tmp/home4/.config/ergana/127.0.0.1_$port"
 printf '{"access":"OLD","refresh":"r","expires_at":1,"origin":"http://127.0.0.1:%s"}' "$port" >"$tmp/home4/.config/ergana/127.0.0.1_$port/acme"
 printf '127.0.0.1:%s acme\n' "$port" >"$tmp/home4/.config/ergana/workspaces"

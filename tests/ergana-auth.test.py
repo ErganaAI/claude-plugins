@@ -21,11 +21,12 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "ergana-auth.py")
 
@@ -172,7 +173,7 @@ class FakeOAuth:
                     return self._json(200, body)
                 return self._json(400, {})
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd = loopback.Server(("127.0.0.1", 0), H)
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         self.host = "127.0.0.1:%d" % self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

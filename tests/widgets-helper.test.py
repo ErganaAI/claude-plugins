@@ -22,9 +22,10 @@ import threading
 import time
 import traceback
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
 TMP = os.path.realpath(tempfile.mkdtemp())
@@ -148,7 +149,7 @@ class Ergana:
                     return self.reply(403, {"error": "ticket_refused"})
                 self.reply(200, {"expires_at": "x", "person": says["u"], "workspace": says["t"], "helper": says["h"]})
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = loopback.Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

@@ -4,10 +4,12 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 script="$here/plugins/ergana/scripts/session-context.sh"
+. "$here/tests/loopback.sh"
 tmp=$(mktemp -d)
 stub_pid=
 trap '[ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null; rm -rf "$tmp"' EXIT
 failed=0
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 # check <name> <stub gh body, or - for no gh> <want>
 check() {
@@ -30,7 +32,6 @@ check failing 'exit 1' 'GitHub: gh=unknown'
 check slow 'sleep 5' 'GitHub: gh=unknown'
 check missing - 'GitHub: gh=missing'
 # The workspace of the repository (DR-0029.D1, DR-0051.D1) and the login proposal (DR-0036.D1).
-export HOME="$tmp/home" GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 idx="$HOME/.config/ergana/workspaces"
 mkdir -p "$HOME/.config/ergana"
 wsbin="$tmp/wsbin"
@@ -185,9 +186,11 @@ printf '#!/bin/sh\nexit 1\n' >"$tmp/nogh/gh"
 chmod +x "$tmp/nogh/gh"
 cat >"$stub/server.py" <<'PY'
 import json, os, sys, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 folder = sys.argv[1]
+sys.path.insert(0, sys.argv[2])
+import loopback
 
 
 def read(name):
@@ -232,18 +235,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
-httpd.daemon_threads = True
-with open(os.path.join(folder, "port.tmp"), "w") as f:
-    f.write(str(httpd.server_address[1]))
-os.replace(os.path.join(folder, "port.tmp"), os.path.join(folder, "port"))
-httpd.serve_forever()
+loopback.serve(H, os.path.join(folder, "port"))
 PY
-python3 -I "$stub/server.py" "$stub" &
+python3 -IB "$stub/server.py" "$stub" "$here/tests" &
 stub_pid=$!
-n=0
-while [ ! -s "$stub/port" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-port=$(cat "$stub/port")
+loopback_wait "$stub/port" "$stub_pid" || exit 1
 secrets="$HOME/.config/ergana/127.0.0.1_$port"
 mkdir -p "$secrets"
 printf '{"access":"T","refresh":"R","expires_at":%s,"origin":"http://127.0.0.1:%s"}' "$(($(date +%s) + 3600))" "$port" >"$secrets/acme"
