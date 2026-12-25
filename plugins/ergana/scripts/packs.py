@@ -41,7 +41,7 @@ def read_manifest(path, top):
         real = os.path.realpath(path)
         if not real.startswith(os.path.realpath(top) + os.sep):
             return None
-        if os.path.getsize(real) > MAX_FILE:
+        if not os.path.isfile(real) or os.path.getsize(real) > MAX_FILE:  # a FIFO would block the read
             return None
         if real.endswith(".toml"):
             try:
@@ -53,7 +53,7 @@ def read_manifest(path, top):
         else:
             with open(real, encoding="utf-8") as f:
                 data = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 

@@ -406,6 +406,8 @@ def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=No
         # the server takes PACK_PART results a report (#267): parts one after another, never two at once (two parts of a
         # push writing the same pack's tool state could deadlock on the server), each in the time left; a refusal one
         # part gave still refuses when another fails or the time runs out before it is sent
+        if len(results) > PACK_PART:  # a missing tool goes last: the state the server keeps is the last part's
+            results = sorted(results, key=lambda r: isinstance(r, dict) and r.get("outcome") == "tool_missing")
         parts = [results[i:i + PACK_PART] for i in range(0, len(results), PACK_PART)] or [[]]
         for i, part in enumerate(parts):
             # repo: the pushed checkout's origin, so the results are judged for its packs, not the session's (#2684)
