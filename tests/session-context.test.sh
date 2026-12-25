@@ -177,7 +177,8 @@ if LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$' "$kd/inbox/abc-3.key"; then echo "ok 
 # The count of the repository's checks (report_repo_setup) goes with the rule packs' probe, and at most one offer is
 # printed, the packs' first. A stub Ergana answers: $stub/packs, the rule packs on (a JSON list); $stub/slow, the
 # tools it sleeps on; a file $stub/old, a server that does not know report_repo_setup; $stub/news, what
-# plugin_settings says of product news (no file: an older server).
+# plugin_settings says of product news, and $stub/ideation, of Ideation jobs (no file: an older server); $stub/refused,
+# the tools it answers with an error.
 export XDG_DATA_HOME="$tmp/xdg"  # where the demo video tool would be: never this machine's own
 stub="$tmp/stub"
 mkdir -p "$stub" "$tmp/nogh"
@@ -214,6 +215,8 @@ class H(BaseHTTPRequestHandler):
             answer = {"rule_packs": json.loads(read("packs") or "[]")}
             if read("news"):
                 answer["news"] = json.loads(read("news"))
+            if read("ideation"):
+                answer["ideation"] = json.loads(read("ideation"))
         elif name == "report_pack_tools":
             answer = {"pack_install": "PACK OFFER"}
         elif name == "report_repo_setup":
@@ -223,6 +226,7 @@ class H(BaseHTTPRequestHandler):
                 answer = {"stored": True, "offer": given["checks"] == 0}
                 if given["checks"] == 0:
                     answer["repo_checks"] = "SETUP OFFER"
+        error = error or name in read("refused").split()
         text = answer if isinstance(answer, str) else json.dumps(answer)
         body = json.dumps({"jsonrpc": "2.0", "id": 1,
                            "result": {"isError": error, "content": [{"type": "text", "text": text}]}}).encode()
@@ -315,6 +319,51 @@ hasnt slow-server-no-offer "$out" 'OFFER'
 has slow-server-asked-packs "$(calls)" report_pack_tools
 has slow-server-asked-setup "$(calls)" report_repo_setup
 rm "$stub/slow"
+
+# The person's waiting Ideation jobs (#57), from the packs probe's own plugin_settings call: one line, whatever offer is due.
+jobs='Ideation job'
+two="Ergana: 2 Ideation jobs wait for this person. When the person's current work allows, call Ergana's take_idea_job: it gives the instructions."
+one="Ergana: 1 Ideation job waits for this person. When the person's current work allows, call Ergana's take_idea_job: it gives the instructions."
+printf '[]' >"$stub/packs"
+hasnt jobs-older-server "$(started listed)" "$jobs"
+printf '{"jobs_waiting": 2}' >"$stub/ideation"
+out=$(started listed)
+expect_msg jobs-two "$(printf '%s\n' "$out" | grep "$jobs")" "$two"
+expect_msg jobs-github-line-last "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-10)" 'GitHub: gh'
+expect_msg jobs-one-call "$(calls | grep -c plugin_settings)" 1
+out=$(started nolist)
+has jobs-with-setup-offer "$out" "$two"
+has jobs-keep-setup-offer "$out" 'SETUP OFFER'
+printf '%s' "$pack" >"$stub/packs"
+out=$(started nolist)
+has jobs-with-pack-offer "$out" "$two"
+has jobs-keep-pack-offer "$out" 'PACK OFFER'
+hasnt jobs-still-one-offer "$out" 'SETUP OFFER'
+printf 'report_pack_tools' >"$stub/slow"
+has jobs-with-slow-offer "$(started listed)" "$two"
+printf '[]' >"$stub/packs"
+printf 'plugin_settings' >"$stub/slow"
+begun=$(date +%s)
+out=$(started listed)
+took=$(($(date +%s) - begun))
+hasnt jobs-timeout "$out" "$jobs"
+if [ "$took" -le 8 ]; then echo "ok   jobs-timeout-ends ($took s)"; else echo "FAIL jobs-timeout-ends: $took s"; failed=1; fi
+rm "$stub/slow"
+printf 'plugin_settings' >"$stub/refused"
+hasnt jobs-error "$(started listed)" "$jobs"
+rm "$stub/refused"
+published jobs-signed-out 'workspace = nobody\n'
+hasnt jobs-no-sign-in "$(started jobs-signed-out)" "$jobs"
+hasnt jobs-no-sign-in-no-call "$(calls)" plugin_settings
+hasnt jobs-not-linked "$(started bare)" "$jobs"
+hasnt jobs-not-linked-no-call "$(calls)" plugin_settings
+printf '{"jobs_waiting": 1}' >"$stub/ideation"
+expect_msg jobs-one "$(started listed | grep "$jobs")" "$one"
+for v in '{"jobs_waiting": 0}' '{"jobs_waiting": -1}' '{"jobs_waiting": true}' '{"jobs_waiting": "2"}' '{"jobs_waiting": 2.0}' '{"jobs_waiting": null}' '{}' '[2]'; do
+  printf '%s' "$v" >"$stub/ideation"
+  hasnt "jobs-none $v" "$(started listed)" "$jobs"
+done
+rm "$stub/ideation"
 
 # The demo video tool's offer (demo-video.py): with news.video_offer and no tool, one question, when neither other
 # offer is due; in a git checkout, until "Later" there.

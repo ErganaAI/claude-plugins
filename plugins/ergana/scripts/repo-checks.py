@@ -26,7 +26,8 @@ results, durations, a count, a commit and its date; never a command, an output, 
 a commit's checks is sent by a detached process (report_repo_checks), so the commit never waits. At session start
 `probe` sends how many checks the default branch declares (report_repo_setup) while pack-install.py probes the rule
 packs, and prints one of the two answers, the packs' first; with neither, when pack-install.py's probe says so, the
-offer of the demo video tool (demo-video/demo-video.py). A failure is written to checks/report.log in the
+offer of the demo video tool (demo-video/demo-video.py). The person's waiting Ideation jobs, which the same probe
+counts, get their own line before it. A failure is written to checks/report.log in the
 plugin's data folder, never shown. Python 3.9, standard library only.
 """
 import hashlib
@@ -1557,6 +1558,8 @@ REMOTE = re.compile(r"(?:https?|ssh|git)://[^/\s]+/\S+|(?:[\w.-]+@)?[\w.-]{2,}:(
 PROBE_SECONDS = 5
 #: pack-install.py probe's exit code when the demo video tool may be offered (it holds the same number).
 VIDEO_OFFER = 10
+#: pack-install.py probe's first line when Ideation jobs wait for the person.
+IDEATION_JOBS = re.compile(r"ideation_jobs=([0-9]+)\n")
 SEND_SECONDS = 20
 MAX_LOG = 65536
 
@@ -1698,7 +1701,7 @@ def video_offer(raw, ends):
 
 def probe(raw):
     """The rule packs' probe and the checks' report at once; one of their answers is printed, the packs' first. With
-    neither due, the demo video tool's offer."""
+    neither due, the demo video tool's offer. The waiting Ideation jobs' line comes first, whatever offer is due."""
     ends = time.monotonic() + PROBE_SECONDS
     packs = None
     try:
@@ -1713,6 +1716,11 @@ def probe(raw):
     if packs:
         offered = packs.stdout.read().decode("utf-8", "replace")
         video = packs.wait() == VIDEO_OFFER
+    jobs = IDEATION_JOBS.match(offered)
+    if jobs:
+        offered = offered[jobs.end():]
+        print("Ergana: %s for this person. When the person's current work allows, call Ergana's take_idea_job: it gives "
+              "the instructions." % ("1 Ideation job waits" if jobs[1] == "1" else jobs[1] + " Ideation jobs wait"))
     if offered.strip():
         sys.stdout.write(offered)
     elif said:

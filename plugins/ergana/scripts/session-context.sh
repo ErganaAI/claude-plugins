@@ -96,7 +96,8 @@ workspace_lines
 }$widgets"
 # The rule packs' probe (pack-install.py) and the count of the repository's own checks, at once (repo-checks.py
 # probe), about 5 s and silent on any failure: at most one offer joins the lines, the server's answer or, with none
-# due, the download of the demo video tool (demo-video.py) when Ergana says to offer it.
+# due, the download of the demo video tool (demo-video.py) when Ergana says to offer it. The person's waiting Ideation
+# jobs, from the same plugin_settings answer, get one line before it.
 [ -n "$cwd" ] && printf '%s' "$input" | python3 -I "$here/repo-checks.py" probe 2>/dev/null
 
 # GitHub: what the ticket steps can do with this person's own gh (tickets design D6). One call,
