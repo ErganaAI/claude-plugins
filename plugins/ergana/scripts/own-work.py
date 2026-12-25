@@ -3,6 +3,7 @@
 
     own-work.py start | pre | post                      (hooks, run as python3 -I, the hook input on stdin)
     own-work.py list <tool> <session id> <cwd> [fingerprint]          prints the list, or nothing
+    own-work.py unjudged <session id> <cwd>             prints the one other checkout left to check, or nothing
 
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
@@ -12,8 +13,11 @@ data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and PostToolUseFa
 checkout whose state moved to the record. A Bash in the background (or a Monitor), a state lost, a git error, a call
 that left the shell in a checkout pre did not see, or a pre whose post never came with the checkout changed since:
 changed (Q256: silence never proves nothing
-changed). A folder no reading can tell (`cd $W`) makes the record claim no checkout unchanged, and one its start did
-not write begins "partial". An edit tool's post (Edit, Write, MultiEdit, NotebookEdit) appends its file's checkout.
+changed). A folder no reading can tell (`cd $W`) makes the record claim no checkout unchanged but the cwd's when it is
+as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit` whose
+folder can be read, and whose commit is seen (`committed`), also keeps "+<its HEAD> <path>": the one proof that this
+session made a commit there, whoever else works in it. An edit tool's post (Edit, Write, MultiEdit, NotebookEdit)
+appends its file's checkout.
 The check agent's own calls (agent_type ergana:check) are never recorded.
 
 A checkout's state is the sha256 of its `git status --porcelain=v2` (untracked files included), each listed path's
@@ -31,7 +35,10 @@ checkout by its start, as before (none known: the list is asked in the backgroun
 too). The cwd's checkout comes first, then the others the record names.
 Each says its branch and origin (never a path), `changed`, and, unless the record says unchanged and no fingerprint
 is given for the cwd's, its fingerprint (fingerprint.sh, the given one for the cwd's) and whether it has nothing to
-check; once the time given is spent, "unknown" and not empty. Python 3.9, standard library only.
+check; once the time given is spent, "unknown" and not empty.
+
+`unjudged` (and ergana-hook.py, for a stop in a clean checkout, server#3737) looks at the other worktrees this session
+committed in: see `unjudged`'s own words. Python 3.9, standard library only.
 """
 import hashlib
 import json
@@ -60,6 +67,13 @@ FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
 FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
+#: A commit of this session, in its record: the HEAD it made and its checkout.
+MADE = re.compile(r"\+([0-9a-f]{40,64}) (/.*)")
+#: A commit whose answer does not reach the hook whole: `-q`, a pipe (not `||`) or a file, quoted text taken out.
+SILENT = re.compile(r"\bcommit\b(?:[^;&|>\n]|\d?>&\d)*?(?:\s(?:-[a-zA-Z]*q[a-zA-Z]*|--quiet)\b|\|(?!\|)|&?>(?!&))")
+#: A stop looks closely at this many other worktrees at most, and leaves one with nothing to ask alone this long.
+LOOKED_AT = 3
+LATER_SECONDS = 300
 KEEP_RECORDS = 30 * 86400
 KEEP_CALLS = 86400
 
@@ -187,14 +201,66 @@ def mark(sid, tops):
         pass
 
 
-def recorded(sid):
-    """(whether the record began at the session's start, the checkouts it names)."""
+def kept(*names):
+    """The text of a file of the plugin's data, stripped; "" when it cannot be read."""
     try:
-        with open(record_path(sid), encoding="utf-8", errors="surrogateescape") as f:
-            lines = f.read().split("\n")
+        with open(os.path.join(data(), *names), encoding="utf-8", errors="surrogateescape") as f:
+            return f.read().strip()
     except OSError:
-        return False, set()
-    return lines[0] == "complete" and UNSEEN not in lines, {t for t in lines[1:] if t and t != UNSEEN}
+        return ""
+
+
+def write(folder, name, line):
+    """Writes a one-value file of the plugin's data; whether it could."""
+    try:
+        os.makedirs(os.path.join(data(), folder), mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(data(), folder, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(line + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def recorded(sid):
+    """(whether the record began at the session's start and read every folder, the checkouts it names)."""
+    lines = kept("own", sid).split("\n")
+    return lines[0] == "complete" and UNSEEN not in lines, {t for t in lines[1:] if t.startswith("/")}
+
+
+def made(sid):
+    """{checkout: the HEAD this session's last commit there made}, the latest commit first."""
+    found = {}
+    for sha, top in reversed([m.groups() for m in map(MADE.fullmatch, kept("own", sid).split("\n")) if m]):
+        found.setdefault(top, sha)
+    return found
+
+
+def head_of(top):
+    """(HEAD, origin's branches that are at it) of a checkout, or None."""
+    try:
+        run = [subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, timeout=GIT_SECONDS,
+                              env=git_env())
+               for args in (["rev-parse", "--verify", "-q", "HEAD"],
+                            ["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/remotes"])]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if any(r.returncode for r in run):
+        return None
+    return run[0].stdout.strip(), set(run[1].stdout.split())
+
+
+def as_started(sid, top, fingerprint):
+    """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
+    a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
+    HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
+    of origin came to it since (a push). An edit fully undone, with no commit, leaves nothing of this session to
+    check: it counts as unchanged."""
+    if kept("own", sid).split("\n")[0] != "complete" or not re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") \
+            or kept("start", sid) != fingerprint:
+        return False
+    was, now = kept("own", sid + ".head").split("\n"), head_of(top)
+    return now is not None and now[0] == was[0] and now[1] <= set(was[1:])
 
 
 def checkouts_named(cwd, command):
@@ -218,6 +284,7 @@ def pre(hook, sid):
     tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
     if not (isinstance(cwd, str) and os.path.isabs(cwd)):
         return
+    committing(hook, sid)
     if UNSEEN_DIR.search(tool_input.get("command") if isinstance(tool_input.get("command"), str) else ""):
         mark(sid, [UNSEEN])
     _, done = recorded(sid)
@@ -264,6 +331,51 @@ def settle(sid, path, until=None):
     return states, still
 
 
+def commit_file(sid, tool_use):
+    """Where a commit's HEAD from before it is kept until its post: no name of a call's states (ID)."""
+    return os.path.join(calls(sid), tool_use + ".commit")
+
+
+def committing(hook, sid):
+    """Before a `git commit` whose folder can be read (repo-checks.py's reading of a command line): "<HEAD> <path>" of
+    each checkout it commits in, for `committed`."""
+    tool_use, tool_input = hook.get("tool_use_id"), hook.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not (hook.get("tool_name") == "Bash" and isinstance(command, str) and "commit" in command
+            and isinstance(tool_use, str) and ID.fullmatch(tool_use)) or tool_input.get("run_in_background") is True:
+        return
+    folders = {one["folder"] for one in load("repo-checks.py")["commits"](command, hook.get("cwd"))}
+    tops = {top_of(folder) for folder in folders if folder and os.path.isdir(folder)}
+    heads = [(head_of(top), top) for top in sorted(filter(None, tops)) if "\n" not in top]
+    if any(head for head, _ in heads):
+        write(os.path.join("own", sid + ".calls"), tool_use + ".commit",
+              "\n".join("%s %s" % (head[0], top) for head, top in heads if head))
+
+
+def committed(hook, sid):
+    """After it: the HEAD it made, when HEAD moved and git's answer names that commit ("[branch 1a2b3c4] ..."), or when
+    the call succeeded and the commit was quiet, piped or redirected, so that nothing names it: another session's
+    commit meanwhile is not this one's. Any doubt keeps nothing."""
+    tool_use = hook.get("tool_use_id")
+    if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
+        return
+    before = kept("own", sid + ".calls", tool_use + ".commit")
+    if not before:
+        return
+    try:
+        os.remove(commit_file(sid, tool_use))
+    except OSError:
+        return
+    command = (hook.get("tool_input") or {}).get("command")
+    silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
+        and SILENT.search(load("ergana-hook.py")["unquoted"](command)) is not None
+    said = json.dumps([hook.get("tool_response"), hook.get("error")])  # `error`: a failed call's output
+    for was, _, top in (line.partition(" ") for line in before.split("\n")):
+        now = head_of(top)
+        if now is not None and now[0] != was and (silent or re.search(r"\[[^\]]* %s[0-9a-f]*\]" % now[0][:7], said)):
+            mark(sid, [top, "+%s %s" % (now[0], top)])
+
+
 def post(hook, sid):
     tool = hook.get("tool_name")
     tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
@@ -274,6 +386,7 @@ def post(hook, sid):
             base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else "/"
             mark(sid, [top_of(os.path.join(base, path))])
         return
+    committed(hook, sid)
     tool_use = hook.get("tool_use_id")
     path = os.path.join(calls(sid), tool_use) if isinstance(tool_use, str) and ID.fullmatch(tool_use) else None
     states = settle(sid, path)[0] if path else None
@@ -314,6 +427,9 @@ def start(hook, sid):
         pass
     cwd = hook.get("cwd")
     if isinstance(cwd, str) and os.path.isabs(cwd):
+        head = head_of(cwd)
+        if head is not None:
+            write("own", sid + ".head", "\n".join([head[0], *sorted(head[1])]))
         ask_later(sid, cwd)
 
 
@@ -356,7 +472,9 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
             except OSError:
                 pass
     complete, done = recorded(sid)
-    tops = [own[0]] + sorted(t for t in done if t != own[0])
+    # the one the last stop was refused for comes first of the others: it is the one Ergana then names
+    asked = kept("due", sid + ".stop")
+    tops = [own[0]] + sorted((t for t in done if t != own[0]), key=lambda t: (t != asked, t))
     listed = []
     for top in tops:
         found = own if top == own[0] else checkout_of(top, max(until, time.monotonic() + 1))
@@ -373,10 +491,150 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
             entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
         if top in done:
             entry["changed"] = True
-        elif complete:
+        elif complete or (top == own[0] and as_started(sid, top, entry.get("fingerprint"))):
             entry["changed"] = False
         listed.append(entry)
     return listed
+
+
+def key_of(top):
+    """The name of the checkout's files in the plugin's data (fingerprint.sh --key), or None."""
+    try:
+        r = subprocess.run(["/bin/sh", os.path.join(HERE, "fingerprint.sh"), "--key", top], capture_output=True,
+                           text=True, timeout=GIT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip().isdigit() else None
+
+
+def unjudged(sid, own, until, hook, landing=False):
+    """The other worktrees of the repository of `own` (checkout_of's answer) whose work may still need its check
+    (server#3737), this session's latest commit first: {top, key, sha, pushed, state, entry}, `entry` as `checkouts`
+    lists it. Any doubt leaves one out. Each: this session committed in it and its HEAD holds that commit, whoever
+    else works there; it is on a branch of its own; it holds something to check. Another repository, or another clone of
+    this one, is never read: neither its work nor its git config (fsmonitor, filters) is this session's folder's.
+    `state`: "checked" (a check of this very state was sent or cleared), "asked" (a stop was refused for it, or a check
+    begun) or "". `landing`, for a stop: only those pushed, without which nothing lands, LOOKED_AT at most, those
+    never asked about then the least recently asked first, and none left alone since less than LATER_SECONDS (`leave`).
+    `hook` is ergana-hook.py's names."""
+    from concurrent.futures import ThreadPoolExecutor  # here only: 13 ms, and `pre` runs before every command
+
+    commits = {top: sha for top, sha in made(sid).items()
+               if top != own[0] and not (landing and kept_lately(sid, top, sha))}
+    common = common_dir(own[0], until, hook)
+    if not commits or common is None:
+        return []
+
+    def each(look, items):
+        def safe(item):
+            try:
+                return look(item)
+            except ValueError:  # a name git gives that is not text
+                return None
+        return [found for found in pool.map(safe, items) if found]
+
+    with ThreadPoolExecutor(8) as pool:
+        near = each(lambda item: worktree_of(item, common, until, hook, landing), commits.items())
+        if landing:
+            near = sorted(near, key=lambda found: left_at(sid, found["top"]))[:LOOKED_AT]
+        return each(lambda found: with_state(sid, found, until, hook), near)
+
+
+def common_dir(top, until, hook):
+    """The folder a repository's worktrees share, their config in it; None when unknown, or for a worktree with a config
+    of its own."""
+    out = hook["git"](top, ["rev-parse", "--git-common-dir", "--git-path", "config.worktree"], until)
+    lines = (out or "").split("\n")
+    if len(lines) != 2 or os.path.lexists(os.path.join(top, lines[1])):
+        return None
+    return os.path.realpath(os.path.join(top, lines[0]))
+
+
+def worktree_of(item, common, until, hook, landing):
+    """`unjudged`'s cheap half: a few git reads, none of a file."""
+    top, sha = item
+    git = hook["git"]
+    if not os.path.isdir(top) or common_dir(top, until, hook) != common:
+        return None
+    found = hook["checkout_of"](top, until)
+    if found is None or found[0] != top:
+        return None
+    _, branch, origin, _ = found
+    if not (branch and re.fullmatch(r"[A-Za-z0-9._/+@-]{1,255}", branch)
+            and origin and len(origin) <= 500 and re.fullmatch(r"[A-Za-z0-9._/:@+~%-]+", origin)):
+        return None
+    pushed = git(top, ["rev-parse", "--verify", "-q", "refs/remotes/origin/" + branch], until) is not None
+    if landing and not pushed:
+        return None
+    if git(top, ["rev-parse", "--abbrev-ref", "origin/HEAD"], until) in (None, "origin/" + branch):
+        return None
+    if git(top, ["merge-base", "--is-ancestor", sha, "HEAD"], until) is None:
+        return None
+    return {"top": top, "sha": sha, "pushed": pushed, "entry": {"branch": branch, "repo": origin}}
+
+
+def with_state(sid, found, until, hook):
+    """`unjudged`'s other half: what the worktree holds, and whether it was checked or asked about."""
+    fingerprint, empty = hook["fingerprints"](found["top"], until)
+    key = key_of(found["top"])
+    if fingerprint == "unknown" or key is None:
+        return None
+    if empty:
+        leave(sid, found)
+        return None
+    name = "%s.%s" % (sid, key)
+    state = "checked" if fingerprint in (kept("cleared", name), kept("sent", name + ".record_check")) else \
+        "asked" if fingerprint in (kept("refused", name), kept("sent", name + ".begin_check")) else ""
+    entry = dict(found["entry"], fingerprint=fingerprint, empty=False, changed=True)
+    return dict(found, key=key, state=state, entry=entry)
+
+
+def later_name(sid, top):
+    return "%s.%s.later" % (sid, hashlib.sha256(top.encode("utf-8", "surrogateescape")).hexdigest()[:16])
+
+
+def leave(sid, found, alone=True):
+    """Nothing to check in this worktree, or checked or refused already: the next stops look at others, until
+    LATER_SECONDS pass or this session commits there again. Not `alone`: Ergana said it is not due, which a pull request
+    marked ready changes with no commit, so it is asked about again, after those asked about longer ago."""
+    write("due", later_name(sid, found["top"]), found["sha"] if alone else "asked")
+
+
+def left_at(sid, top):
+    """When `leave` was last said of this worktree; 0 for never."""
+    try:
+        return os.stat(os.path.join(data(), "due", later_name(sid, top))).st_mtime
+    except OSError:
+        return 0
+
+
+def kept_lately(sid, top, sha):
+    return 0 <= time.time() - left_at(sid, top) < LATER_SECONDS and kept("due", later_name(sid, top)) == sha
+
+
+def refuse(sid, found):
+    """Keeps that a stop is refused for this checkout at this state, so it never is again (DR-0319.D1); False when it
+    cannot be kept: the stop then goes through."""
+    return write("due", sid + ".stop", found["top"]) and \
+        write("refused", "%s.%s" % (sid, found["key"]), found["entry"]["fingerprint"])
+
+
+def one_unjudged(sid, cwd):
+    """The checkout a check started from a clean one is for: the one the last stop was refused for, else the only one
+    left to check, those pushed first. None when there is none, or no telling which."""
+    until = time.monotonic() + 5
+    hook = load("ergana-hook.py")
+    own = hook["checkout_of"](cwd, until)
+    if own is None or not takes("begin_check", sid, cwd):
+        return None
+    left = [found for found in unjudged(sid, own, until, hook) if found["state"] != "checked"]
+    if time.monotonic() >= until:
+        return None  # some were not read
+    asked = kept("due", sid + ".stop")
+    for some in ([f for f in left if f["top"] == asked], [f for f in left if f["pushed"]], left):
+        if some:
+            return some[0]["top"] if len(some) == 1 else None
+    return None
 
 
 def main():
@@ -392,6 +650,12 @@ def main():
         found = checkouts(sid, cwd, time.monotonic() + 4, scope["checkout_of"], scope["fingerprints"], given)
         if found is not None:
             sys.stdout.write(json.dumps(found, separators=(",", ":")))
+        return 0
+    if mode == "unjudged":
+        sid, cwd = (sys.argv[2:4] + ["", ""])[:2]
+        top = one_unjudged(sid, cwd) if ID.fullmatch(sid) and os.path.isabs(cwd) else None
+        if top:
+            sys.stdout.buffer.write(top.encode("utf-8", "surrogateescape") + b"\n")
         return 0
     try:
         hook = json.load(sys.stdin)

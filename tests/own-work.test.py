@@ -195,6 +195,62 @@ found = listed(sid="s20")
 check("a variable inside the path, in a `bash -c`, claims no checkout unchanged", "changed" not in found[0], found)
 os.remove(os.path.join(other, "new.txt"))
 
+# The checkout the session stands in is then compared with its state at the session's start (server#3270), files from
+# before included; a write there, another checkout's start or a record with no start says nothing.
+with open(os.path.join(mine, "before.txt"), "w") as f:
+    f.write("from before the session\n")
+FP = os.path.join(ROOT, "plugins", "ergana", "scripts", "fingerprint.sh")
+
+
+def started(sid, cwd, source="startup"):
+    hook("start", {"session_id": sid, "cwd": cwd, "source": source})
+    os.makedirs(os.path.join(DATA, "start"), exist_ok=True)
+    fp = subprocess.run(["/bin/sh", FP, cwd], capture_output=True, text=True).stdout
+    with open(os.path.join(DATA, "start", sid), "w") as f:
+        f.write(fp)
+
+
+def through_a_variable(sid, change=None):
+    """What the record says of `mine` after `change`, run on it from outside with its folder in a variable."""
+    git(mine, "config", "user.name", "t")
+    git(mine, "config", "user.email", "t@t")
+    started(sid, mine)
+    bash("n=mine; d=../$n; %s" % change, sid=sid, cwd=outside)
+    return listed(sid=sid)[0]
+
+
+git(mine, "add", "-A")
+git(mine, "commit", "-qm", "all before")
+with open(os.path.join(mine, "a.txt"), "a") as f:
+    f.write("an edit from before the session\n")
+found = through_a_variable("v23", "git -C $d fetch -q origin; git -C $d log -1")
+check("reads and a fetch by variable leave it as it started", found.get("changed") is False, found)
+found = through_a_variable("v24", "git -C $d push -q origin HEAD:pushed-alone")
+check("a push alone by variable is not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v25", "git -C $d commit -qam 'edits from before'")
+check("a commit of edits from before is not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v26", "echo x > $d/r.txt; git -C $d add r.txt; git -C $d commit -qm r; "
+                                  "git -C $d revert --no-edit HEAD")
+check("a commit and its revert are not claimed unchanged", "changed" not in found, found)
+found = through_a_variable("v27", "echo x > $d/r.txt; rm $d/r.txt")
+check("a write fully undone leaves it as it started", found.get("changed") is False, found)
+with open(os.path.join(mine, "before.txt"), "w") as f:
+    f.write("from before the session\n")
+
+started("v21", mine)
+bash("d=../other; git -C $d log -1; (cd $d && ls)", sid="v21")
+found = listed(sid="v21")
+check("an unreadable folder leaves the checkout as it started unchanged",
+      len(found) == 1 and found[0].get("changed") is False and found[0].get("empty") is False, found)
+check("in another checkout than the start's, it claims nothing", "changed" not in listed(sid="v21", cwd=other)[0])
+with open(os.path.join(mine, "before.txt"), "a") as f:
+    f.write("written where no call was seen\n")
+check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="v21")[0])
+os.remove(os.path.join(mine, "before.txt"))
+started("v22", mine, source="resume")
+bash("d=../other; git -C $d log -1", sid="v22")
+check("a record with no start of its own claims nothing", "changed" not in listed(sid="v22")[0])
+
 # A call still running when the list comes: its post still compares what moved later.
 hook("start", {"session_id": "s19", "cwd": mine, "source": "startup"})
 running = bash("cd ../other && ls", sid="s19", post=False)
@@ -220,6 +276,87 @@ bash("printf 'i\\n' >> a.txt", sid="s17", post=False)
 listed(sid="s17")
 check("a pending call whose checkouts moved is dropped once listed",
       not os.listdir(os.path.join(DATA, "own", "s17.calls")))
+
+# A commit of this session is seen in every ordinary form of the command, in a folder with a space too; one that was
+# not made, or whose maker cannot be told, is not.
+space = os.path.join(TMP, "my work")
+git(TMP, "clone", "-q", os.path.join(TMP, "origin.git"), space)
+for repo in (space, mine):
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+E = "commit --allow-empty"
+NO_PUSH = "; echo refused >&2; exit 1"
+FORMS = [
+    ("quoted cd", 'cd "%s" && git ' + E + " -m m", True),
+    ("single-quoted cd", "cd '%s' && git " + E + " -m m", True),
+    ("escaped quotes of git -C", 'git -C "%s" ' + E + " -m m", True),
+    ("subshell", '(cd "%s" && git ' + E + " -m m)", True),
+    ("variable before git", 'cd "%s" && GIT_EDITOR=true git ' + E + " -m m", True),
+    ("bash -c", "bash -c 'cd \"%s\" && git " + E + " -m m'", True),
+    ("-q", 'cd "%s" && git ' + E + " -qm m", True),
+    ("--quiet", 'cd "%s" && git ' + E + " --quiet -m m", True),
+    ("tail -1", 'cd "%s" && git ' + E + " -m 'one\n\ntwo' | tail -1", True),
+    ("2>&1 | tail -3", 'cd "%s" && git ' + E + " -m m 2>&1 | tail -3", True),
+    ("subshell piped", '(cd "%s" && git ' + E + " -m m) | tail -0", True),
+    ("> /dev/null", 'cd "%s" && git ' + E + " -m m > /dev/null", True),
+    ("&> file, bash", "bash -c 'true' && cd \"%s\" && git " + E + " -m m >/dev/null 2>&1", True),
+    ("heredoc message", 'cd "%s" && git ' + E + " -m \"$(cat <<'EOF'\na | b; c > d\nEOF\n)\"", True),
+    ("push rejected after it", 'cd "%s" && git ' + E + " -m m" + NO_PUSH, True),
+    ("quiet, then a failure", 'cd "%s" && git ' + E + " -qm m" + NO_PUSH, False),
+    ("nothing to commit", 'cd "%s" && git commit -m m; true', False),
+    ("a pipe in the message only", 'cd "%s" && git commit -m "a | b > c -q"; true', False),
+    ("a masked failure", 'cd "%s" && git commit -m m || true', False),
+    ("the word alone", 'cd "%s" && echo git commit | cat', False),
+]
+hook("start", {"session_id": "v30", "cwd": outside, "source": "startup"})
+
+
+def proofs():
+    with open(os.path.join(DATA, "own", "v30")) as f:
+        return [line for line in f.read().split("\n") if line.startswith("+")]
+
+
+for n, (name, form, seen) in enumerate(FORMS):
+    call = {"session_id": "v30", "cwd": outside, "tool_name": "Bash", "tool_use_id": "toolu_form%d" % n,
+            "tool_input": {"command": form % space}}
+    before = proofs()
+    hook("pre", call)
+    if not seen and "quiet" not in name:
+        git(space, "commit", "-q", "--allow-empty", "-m", "another session's, meanwhile")
+    r = subprocess.run(["/bin/sh", "-c", form % space], cwd=outside, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    hook("post", dict(call, hook_event_name="PostToolUse", tool_response={"stdout": out}) if r.returncode == 0 else
+         dict(call, hook_event_name="PostToolUseFailure", error="Exit code %d\n%s" % (r.returncode, out)))
+    head = subprocess.run(["git", "-C", space, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    check("a commit is %s: %s" % ("seen" if seen else "not claimed", name),
+          proofs() == before + (["+%s %s" % (head, space)] if seen else []), (r.returncode, out, proofs()[-1:]))
+call = {"session_id": "v30", "cwd": outside, "tool_name": "Bash", "tool_use_id": "toolu_two",
+        "tool_input": {"command": 'git -C "%s" %s -qm m && git -C "%s" %s -qm m' % (space, E, mine, E)}}
+before = len(proofs())
+hook("pre", call)
+subprocess.run(["/bin/sh", "-c", call["tool_input"]["command"]], cwd=outside, check=True)
+hook("post", call)
+check("two commits in one command are both seen", {p.split(" ", 1)[1] for p in proofs()[before:]} == {space, mine})
+
+# A checkout too slow to read is read once, not before every command, and named once in the record.
+slow = os.path.join(TMP, "slow-bin")
+os.makedirs(slow)
+count = os.path.join(TMP, "status-runs")
+with open(os.path.join(slow, "git"), "w") as f:
+    f.write('#!/bin/sh\ncase " $* " in *" status "*) echo x >> %s; exec sleep 20 ;; esac\nPATH=%s exec git "$@"\n'
+            % (count, os.environ["PATH"]))
+os.chmod(os.path.join(slow, "git"), 0o755)
+hook("start", {"session_id": "v28", "cwd": mine, "source": "startup"})
+for i in range(3):
+    call = {"session_id": "v28", "cwd": mine, "tool_name": "Bash", "tool_use_id": "toolu_slow%d" % i,
+            "tool_input": {"command": "ls"}}
+    hook("pre", call, PATH=slow + os.pathsep + os.environ["PATH"])
+    hook("post", call, PATH=slow + os.pathsep + os.environ["PATH"])
+with open(count) as f:
+    runs = f.read().count("x")
+with open(os.path.join(DATA, "own", "v28")) as f:
+    lines = f.read().split("\n").count(mine)
+check("a checkout too slow to read is read once and recorded once", (runs, lines) == (1, 1), (runs, lines))
 
 # A checkout's own fsmonitor never runs from the hook, before the call is approved.
 proof = os.path.join(TMP, "fsmonitor-ran")
