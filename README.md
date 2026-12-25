@@ -242,6 +242,12 @@ workspace has a voice, only the script's words are sent to be spoken.
   tools `report_pack_checks`, `report_pack_tools` and `answer_pack_install` are the hooks' own and an agent's direct call
   is denied. New lines: `Ergana › a rule pack check could not run` and `Ergana › rule pack checks cover the first 2,000
   changed files only`, besides the server's refusal and time-limit lines.
+- A push after a commit on the same command line (`git commit ... && git push`) gets those checks too, on what it changes
+  and on the files the commit is about to take. When the line holds anything that may change what is pushed (a program, a
+  redirection to a file, a file moved or removed, a dry run, a `||`), or the repository has a
+  `pre-commit` or `post-commit` git hook, the checks cannot run first: the push goes through, whether the pack is Enforced or
+  Advisory, with the line `Ergana › the rule packs could not fully check this push: commit and push in two separate
+  commands to get the full check`. With no rule pack on, nothing changes.
 - From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after
   its review: the plugin's hook approves Ergana's three check calls (`check_done`, `begin_check`, `record_check`), so
   they ask no permission. Your own deny rules still hold, and every other call keeps your permission settings.
@@ -271,6 +277,7 @@ workspace has a voice, only the script's words are sent to be spoken.
 - From 0.31.0 a pattern check may be of engine 6, which reads the at-rules of `.css`, `.scss` and `.less` files and of the `<style>` blocks of `.vue` files, and from 0.38.0 of engine 8, which reads `.vue` components and `.html` in-DOM templates, each with a parser the plugin embeds.
 - From 0.38.0 a pattern check may be of engine 11 (JavaScript and TypeScript, engine 7 plus two blocks). On a JSX element, `descendant` asks whether an element written between its tags, at any depth and in this file only (a component tag is not read through), matches a JSX node of the rule, or with `present: false` that none does. On a JSX attribute, `calls_only` asks whether its value is an inline function whose body does nothing but call methods the rule lists (`(e) => e.stopPropagation()`, `() => ref.current?.focus()`), each call on names, members and literals only. Both read the code's shape and names, never a text or a value; what the engine cannot see (an attribute a later spread may override, inside an element as on it) is unknown, as above, and a finding still carries only the check's id, the file and the line.
 - From 0.40.1 a passed or failed result of a pack's check also sends `checked_files`: the sha256 of the repo-relative path of each pushed file (100 at most) that every rule of the check read, never the path itself. Ergana uses it to tell that an earlier alert is fixed. A file in doubt is left out (one the tool could not parse or skips, a rule off for it, a comment that turns a rule off, uncommitted edits), and a result whose finding list is cut, that failed to run or timed out names none.
+- From 0.42.0 a pack's check can name the first version of a library it applies to (`min_version`, a package and a version). For each folder the plugin reads the constraint of the nearest `package.json` or `pyproject.toml` that names the package, then the copy installed in the checkout (`node_modules`, `.venv`), without running anything or following a link out of the checkout. A project on an older version gets no result from that check, and no offer to install its tool. When the version cannot be told (a workspace catalog with nothing installed, no manifest naming the package), the check runs as before. With nothing installed, `^4.1` counts as 4.1.
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
   `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
   - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the

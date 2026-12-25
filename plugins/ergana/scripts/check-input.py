@@ -14,7 +14,8 @@ from the check folder, `check_id` once the folder holds one, and `agent_id` from
 Two fields are the plugin's alone and only for an Ergana that lists them (server-fields.py): begin_check's
 existing_code (true when existing-code.py handed the judge at least one unit; check-work.py hands it) and record_check's
 tokens (the four sums of the judge's own transcript). They are never in the known fields below, so what the agent
-typed under those names never reaches Ergana.
+typed under those names never reaches Ergana. When the existing code could not be looked up, one line tells the person
+why, once per reason and check (#204); the check runs without it.
 record_check: denied when the folder holds no files.json (begin_check was not called, or the check
 was recorded already); a record_check with verdicts is denied unless its `code_nonce` is the nonce
 check-work.py stored for the batch it served (the judge saw no code otherwise); one with no verdicts
@@ -175,23 +176,44 @@ def judge_tokens(path, session, agent_id):
 
 
 def existing_units(folder, cwd, seconds):
-    """How many of the check's files got existing code (existing-code.py writes it beside their prepared diffs), in
-    at most `seconds`: it stops itself 3 s before, and one that has to be killed is remembered as failed for its base."""
+    """(how many of the check's files got existing code, why some were skipped or None): existing-code.py writes it
+    beside their prepared diffs, in at most `seconds`: it stops itself 3 s before, and one that has to be killed is
+    remembered as failed for its base."""
     argv = [sys.executable, "-I", os.path.join(HERE, "existing-code.py"), "--cwd", cwd, "--folder", folder,
             "--seconds", str(max(seconds - 3, 1))]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=seconds)
-        units = json.loads(done.stdout).get("units")
+        answer = json.loads(done.stdout)
+        units, why = answer.get("units"), answer.get("skipped")
     except subprocess.TimeoutExpired:
         try:
             with open(os.path.join(folder, "existing", "failed"), "w", encoding="utf-8"):
                 pass
         except OSError:
             pass
-        return 0
+        return 0, "time"
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-        return 0
-    return units if is_int(units) and units > 0 else 0
+        return 0, "other"
+    return units if is_int(units) and units > 0 else 0, why
+
+
+def skipped_line(folder, why):
+    """The person's line for a check that runs without existing code, or None when this check said it already."""
+    path = os.path.join(folder, "existing-told")
+    before = (read(folder, "existing-told") or "").split()
+    if not why or why in before:
+        return None
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(" ".join(before + [why]) + "\n")
+        say = load("texts.py")["say"]
+    except Exception:  # noqa: BLE001  a line that cannot be said never stops a check
+        return None
+    if why == "files":
+        return say("check.existing_files")
+    if why == "time":
+        return say("check.existing_time")
+    return say("check.existing_base") if why == "base" else say("check.existing_other")
 
 
 def existing_lines(folder):
@@ -278,6 +300,7 @@ def main(argv):
     known = BEGIN if args.tool == "begin_check" else RECORD
     new = {k: v for k, v in given.items() if k in known and known[k](v)}
     new["session_id"] = args.session
+    line = None
     if args.tool == "begin_check":
         prepared = prepare(args.session, args.cwd, args.fingerprint)
         if isinstance(prepared, str):
@@ -290,11 +313,18 @@ def main(argv):
         # Existing code is shown to the judge on this machine (check-work.py); Ergana is only told that it was, and
         # only when it lists the field.
         # Both steps share the hook's 60 s with the preparation above: what is left, less a margin, or none.
-        left = HOOK_SECONDS - (time.monotonic() - started)
-        if left >= 8 and "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", []):
+        left, why = HOOK_SECONDS - (time.monotonic() - started), "time"
+        if left >= 8:
+            listed = "existing_code" in server_fields(data, args.session, args.cwd).get("begin_check", [])
             left = HOOK_SECONDS - (time.monotonic() - started)
-            if left >= 8 and existing_units(folder, args.cwd, min(20, left)):
+            units = 0
+            if not listed:
+                why = None  # an Ergana that does not take it: nothing was to be looked up
+            elif left >= 8:
+                units, why = existing_units(folder, args.cwd, min(20, left))
+            if units:
                 new["existing_code"] = True
+        line = skipped_line(folder, why)
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -377,7 +407,8 @@ def main(argv):
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "allow",
                     "updatedInput": new,
-                }
+                },
+                **({"systemMessage": line} if line else {}),
             },
             ensure_ascii=True,
             separators=(",", ":"),

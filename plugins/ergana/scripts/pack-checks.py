@@ -3,12 +3,15 @@
 
     pack-checks.py      (a JSON object on stdin, a JSON object on stdout; run as python3 -I by ergana-hook.py)
     pack-checks.py folders <top>    (before the push's before_edit: plugin_settings' `rule_packs` on stdin, the
-                                     folders of its projects a pack applies to, a JSON list on stdout)
+                                     folders of its projects a pack applies to, a JSON list on stdout; or {"packs",
+                                     "also", "all"}: with the files about to be committed, or those of every tracked file)
     pack-checks.py pattern -- <file>...   (a Python pattern check, run by this script itself: {"check_id", "rule"}
                                            on stdin, ESLint's JSON shape on stdout, exit 0, 1 or 2 as a coded check)
 
 stdin:  {"top": the checkout the push is in, "session_top": the checkout of the session's own folder,
-         "checks": the server's pack_checks, "budget": seconds the checks may take in all}
+         "checks": the server's pack_checks, "budget": seconds the checks may take in all,
+         "also": files a commit on the push's own command line is about to take, repo-relative (#276): checked as the
+         push's, never named as checked}
 stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "capped", "unparsed"],
          "changed_lines": bool, only when stdin has "lines": true,
          "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
@@ -81,6 +84,14 @@ require-concurrent-index-creation finding is dropped too where PostgreSQL refuse
 and an index on a table the .sql files of the pack's folder prove partitioned (sql-engine.mjs's partitionedTables). With
 no proof it stays: a comment or a name is none.
 
+Minimum version (min_version {package, version}, on a check of any kind): a folder whose project is on an older version
+of that library is left out of the check, with no result (under_floor). It is read, never run, from the folder up to the
+checkout, in package.json and node_modules, or pyproject.toml and .venv for a Python check: the nearest manifest that
+names the package lets the check run when its constraint's lower bound is at or above the minimum; else the installed copy
+decides; with none, that lower bound does. With neither (catalog:, a tag, a URL, a manifest this Python cannot read), or
+with a copy whose version cannot be read, the check runs. Limit: with no copy in the checkout, or one a symlink takes out of it, ^4.1 counts as 4.1 whatever the
+lockfile holds.
+
 Pattern checks (kind pattern, engines 1 to 11): a rule of a closed grammar, served as data with its pack, that this plugin's
 fixed engine runs: pack-checks/pattern-engine.mjs on JavaScript and TypeScript (with the parser it embeds,
 pack-checks/vendor) and on Python (language python, engine 10: pack-checks/python.mjs reads .py and .pyi files with
@@ -123,6 +134,7 @@ values at that line. At most MAX_PATTERN_CHECKS (100) pattern checks run in a pu
 import ast
 import bisect
 import collections
+import functools
 import glob
 import hashlib
 import json
@@ -197,7 +209,7 @@ EXTENSIONS = {"eslint": ESLINT_EXTENSIONS, "ruff": RUFF_EXTENSIONS, "squawk": SQ
 #: The tools a check may name, with their one result kind and the file in the project they run from (None: npm exec).
 TOOLS = {"eslint": ("eslint_json", None), "ruff": ("ruff_json", os.path.join(".venv", "bin", "ruff")),
          "squawk": ("squawk_json", os.path.join("node_modules", ".bin", "squawk"))}
-COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders"}
+COMMON_KEYS = {"pack", "check_id", "kind", "result", "folders", "min_version"}
 NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
 MISSING = re.compile(r"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL|command not found|could not determine executable to run"
                      r"|Cannot find module|MODULE_NOT_FOUND|\bnot found\b", re.I)
@@ -915,9 +927,11 @@ def valid(check):
         return None
     if not all(isinstance(check.get(k), str) and NAME.fullmatch(check[k]) for k in ("pack", "check_id")):
         return None
+    if "min_version" in check and not floor_ok(check["min_version"]):
+        return None
     return {"kind": kind, "tool": check.get("tool"), "result": check.get("result"), "pack": check["pack"], "check_id": check["check_id"], "folders": folders,
             "name": check.get("name"), "rules": rules, "rule": check.get("rule"),
-            "by_message": by_message if kind == "tool" else {}}
+            "by_message": by_message if kind == "tool" else {}, "min_version": check.get("min_version")}
 
 
 def inside(path, top):
@@ -946,6 +960,193 @@ def find_tool(top, folder, relative, executable=True):
     return None
 
 
+# ---- min_version: the version of a library the project is on, read from its manifests and its installed copy ----
+PACKAGE = re.compile(r"(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*")
+RELEASE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}")
+VERSION = re.compile(r"v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)(.*)", re.S)
+PY_POST = re.compile(r"[-_.]?(?:post|rev|r)(?:[-_.0-9]|$)|-[0-9]", re.I)
+PY_PRE = re.compile(r"[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev)[-_.0-9]", re.I)
+COMPARATOR = re.compile(r"(\^|~=|~>|~|={1,3}|!=|>=|<=|>|<)?(.+)")
+MAX_SPEC = 200
+#: Above every minimum: a nightly build (0.0.0-insiders.abc), or an installed copy whose version cannot be read.
+NEWEST = (math.inf,)
+
+
+def version_key(text, python):
+    """The version as a tuple that sorts: a pre-release under its release, or None when it is not a version. Two
+    pre-releases of a release are equal, since a minimum is always a release."""
+    match = VERSION.fullmatch(text)
+    if not match:
+        return None
+    epoch, release, rest = match.groups()
+    numbers = [int(n) for n in release.split(".")]
+    while numbers and not numbers[-1]:
+        numbers.pop()
+    if not numbers:
+        return NEWEST
+    if not rest or rest[0] == "+" or (python and PY_POST.match(rest)):
+        final = 1
+    elif PY_PRE.match(rest + "0") if python else rest[0] == "-":
+        final = 0
+    else:
+        return None
+    return int(epoch or 0), tuple(numbers), final
+
+
+def floor_ok(floor):
+    return isinstance(floor, dict) and set(floor) == {"package", "version"} and all(isinstance(v, str) for v in floor.values()) \
+        and len(floor["package"]) <= MAX_SPEC and PACKAGE.fullmatch(floor["package"]) is not None \
+        and RELEASE.fullmatch(floor["version"]) is not None and version_key(floor["version"], False) != NEWEST
+
+
+def lower_bound(spec, python):
+    """The lowest version an npm range, a PEP 440 specifier or a Poetry constraint allows (version_key), or None when it
+    gives none (`*`, `>=0`, `<5`, a tag, a URL, catalog:)."""
+    if not isinstance(spec, str) or len(spec) > MAX_SPEC:
+        return None
+    lowest = []
+    for part in re.split(r"\|\|?", spec):
+        part = re.sub(r"([<>=~^])\s+", r"\1", re.split(r"\s-\s", part)[0])  # `4.1 - 4.5` starts at 4.1
+        bounds = []
+        for clause in re.split(r"[\s,]+", part.strip(" \t,")):
+            match = COMPARATOR.fullmatch(clause)
+            if not match:
+                return None
+            sign, text = match.groups()
+            if sign in ("<", "<=", "!="):
+                continue
+            text = re.sub(r"(?:\.[xX*])+$|-0$", "", text)  # npm's >=4.3.0-0 is 4.3.0 and its pre-releases
+            if sign == ">" and not python and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+                head, dot, last = text.rpartition(".")  # npm's >4.2 is >=4.3.0
+                text = head + dot + str(int(last) + 1)
+            key = version_key(text, python)
+            # from 0 up is any version; a 0.0.0 pre-release is a nightly only when it is the version itself
+            if key is None or not text.strip("v0.") or (key == NEWEST and sign not in (None, "=", "==", "===")):
+                return None
+            bounds.append(key)
+        if not bounds:
+            return None
+        lowest.append(max(bounds))
+    return min(lowest)
+
+
+def same_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def table(data, *keys):
+    """The table at the path `keys` of a manifest, or {}."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def npm_specs(data, package):
+    """The constraints package.json puts on the package, each a range or None (another package under its name)."""
+    for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        if package in table(data, section):
+            spec = data[section][package]
+            spec = spec.strip() if isinstance(spec, str) else ""
+            if spec.startswith("npm:"):
+                name, _, spec = spec[4:].rpartition("@")
+                spec = spec if name == package else None
+            elif spec.startswith("workspace:"):
+                spec = spec[10:]
+            yield spec
+
+
+def python_specs(data, package):
+    """The constraints pyproject.toml puts on the package: PEP 621 and PEP 735 requirements, uv's, PDM's, Poetry's."""
+    lists = [table(data, "project").get("dependencies"), table(data, "tool", "uv").get("dev-dependencies")]
+    for groups in (table(data, "project", "optional-dependencies"), table(data, "dependency-groups"),
+                   table(data, "tool", "pdm", "dev-dependencies")):
+        lists += groups.values()
+    for line in (r for one in lists if isinstance(one, list) for r in one if isinstance(r, str)):
+        match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?([^;]*)", line)
+        if match and same_name(match.group(1)) == same_name(package):
+            yield match.group(2).strip(" ()")
+    poetry = table(data, "tool", "poetry")
+    groups = [poetry] + [g for g in table(poetry, "group").values() if isinstance(g, dict)]
+    for entries in [table(g, "dependencies") for g in groups] + [table(poetry, "dev-dependencies")]:
+        for name, value in entries.items():
+            if same_name(name) == same_name(package):
+                for one in value if isinstance(value, list) else [value]:
+                    yield one.get("version") if isinstance(one, dict) else one
+
+
+def folders_up(folder, top):
+    while inside(folder, top):
+        yield folder
+        if folder == top:
+            return
+        folder = os.path.dirname(folder)
+
+
+def installed_version(folder, top, package, python, read_manifest):
+    """The version_key of the package's nearest installed copy (NEWEST when it cannot be read), or None: no copy, or one a
+    symlink takes out of the checkout, which is never read."""
+    for here in folders_up(folder, top):
+        if not python:
+            manifest = os.path.join(here, "node_modules", package, "package.json")
+            if not inside(os.path.realpath(manifest), top):
+                return None
+            if os.path.lexists(manifest):
+                data = read_manifest(manifest, top) or {}
+                version = data.get("version")
+                known = data.get("name") == package and isinstance(version, str) and len(version) <= MAX_SPEC
+                return known and version_key(version, False) or NEWEST
+            continue
+        lib, found = os.path.join(here, ".venv", "lib"), []
+        if not inside(os.path.realpath(lib), top):
+            return None
+        for site in glob.glob(os.path.join(glob.escape(lib), "python*", "site-packages")):
+            if not inside(os.path.realpath(site), top):
+                return None
+            for entry in os.listdir(site):
+                name, _, version = entry[:-len(".dist-info")].rpartition("-")
+                if entry.endswith(".dist-info") and same_name(name) == same_name(package):
+                    found.append(version_key(version, True))
+        if found:
+            return max(key or NEWEST for key in found)
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def project_versions(folder, top, package, python):
+    """(the highest lower bound the nearest manifest naming the package puts on it, whether each of its constraints on it has
+    one, the installed copy's version), each version a version_key or None."""
+    read_manifest = load_packs()["read_manifest"]
+    bounds = []
+    for here in folders_up(folder, top):
+        path = os.path.join(here, "pyproject.toml" if python else "package.json")
+        data = read_manifest(path, top)
+        if isinstance(data, dict):
+            bounds = [lower_bound(s, python) for s in (python_specs if python else npm_specs)(data, package)]
+        elif os.path.lexists(path):  # not readable: it may name the package, so a manifest above it proves nothing
+            bounds = [None]
+        if bounds:
+            break
+    return max((b for b in bounds if b is not None), default=None), None not in bounds, \
+        installed_version(folder, top, package, python, read_manifest)
+
+
+def under_floor(check, folder, top):
+    """Whether the folder's project is on a version of the check's min_version package older than it. False when the check
+    has none, or when the project's version cannot be told."""
+    if check["min_version"] is None:
+        return False
+    try:
+        bound, sure, copy = project_versions(folder, top, check["min_version"]["package"], is_python(check))
+    except OSError:
+        return False
+    floor = version_key(check["min_version"]["version"], False)
+    if bound is not None and bound >= floor:
+        return False
+    if copy is not None:
+        return copy < floor
+    return bound is not None and sure
+
+
 def child_env():
     return {k: v for k, v in os.environ.items() if not k.upper().startswith("ERGANA")}
 
@@ -961,6 +1162,11 @@ def git(top, args, timeout=20):
 def base_of(top):
     """The commit the push starts from: the merge-base of HEAD with the upstream branch, else with the default branch.
     None when there is none."""
+    return start_of(top)[1]
+
+
+def start_of(top):
+    """(the ref base_of compares HEAD with, the commit it gives), or (None, None)."""
     ref = git(top, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     refs = [ref.decode().strip()] if ref and ref.strip() else []
     if not refs:
@@ -969,8 +1175,8 @@ def base_of(top):
     for r in refs:
         found = git(top, ["merge-base", r, "HEAD"])
         if found and found.strip():
-            return found.decode().strip()
-    return None
+            return r, found.decode().strip()
+    return None, None
 
 
 def ignored(name):
@@ -1099,11 +1305,55 @@ def nearest_project(top, name, known, project_file="package.json"):
         parts.pop()
 
 
-def project_folders(top, packs):
+def with_also(top, files, also):
+    """`files` and those of `also` (repo-relative) that are there to check, sorted."""
+    more = [n for n in also if isinstance(n, str) and not ignored(n) and os.path.isfile(os.path.join(top, n))]
+    return sorted(set(files) | set(more))
+
+
+def names_in(top, args, ends):
+    """The set of names git prints with `-z`, or None when it fails or runs out of time."""
+    told = git_within(top, args, ends)
+    return None if told is None or told[0] != 0 else {n for n in told[1].split("\0") if n}
+
+
+def once_committed(top, ref, base, files, also, ends):
+    """The files the push will change once those of `also` are committed, or None when that cannot be told from here: a new
+    file beside a deleted one may be a rename, which git sees only once it is committed, and a file taken out of the index but
+    still on disk (`git rm --cached`) may leave the push or come back into it."""
+    gone = {n for n in also if not os.path.lexists(os.path.join(top, n))}
+    held = names_in(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"], ends)
+    kept = names_in(top, ["ls-files", "-z", "--full-name"], ends)
+    if kept is None or (set(also) & (held or set())) - gone - kept:
+        return None
+    if base is None:
+        return with_also(top, files, also)
+    branch = git_within(top, ["symbolic-ref", "--short", "HEAD"], ends)
+    if branch is None or (branch[0] == 0 and branch[1].strip() == ref):
+        return files if branch else None  # the branch is its own start (no remote yet): a push of it has nothing to compare
+    differs = names_in(top, ["diff", "--name-only", "-z", "--no-renames", "--no-relative", base], ends)
+    if held is None or differs is None:
+        return None
+    new = set(also) - gone - held
+    if new and not gone:
+        for start in (base, trunk_base(top, base, ends)):
+            before = names_in(top, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", start, "HEAD"], ends) \
+                if start else set()
+            if before is None:
+                return None
+            gone |= before
+    if new and gone:
+        return None
+    # a file the commit brings back to what the base holds is no longer the push's
+    return [n for n in with_also(top, files, also) if n not in also or n in new or n in differs and n not in gone]
+
+
+def project_folders(top, packs, also=(), whole=True):
     """The push's projects, for before_edit's `pack_folders`: for each pack on (`packs`, from plugin_settings'
     `rule_packs`) and each file the push changes, the repo-relative folder of the nearest file the pack's `applies_to`
     names (package.json, pyproject.toml) above it within the checkout (`.` for the root), kept only when the pack
-    applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path (DR-0314.D1)."""
+    applies to it, once each, sorted, at most MAX_FOLDERS. Never an absolute path (DR-0314.D1). `also`: files about to be
+    committed; not `whole`: which ones is not known, so every tracked file counts."""
     top = os.path.realpath(top)
     shared = load_packs()
     rules = [r for r in map(shared["rule_of"], packs if isinstance(packs, list) else []) if r is not None]
@@ -1111,7 +1361,7 @@ def project_folders(top, packs):
         return []
     applies = shared["applies"]
     known, found = {}, set()
-    for name in changed_files(top):
+    for name in with_also(top, changed_files(top) if whole else changed_files(top, None), also):
         for rule in rules:
             folder = nearest_project(top, name, known, rule["file"])
             if folder is not None and applies(top, rule, folder):
@@ -1882,8 +2132,13 @@ def run_all(payload):
         return {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
     budget = payload.get("budget")
     deadline = time.monotonic() + (float(budget) if isinstance(budget, (int, float)) and budget > 0 else 0)
-    base = base_of(top)
+    ref, base = start_of(top)
+    also = [n for n in payload["also"] if isinstance(n, str)] if isinstance(payload.get("also"), list) else []
     files = changed_files(top, base)
+    if also:
+        files = once_committed(top, ref, base, files, also, min(deadline, time.monotonic() + 10))
+        if files is None:
+            return {"results": [], "time_budget_exhausted": False, "notes": ["partly"]}
     known = {}
     home = {f: nearest_project(top, f, known) for f in files}
     if len(files) > MAX_FILES:
@@ -1897,7 +2152,7 @@ def run_all(payload):
     # none when the base is unknown (every tracked file is then checked, pushed or not)
     dirty = git_within(top, ["diff", "--name-only", "-z", "--no-relative", "HEAD"],
                        min(deadline, time.monotonic() + PROOF)) if base and files else None
-    pushed = set(files) - set(dirty[1].split("\0")) if dirty and dirty[0] == 0 else set()
+    pushed = set(files) - set(dirty[1].split("\0")) - set(also) if dirty and dirty[0] == 0 else set()
     patterns, valid_checks = 0, []
     for raw in checks:
         check = valid(raw)
@@ -1924,7 +2179,7 @@ def run_all(payload):
             here = name.strip("/") or "."
             mine = [f[len(prefix):] for f in files if covers(here, f, home.get(f))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
-            if mine:
+            if mine and not under_floor(check, folder, top):
                 units.append((check, name.strip("/") or ".", folder, mine))
         return units
 
@@ -2048,7 +2303,9 @@ def main():
         return code
     if sys.argv[1:2] == ["folders"]:
         try:
-            folders = project_folders(sys.argv[2], json.loads(sys.stdin.read()))
+            given = json.loads(sys.stdin.read())
+            folders = project_folders(sys.argv[2], given["packs"], given["also"], not given["all"]) \
+                if isinstance(given, dict) else project_folders(sys.argv[2], given)
         except Exception:  # a crash never blocks a push: the server then gets no folder
             folders = []
         sys.stdout.write(json.dumps(folders))

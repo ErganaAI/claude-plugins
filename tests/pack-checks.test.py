@@ -1872,6 +1872,13 @@ check("201 results: two reports of 200 and 1, every result sent once, the push a
 check("one duration per push: only the first report carries duration_ms, every report the repo",
       [("duration_ms" in c["arguments"]) for c in reports] == [True, False]
       and all(c["arguments"].get("repo") for c in reports), [c["arguments"].keys() for c in reports])
+topm = gate_repo()
+commit(topm, {"web/m.py": "x = 1\n"})
+p = push(topm, {"before_edit": json.dumps({"pack_checks": [dict(ruff_check(), pack="nextjs", check_id="no-ruff")] + many}),
+                "report_pack_checks": json.dumps({"decision": "allow"})}, env=passing)
+sent = [[(x["check_id"], x["outcome"]) for x in c["arguments"]["results"]] for c in srv.named("report_pack_checks")]
+check("a missing tool is in the last report: the state it gives its pack and folder is the one kept",
+      [len(part) for part in sent] == [200, 2] and sent[-1][-1] == ("no-ruff", "tool_missing"), [part[-2:] for part in sent])
 p = push(top5, batch_answers(lambda a: REFUSE if has(a, "c200") else json.dumps({"decision": "allow"})), env=passing)
 h = (json.loads(p.stdout) if p.stdout.strip() else {}).get("hookSpecificOutput", {})
 check("a refusal in the second report refuses the push", p.returncode == 0 and h.get("permissionDecision") == "deny"

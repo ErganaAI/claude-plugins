@@ -100,4 +100,37 @@ check j-tmp "$(find "$TMPDIR" -mindepth 1 | wc -l | tr -d ' ')" 0
 reset; ai 'Fix \"x\" in a\\b'
 check k "$(title "$(prompt)")" 'Fix "x" in a\b'
 
+
+# (l) the person renames back to the title before (#87): Claude Code wrote the last title, then theirs. Theirs is kept
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Fix billing'; prompt >/dev/null
+custom 'F3 · Fix billing'; ai 'Fix invoices'; prompt >/dev/null
+custom 'F3 · Fix invoices'; custom 'F3 · Fix billing'
+check l1 "$(prompt)" ''
+check l1-state "$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|Fix billing|'
+ai 'Something else'
+check l2 "$(prompt)" ''
+printf 'F4 · ' >"$parts/a.prefix"
+check l3 "$(title "$(prompt)")" 'F4 · Fix billing'
+
+# (m) the title before is still there because the last one is not written yet: the plugin's name goes on
+reset; ai 'Fix billing'; prompt >/dev/null
+custom 'Fix billing'; ai 'Fix invoices'; prompt >/dev/null
+custom 'Fix billing'
+check m "$(title "$(prompt)")" 'Fix invoices'
+check m-owner "$(sed -n 1p "$state")" ergana
+
+# (n) a declared part changed, then the person edits the title they see (#88): the part it carries is not a word of theirs
+reset; printf 'F3 · ' >"$parts/a.prefix"; printf ' [a]' >"$parts/a.suffix"; ai 'Fix billing'; prompt >/dev/null
+custom 'F3 · Fix billing [a]'
+printf 'F4 · ' >"$parts/a.prefix"; printf ' [b]' >"$parts/a.suffix"; custom 'F3 · My work [a]'
+check n1 "$(title "$(prompt)")" 'F4 · My work [b]'
+check n1-again "$(title "$(prompt)")" 'F4 · My work [b]'
+custom 'F4 · My work [b]'; rm "$parts/a.prefix" "$parts/a.suffix"; custom 'F4 · My other work [b]'
+check n2 "$(title "$(prompt)")" 'My other work'
+
+# (o) the four lines of an earlier version: read as before
+reset; mkdir -p "$CLAUDE_PLUGIN_DATA/session-names"; printf 'ergana\nNew\nNew\nOld\n' >"$state"
+ai 'New'; custom 'New'; custom 'Old'
+check o "$(title "$(prompt)")" 'New'
+
 exit $failed
