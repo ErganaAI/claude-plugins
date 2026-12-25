@@ -51,7 +51,8 @@ jobs:
       - name: Production unreachable
         run: echo "127.0.0.1 app.ergana.ai" | sudo tee -a /etc/hosts
       - name: Tests
-        run: sh scripts/suites.sh
+        # exec: the runner signals the step's own shell alone, and a cancelled or late run must say which suite hung.
+        run: exec sh scripts/suites.sh
 
   issue:
     needs: [head, suites]
