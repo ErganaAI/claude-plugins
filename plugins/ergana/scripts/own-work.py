@@ -61,7 +61,8 @@ UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]"""
 UNSEEN = "?"
 #: No program a checkout's own config names (fsmonitor; filters: state) runs from these reads, before the call is
 #: approved; --no-optional-locks: no index written, so no hook; no partial clone's fetch of a missing object (its
-#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and GIT_ALLOW_PROTOCOL, over every protocol.* key.
+#: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and GIT_ALLOW_PROTOCOL, over every protocol.* key;
+#: no signature program (gpg.program, run by a log when log.showSignature is on): --no-show-signature on each log.
 GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
 FILTERS = r"^filter\..*\.(clean|process)$"
 #: Path fields per porcelain v2 record kind, before its path (--no-renames: no second path).
@@ -250,33 +251,63 @@ def head_of(top):
     return run[0].stdout.strip(), set(run[1].stdout.split())
 
 
+def moves_of(top, ref):
+    """[(time, commit, message)] of the reflog of `ref`, the latest move first, or None when it cannot be read. Asked
+    without signatures: their program would run, and its words would mix with the lines."""
+    r = subprocess.run(GIT + ["-C", top, "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs", ref,
+                              "--"], capture_output=True, text=True, errors="surrogateescape", timeout=GIT_SECONDS,
+                       env=git_env())
+    moves = [re.fullmatch(r"\S+@\{(\d+)\} ([0-9a-f]{40,64}) (.*)", line) for line in r.stdout.split("\n")[:-1]]
+    return None if r.returncode or None in moves else [(int(m[1]), m[2], m[3]) for m in moves]
+
+
+def only_fetched(top, default, tip, started, first):
+    """Whether origin's default branch (`default`, now at `tip`) moved by fetches and pulls alone since the session's
+    start: its reflog, shared by every worktree, says "update by push" for a push. A move of the start's own second
+    counts as since. A clone writes no entry there: a reflog that holds none from before the start must begin at
+    `first`, the start's HEAD, or a move is missing from it."""
+    moves = moves_of(top, default)
+    if not moves or moves[0][1] != tip:
+        return False
+    for at, _, message in moves:
+        if at < started:
+            return True
+        if not re.fullmatch(r"(?:fetch|pull)\b.*: fast-forward", message):
+            return False
+    oldest = subprocess.run(GIT + ["-C", top, "rev-parse", "--verify", "-q", "%s@{%d}" % (default, len(moves))],
+                            capture_output=True, text=True, timeout=GIT_SECONDS, env=git_env())
+    return oldest.returncode == 0 and oldest.stdout.strip() == first
+
+
 def only_pulled(sid, top, was, now):
     """Whether the checkout's HEAD went from the session's start (`was`) to `now` by fast-forwards alone (a `git pull`,
     whoever ran it), and holds nothing beyond origin's default branch. Git's reflog names each move of HEAD: a commit, a
-    reset, a checkout or a rebase since the start is no pull, nor is a move it does not tell (no reflog kept). A branch
-    of origin at the new HEAD, other than its default one, may be a push: no pull either."""
+    reset, a checkout or a rebase since the start is no pull, nor is the merge of anything but origin's default branch
+    by its name, nor a move it does not tell (no reflog kept). A branch of origin at the new HEAD, other than its
+    default one, may be a push: no pull either; nor is anything once the default branch itself was pushed
+    (`only_fetched`): a branch of the session's own, pulled or merged into main then pushed, is fast-forwards too."""
     try:
         started = int(os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime)
-        default, landed, moves = [
+        origin, landed = [
             subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, errors="surrogateescape",
                            timeout=GIT_SECONDS, env=git_env())
-            for args in (["rev-parse", "--symbolic-full-name", "origin/HEAD"],
-                         ["merge-base", "--is-ancestor", now[0], "origin/HEAD"],
-                         ["log", "-g", "--date=unix", "--format=%gd %H %gs", "HEAD", "--"])]
+            for args in (["rev-parse", "origin/HEAD", "--symbolic-full-name", "origin/HEAD"],
+                         ["merge-base", "--is-ancestor", now[0], "origin/HEAD"])]
+        if origin.returncode or landed.returncode or len(origin.stdout.split()) != 2:
+            return False
+        tip, default = origin.stdout.split()
+        if not now[1] <= {*was[1:], "refs/remotes/origin/HEAD", default}:
+            return False
+        names = {ref[len(cut):] for ref in (default, "refs/remotes/origin/HEAD")
+                 for cut in ("", "refs/", "refs/remotes/")}
+        pulled = re.compile(r"(?:pull\b.*|merge (?:%s)): Fast-forward" % "|".join(map(re.escape, sorted(names))))
+        for at, sha, message in moves_of(top, "HEAD") or []:  # the latest first
+            if at <= started and sha == was[0]:
+                return only_fetched(top, default, tip, started, was[0])
+            if at < started or not pulled.fullmatch(message):
+                return False
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    if default.returncode or landed.returncode or moves.returncode:
-        return False
-    if not now[1] <= {*was[1:], "refs/remotes/origin/HEAD", default.stdout.strip()}:
-        return False
-    for line in moves.stdout.split("\n"):  # the latest first
-        move = re.fullmatch(r"HEAD@\{(\d+)\} ([0-9a-f]{40,64}) (.*)", line)
-        if move is None:
-            return False
-        if int(move[1]) <= started and move[2] == was[0]:
-            return True
-        if int(move[1]) < started or not re.fullmatch(r"(?:pull|merge)\b.*: Fast-forward", move[3]):
-            return False
     return False
 
 
