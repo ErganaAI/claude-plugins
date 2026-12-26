@@ -250,17 +250,49 @@ def head_of(top):
     return run[0].stdout.strip(), set(run[1].stdout.split())
 
 
+def only_pulled(sid, top, was, now):
+    """Whether the checkout's HEAD went from the session's start (`was`) to `now` by fast-forwards alone (a `git pull`,
+    whoever ran it), and holds nothing beyond origin's default branch. Git's reflog names each move of HEAD: a commit, a
+    reset, a checkout or a rebase since the start is no pull, nor is a move it does not tell (no reflog kept). A branch
+    of origin at the new HEAD, other than its default one, may be a push: no pull either."""
+    try:
+        started = int(os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime)
+        default, landed, moves = [
+            subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, errors="surrogateescape",
+                           timeout=GIT_SECONDS, env=git_env())
+            for args in (["rev-parse", "--symbolic-full-name", "origin/HEAD"],
+                         ["merge-base", "--is-ancestor", now[0], "origin/HEAD"],
+                         ["log", "-g", "--date=unix", "--format=%gd %H %gs", "HEAD", "--"])]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    if default.returncode or landed.returncode or moves.returncode:
+        return False
+    if not now[1] <= {*was[1:], "refs/remotes/origin/HEAD", default.stdout.strip()}:
+        return False
+    for line in moves.stdout.split("\n"):  # the latest first
+        move = re.fullmatch(r"HEAD@\{(\d+)\} ([0-9a-f]{40,64}) (.*)", line)
+        if move is None:
+            return False
+        if int(move[1]) <= started and move[2] == was[0]:
+            return True
+        if int(move[1]) < started or not re.fullmatch(r"(?:pull|merge)\b.*: Fast-forward", move[3]):
+            return False
+    return False
+
+
 def as_started(sid, top, fingerprint):
     """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
     a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
     HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
-    of origin came to it since (a push). An edit fully undone, with no commit, leaves nothing of this session to
-    check: it counts as unchanged."""
+    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`). An edit
+    fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged."""
     if kept("own", sid).split("\n")[0] != "complete" or not re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") \
             or kept("start", sid) != fingerprint:
         return False
     was, now = kept("own", sid + ".head").split("\n"), head_of(top)
-    return now is not None and now[0] == was[0] and now[1] <= set(was[1:])
+    if now is None:
+        return False
+    return now[1] <= set(was[1:]) if now[0] == was[0] else only_pulled(sid, top, was, now)
 
 
 def checkouts_named(cwd, command):

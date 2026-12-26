@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.43.2 (2026-12-26)
+
+- A `git pull` in the folder a session works in, whoever runs it, no longer counts as that session's change when it finishes. A session that edited nothing could be asked to record one.
+- When Ideation jobs wait for you, the session start tells the agent how many, and how to take one.
+
 ## 0.43.1 (2026-12-25)
 
 - Demo videos no longer zoom slowly all along: the camera goes to what is shown, then holds still. A screen's picture now fills its whole frame.
