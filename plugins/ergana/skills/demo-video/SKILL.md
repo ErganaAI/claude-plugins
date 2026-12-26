@@ -18,7 +18,11 @@ Keep all files you make outside the repository, in one folder made with `mktemp 
 
 Write in the workspace's language (else the person's). `lang` is `en` or `fr`: for another language, ask which of the two.
 
-In this order: what was released, why, how it was before and how it is now, what one gains. **85 to 110 words in all** for 30 to 40 s. One short sentence per phrase (84 characters at most fills one subtitle), two or more per scene: things move on the phrases.
+In this order: what was released and why, how it works in detail, its edge cases, what one gains. **95 to 125 words in all** for 35 to 45 s; up to 60 s when the details need it. One short sentence per phrase (84 characters at most fills one subtitle), two or more per scene: things move on the phrases.
+
+**The details are what a video adds to the announcement's few lines.** Read the change's code and tests before writing, and find what a person would ask or be surprised by: the limits, what happens when it fails or when two people do it at once, who may do it, what stays as it was. Show the two or three most useful, each on the screen where it happens (the refusal, the message, the greyed button), never as a list, and in plain words, not the code's.
+
+**A before and after only when this change has one worth seeing**, and then this change's own: the old screen beside or before the new one, the clicks it took, the message that was wrong. Never two boxes with a sentence in each, nor the same layout as another video. Nothing to compare: say nothing of before.
 
 The words are about the change only. No slogan at the end: the last sentence is still about the change, and the video closes by itself. Never the code, the plan, this session, a person or a customer. Claim only what works today: try it, or read its code closely when it cannot run here. If it looks broken, tell the person what and where first, and make the video only if they still want it.
 
@@ -68,11 +72,11 @@ A shared, staging or production one, a tunnel, or any doubt: **do not run or fil
       }
     },
     {
-      "say": ["Before, every finished task had to be opened and closed, one after the other.", "Now you tick them and close them together."],
+      "say": ["Before, each finished task was closed on its own.", "Three tasks took three presses."],
       "draw": {
-        "piece": "before-after",
-        "beforeLabel": "Before", "before": "One task at a time",
-        "afterLabel": "Now", "after": "All in one go"
+        "piece": "window", "title": "Tasks", "side": ["Today", "This week"], "heading": "Finished",
+        "rows": [{"text": "Order the badges", "tag": "Open"}, {"text": "Book the room", "tag": "Open"}, {"text": "Print the plan", "tag": "Open"}],
+        "button": "Close", "change": {"row": 0, "tag": "Closed"}
       }
     },
     {
@@ -89,8 +93,14 @@ A shared, staging or production one, a tunnel, or any doubt: **do not run or fil
       }
     },
     {
-      "say": ["That means less clicking.", "The list shows only what is left to do."],
-      "draw": {"piece": "numbers", "figures": [{"value": 1, "label": "press for all of them"}, {"value": 3, "label": "tasks left to do"}]}
+      "say": ["A task that someone is still editing stays open.", "The list says who, so nobody loses their work."],
+      "screen": {
+        "url": "http://localhost:5173/?sample=editing", "title": "Tasks",
+        "moves": [
+          {"do": "click", "target": "#close-selected", "phrase": 0},
+          {"do": "zoom", "target": "#task-3", "phrase": 1, "scale": 2}
+        ]
+      }
     }
   ]
 }
@@ -162,11 +172,10 @@ Take targets from the app's markup. Every screen scene needs moves, and reloads 
 
 ### Drawings
 
-`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words. Parts arrive one per phrase when there are at least as many phrases as parts, so give a drawing as many phrases as it has parts. In `window` the press, and in `before-after` the second half, come with the second phrase. `closing` (only for a `public` video) has one picture: one phrase is enough.
+`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words. Parts arrive one per phrase when there are at least as many phrases as parts, so give a drawing as many phrases as it has parts. In `window` the press comes with the second phrase. `closing` (only for a `public` video) has one picture: one phrase is enough.
 
 | `piece` | Fields |
 | --- | --- |
-| `before-after` | `before`, `after`, `beforeLabel?`, `afterLabel?` |
 | `steps` | `steps`: up to 5 of `{title, note?}` |
 | `flow` | `boxes`: 2 to 5 of `{title, note?}` |
 | `window` | `title`, `side`: up to 5 texts, `heading?`, `rows`: up to 4 of `{text, tag?}`, `button`, `change`: `{row, text?, tag?}` (what the press changes; `row` from 0) |
@@ -199,7 +208,8 @@ It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) a
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;
 - no unreadable text, nothing that matters cut off, no error page, spinner or empty screen;
 - each still shows what its sentence says, and stills of one scene differ (except `closing`);
-- the length printed is 30 to 45 s: else add or cut words. The ending, about 4 s, does not count: neither here nor in the limits above.
+- it shows at least one edge case or limit, and nothing in it would suit another feature's video;
+- the length printed is 30 to 45 s, or up to 60 when the details need it: else add or cut words. The ending, about 4 s, does not count: neither here nor in the limits above.
 
 Fix the script and make it again.
 

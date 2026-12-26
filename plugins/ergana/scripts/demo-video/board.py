@@ -26,7 +26,6 @@ MAX_SECONDS = {"release": 60.0, "tour": 120.0}
 MAX_CHARS, MAX_PHRASE_BYTES, MAX_TYPED, MAX_PICTURE_BYTES = 6000, 4800, 200, 8000000
 #: Each drawn piece: its fields, and the fields of the items of those that hold objects (film/film.js draws them).
 PIECES = {
-    "before-after": ({"before", "after", "beforeLabel", "afterLabel"}, {}),
     "steps": ({"steps"}, {"steps": {"title", "note"}}),
     "flow": ({"boxes"}, {"boxes": {"title", "note"}}),
     "window": ({"title", "side", "heading", "rows", "button", "change"},

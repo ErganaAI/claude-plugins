@@ -170,8 +170,6 @@ def least_frames(draw, second):
     piece = draw["piece"]
     if piece == "window":
         return 100 if second is None else max(24, second - 20) + 52
-    if piece == "before-after":
-        return 130 if second is None else second + 72
     if piece == "terminal":
         lines = draw.get("commands") if isinstance(draw.get("commands"), list) else []
         typed = 8

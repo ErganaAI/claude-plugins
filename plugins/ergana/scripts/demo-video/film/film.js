@@ -11,7 +11,7 @@
      logo: "data:image/...",      // optional: comes up last, on the deep ground
      total: frames,               // 30 a second: the end of the last scene, and the ending's 108 (OUTRO), 162 with a logo
      scenes: [ {
-       kind: "screen" | "before-after" | "steps" | "flow" | "window" | "chat" | "terminal" | "numbers" | "closing",
+       kind: "screen" | "steps" | "flow" | "window" | "chat" | "terminal" | "numbers" | "closing",
        start: frame,              // absolute; the first scene starts at 36 (the title is frames 0 to 35, 27 to 35
                                   // cross-fading), each next one at start + len of the one before
        len: frames,
@@ -21,7 +21,6 @@
    }
 
    The kinds' fields (a list longer than its limit is a problem; "?" is optional):
-     before-after: before, after, beforeLabel, afterLabel
      steps:        steps: [{title, note?}]                       at most 5
      flow:         boxes: [{title, note?}]                       2 to 5
      window:       title, side: [text] (at most 5), heading?, rows: [{text, tag?}] (at most 4), button,
@@ -44,7 +43,7 @@
                              // `at` and `until` in frames from the scene's start, in order; box: {x, y, w, h}
 
    Timing inside a drawn piece: its parts arrive at its phrases' `from` when there are at least as many phrases as
-   parts, else evenly over the first two thirds of the scene; `before-after`'s "after" and `window`'s press happen at
+   parts, else evenly over the first two thirds of the scene; `window`'s press happens at
    the second phrase (else half way).
 
    window.film = {ready, total, problems: [text], warnings: [text], seek(ms) -> Promise}
@@ -179,53 +178,6 @@
 
   /* ---- the pieces: each builds its elements and returns draw(t) ---- */
   const PIECES = {};
-
-  PIECES["before-after"] = (scene, root, where) => {
-    const side = (cls, label, text, field) => {
-      const card = el(root, "card side " + cls);
-      const tag = el(card, "pill" + (field === "after" ? " pill-accent" : ""));
-      if (label) words(tag, "", str(label, where, field + "Label"), where, field + "Label").style.whiteSpace = "nowrap";
-      else tag.style.visibility = "hidden";
-      words(card, "side-text", str(text, where, field, true), where, field);
-      return { card, art: el(card, "side-art") };
-    };
-    const place = ghost(root, { left: "348px", top: "26px", width: "268px", height: "258px" });
-    const before = side("side-before", scene.beforeLabel, scene.before, "before");
-    const after = side("side-after", scene.afterLabel, scene.after, "after");
-    const mess = [[0, 4, 96], [112, 12, 70], [30, 36, 150], [190, 40, 36], [6, 68, 60], [86, 62, 118]].map(([x, y, w]) => {
-      const bar = el(before.art, "mess");
-      Object.assign(bar.style, { left: x + "px", top: y + "px", width: w + "px" });
-      return bar;
-    });
-    const ticks = [150, 118, 170].map((w) => {
-      const row = el(after.art, "tick-row");
-      const tick = svg(row, 22, 22, "tick", [["M6.5 11.5l3 3 6-6.5"]]);
-      const line = el(row, "tick-line");
-      line.style.width = w + "px";
-      return { row, tick, line };
-    });
-    const disc = el(root, "arrow-disc");
-    svg(disc, 24, 24, "stroke", [["M4 12h15M13 6l6 6-6 6"]]);
-    const at = second(scene);
-    return (t) => {
-      rise(before.card, t, scene.start + 2, 0);
-      hold(place, t, scene, at + 3);
-      /* The past: only its drawn shapes grow quiet, its words stay readable. */
-      before.art.style.opacity = String(n3(1 - 0.45 * span(t, at, 14)));
-      /* Out of line, and still. */
-      mess.forEach((bar, i) => move(bar, wave(0, 1, i * 0.31) * 6, wave(0, 1, i * 0.57) * 3, 1, ` rotate(${n3(wave(0, 1, i * 0.4) * 4)}deg)`));
-      const d = span(t, at - 4, 14);
-      appear(disc, span(t, at - 4, 5));
-      move(disc, 0, 0, back(d));
-      rise(after.card, t, at + 3, 1);
-      ticks.forEach(({ tick, line }, i) => {
-        const from = at + 16 + i * 9;
-        tick.style.transform = `scale(${n3(back(span(t, from, 12)))})`;
-        line.style.transformOrigin = "left";
-        line.style.transform = `scaleX(${n3(out(span(t, from + 3, 16)))})`;
-      });
-    };
-  };
 
   PIECES.steps = (scene, root, where) => {
     const items = list(scene.steps, where, "steps", 1, 5);

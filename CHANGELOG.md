@@ -4,8 +4,9 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.44.2 (2026-12-26)
 
-- The end of a demo video no longer jumps to a dark screen: the last scene darkens slowly, then the first picture comes back out of the dark and stays.
-- This ending does not count in a video's length, nor in its limit.
+- The end of a demo video no longer jumps to a dark screen: the last scene darkens slowly, then the first picture comes back and stays. This does not count in the video's length.
+- Demo videos now go into the details, with the edge cases a person would ask about.
+- The before and after drawing, the same in every video, is gone. A before and after is now shown with the feature's own screens, when there is one worth seeing.
 
 ## 0.44.1 (2026-12-26)
 

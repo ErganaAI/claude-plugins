@@ -648,7 +648,7 @@ HOSTILE = '<img src=x onerror="window.pwned=1"><b>'
 
 def hostile(data):
     """The same film with markup and an event handler in every text."""
-    keys = {"title", "subtitle", "text", "note", "before", "after", "beforeLabel", "afterLabel", "from", "button",
+    keys = {"title", "subtitle", "text", "note", "from", "button",
             "heading", "label", "suffix", "command", "tag", "link"}
 
     def walk(value, key):
@@ -711,7 +711,7 @@ def test_9_film():
     if r.returncode:
         return
     seen = json.loads(r.stdout.strip().splitlines()[-1])
-    kinds = {"screen", "before-after", "steps", "flow", "window", "chat", "terminal", "numbers", "closing"}
+    kinds = {"screen", "steps", "flow", "window", "chat", "terminal", "numbers", "closing"}
     for language in ("en", "fr"):
         check("9 %s: the board holds every piece" % language,
               {s["kind"] for s in films[language]["scenes"]} == kinds)
@@ -904,7 +904,7 @@ def test_9_film_design():
               or len({json.dumps([at["picture"], at["ground"], at["floating"]]) for at in frames}) != 1]
     check("9 nothing zooms or floats: each scene is at its own size, its cards and the ground hold still, and a "
           "screen's picture stays where the camera left it",
-          len(seen["held"]) == 9 and not moving and any(at["picture"] for _, *frames in seen["held"] for at in frames)
+          len(seen["held"]) == 8 and not moving and any(at["picture"] for _, *frames in seen["held"] for at in frames)
           and sum(len(frames[0]["floating"]) for _, *frames in seen["held"]) > 8 and seen["held"][0][1]["ground"],
           (moving, seen["held"]))
     check("9 every step has its tick before the scene leaves", seen["ticks"] == [1] * 5, seen["ticks"])

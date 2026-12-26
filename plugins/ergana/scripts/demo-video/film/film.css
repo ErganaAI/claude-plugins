@@ -45,7 +45,6 @@
   --text-s: 12.5px;
   --text-m: 14.5px;
   --text-l: 17px;
-  --text-xl: 21px;
   --text-hero: 35px;
   --text-hero-sub: 15.5px;
   --text-closing: 34px;
@@ -152,22 +151,8 @@ body {
 .pill-soft { background: var(--accent-soft); color: var(--accent-text); }
 .pill-good { background: var(--good-soft); color: var(--good); }
 
-/* before-after */
-.side { position: absolute; top: 26px; width: 268px; height: 258px; padding: 20px; display: flex; flex-direction: column; align-items: flex-start; }
-.side-before { left: 24px; background: var(--paper-soft); box-shadow: var(--shadow-s); }
-.side-after { left: 348px; border: var(--line-l) solid var(--accent); }
-.side .pill { flex: none; font-size: var(--text-s); padding: 4px 12px; max-width: 228px; }
-.side-before .pill { background: var(--line); color: var(--ink-soft); }
-.side-text { flex: none; margin-top: 14px; width: 226px; font-size: var(--text-xl); font-weight: 650; letter-spacing: -0.012em; max-height: 84px; text-wrap: balance; }
-.side-before .side-text { color: var(--muted); }
-.side-art { position: absolute; left: 20px; right: 20px; bottom: 14px; height: 88px; }
-.mess { position: absolute; height: 18px; border-radius: var(--radius-s); background: var(--line); }
-.tick-row { display: flex; align-items: center; gap: 10px; height: 26px; margin-bottom: 7px; }
 .tick { width: 22px; height: 22px; border-radius: var(--radius-round); background: var(--good-soft); color: var(--good); flex: none; }
 .tick path { fill: none; stroke: currentColor; stroke-width: var(--stroke-l); stroke-linecap: round; stroke-linejoin: round; }
-.tick-line { height: 10px; border-radius: var(--radius-pill); background: var(--accent-soft); }
-.arrow-disc { position: absolute; left: 299px; top: 134px; width: 42px; height: 42px; border-radius: var(--radius-round); background: var(--accent); color: var(--paper); box-shadow: var(--shadow-m); z-index: 1; }
-.arrow-disc svg { position: absolute; left: 9px; top: 9px; }
 .stroke { fill: none; stroke: currentColor; stroke-width: var(--stroke-m); stroke-linecap: round; stroke-linejoin: round; }
 
 /* steps */
