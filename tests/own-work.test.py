@@ -346,6 +346,11 @@ for name, words in (
          "git -C $d pull -q --ff-only origin feat" + PUSH + " :feat"),
         ("a branch pushed to main from its worktree, then merged from origin", FEAT +
          "git -C $w push -q origin feat:main; git -C $d merge -q --ff-only origin/main"),
+        ("a local branch pulled into main, pushed by address and fetched", FEAT + "git -C $d pull -q --ff-only . feat; "
+         "git -C $d push -q ../origin.git HEAD:main; git -C $d fetch -q"),
+        ("a branch of origin pulled into main, pushed by address and fetched", FEAT + "git -C $w push -q origin feat; "
+         "git -C $d pull -q --ff-only origin feat; git -C $d push -q ../origin.git HEAD:main :feat; "
+         "git -C $d fetch -q --prune"),
         ("a local branch merged into main, pushed by address and fetched", FEAT + "git -C $d merge -q --ff-only feat; "
          "git -C $d push -q $(git -C $d remote get-url origin) HEAD:main; git -C $d fetch -q")):
     found = after_a_pull(words)

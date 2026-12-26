@@ -282,10 +282,11 @@ def only_fetched(top, default, tip, started, first):
 def only_pulled(sid, top, was, now):
     """Whether the checkout's HEAD went from the session's start (`was`) to `now` by fast-forwards alone (a `git pull`,
     whoever ran it), and holds nothing beyond origin's default branch. Git's reflog names each move of HEAD: a commit, a
-    reset, a checkout or a rebase since the start is no pull, nor is the merge of anything but origin's default branch
-    by its name, nor a move it does not tell (no reflog kept). A branch of origin at the new HEAD, other than its
-    default one, may be a push: no pull either; nor is anything once the default branch itself was pushed
-    (`only_fetched`): a branch of the session's own, pulled or merged into main then pushed, is fast-forwards too."""
+    reset, a checkout or a rebase since the start is no pull, nor is the pull or merge of anything but origin's default
+    branch by its name (a pull may name nothing), nor a move it does not tell (no reflog kept). A branch of origin at
+    the new HEAD, other than its default one, may be a push: no pull either; nor is anything once the default branch
+    itself was pushed (`only_fetched`): a branch of the session's own, merged into main then pushed, is fast-forwards
+    too."""
     try:
         started = int(os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime)
         origin, landed = [
@@ -300,7 +301,8 @@ def only_pulled(sid, top, was, now):
             return False
         names = {ref[len(cut):] for ref in (default, "refs/remotes/origin/HEAD")
                  for cut in ("", "refs/", "refs/remotes/")}
-        pulled = re.compile(r"(?:pull\b.*|merge (?:%s)): Fast-forward" % "|".join(map(re.escape, sorted(names))))
+        pulled = re.compile(r"(?:pull(?: -\S+)*(?: origin(?: %s)?)?(?: -\S+)*|merge (?:%s)): Fast-forward" % (
+            re.escape(default[len("refs/remotes/origin/"):]), "|".join(map(re.escape, sorted(names)))))
         for at, sha, message in moves_of(top, "HEAD") or []:  # the latest first
             if at <= started and sha == was[0]:
                 return only_fetched(top, default, tip, started, was[0])
