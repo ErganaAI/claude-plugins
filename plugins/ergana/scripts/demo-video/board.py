@@ -49,6 +49,7 @@ GROUND = ["#0f1626", "#233252"]  # film.css's --deep-a and --deep-b, which a scr
 SVG = "{http://www.w3.org/2000/svg}"
 MAX_DRAWING_BYTES, MAX_FONT_BYTES = 300000, 2000000
 MAX_ELEMENTS, MAX_DEPTH, MAX_USES = 3000, 40, 100
+PART = re.compile(r"#[A-Za-z0-9_.:-]+")  # a browser decodes any other spelling its own way
 INSIDE = re.compile(r"\s*(#|data:image/(png|jpe?g|webp|gif)\b)", re.I)
 OUTSIDE = re.compile(r"@import|\\|image-set|\bsrc\(|\bimage\(|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/(png|jpe?g|webp|gif)))", re.I)
 FONTS = {b"wOF2", b"wOFF", b"OTTO", b"\0\1\0\0", b"true"}
@@ -141,6 +142,8 @@ def drawing(path, what=DRAWING, frame=True):
         return None, "%s: this one cannot be read, is empty or is larger" % what
     if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I) or b"\0" in data:
         return None, "%s, in UTF-8, without a DOCTYPE" % what
+    if re.search(rb"<\?(?!xml\s)", data):  # a stylesheet's, which the parser drops and a browser applies
+        return None, "%s, without a <? line other than <?xml" % what
     try:
         root = xml.etree.ElementTree.fromstring(data)
     except (xml.etree.ElementTree.ParseError, ValueError, LookupError, RecursionError) as error:
@@ -158,7 +161,9 @@ def drawing(path, what=DRAWING, frame=True):
         shown = node.tag.rsplit("}", 1)[-1] if name else ""
         if name in ("script", "foreignobject", "iframe", "set") or name.startswith("animate"):
             return None, "%s, without <%s>: a still picture" % (what, shown)
-        texts, styles = (["".join(node.itertext())] if name == "style" else []), [node.get("style") or ""]
+        if name == "style" and len(node):
+            return None, "%s: a <style> holds only text" % what
+        texts, styles = ([node.text or ""] if name == "style" else []), [node.get("style") or ""]
         styles += texts
         above += (node.get("id"),)
         for key, value in node.attrib.items():
@@ -166,7 +171,9 @@ def drawing(path, what=DRAWING, frame=True):
             if key.startswith("on") or key == "href" and not INSIDE.match(value):
                 return None, '%s: "%s" is refused, only #ids and pictures in data:image (PNG, JPEG) are drawn' % (what, key[:40])
             if key == "href" and name == "use":
-                uses.append(urllib.parse.unquote(value.strip()[1:]))
+                if not PART.fullmatch(value):
+                    return None, '%s: a <use> names its part "#" then letters, digits, - _ . or :' % what
+                uses.append(value[1:])
                 holders.update(above)
             texts.append(value)
         for text in texts:
@@ -343,7 +350,10 @@ def check_screen(screen, phrases, at, cwd, base):
         yield "%s: %s" % (at, ONLY_HERE)
     if kind == "folder":
         folder, root = screen["folder"], repository(cwd)
-        real = os.path.realpath(os.path.join(cwd, folder)) if isinstance(folder, str) and "\0" not in folder else ""
+        try:
+            real = os.path.realpath(os.path.join(cwd, folder)) if isinstance(folder, str) else ""
+        except (OSError, ValueError):  # a name no folder can have
+            real = ""
         if not root or not (real == root or real.startswith(root + os.sep)):
             yield '%s: "folder" is a folder inside the repository you run this in' % at
         elif not os.path.isdir(real):

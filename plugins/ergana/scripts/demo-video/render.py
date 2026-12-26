@@ -123,8 +123,8 @@ class Film:
         if failure:
             return failure
         self.pages.append(await self.in_time(self.open_page()))
-        found = await self.pages[0].evaluate(
-            "({total: window.film.total, problems: window.film.problems, warnings: window.film.warnings})")
+        found = await self.in_time(self.pages[0].evaluate(
+            "({total: window.film.total, problems: window.film.problems, warnings: window.film.warnings})"))
         self.total, self.problems, self.warnings = found["total"], found["problems"], found["warnings"]
         return None
 
