@@ -261,12 +261,11 @@ def moves_of(top, ref):
     return None if r.returncode or None in moves else [(int(m[1]), m[2], m[3]) for m in moves]
 
 
-def only_fetched(top, default, tip, started, first):
-    """Whether origin's default branch (`default`, now at `tip`) moved by fetches and pulls alone since the session's
-    start: its reflog, shared by every worktree, says "update by push" for a push. A move of the start's own second
-    counts as since. A clone writes no entry there: a reflog that holds none from before the start must begin at
-    `first`, the start's HEAD, or a move is missing from it."""
-    moves = moves_of(top, default)
+def only_fetched(top, default, moves, tip, started, first):
+    """Whether origin's default branch (`default`, its reflog `moves`, now at `tip`) moved by fetches and pulls
+    alone since the session's start: its reflog, shared by every worktree, says "update by push" for a push. A move of
+    the start's own second counts as since. A clone writes no entry there: a reflog that holds none from before the
+    start must begin at `first`, the start's HEAD, or a move is missing from it."""
     if not moves or moves[0][1] != tip:
         return False
     for at, _, message in moves:
@@ -283,18 +282,19 @@ def only_pulled(sid, top, was, now):
     """Whether the checkout's HEAD went from the session's start (`was`) to `now` by fast-forwards alone (a `git pull`,
     whoever ran it), and holds nothing beyond origin's default branch. Git's reflog names each move of HEAD: a commit, a
     reset, a checkout or a rebase since the start is no pull, nor is the pull or merge of anything but origin's default
-    branch by its name (a pull may name nothing), nor a move it does not tell (no reflog kept). A branch of origin at
+    branch by its name (a pull may name nothing: the branch's upstream may be another, so the commit it brought must
+    have been origin's default branch by then), nor a move it does not tell (no reflog kept). A branch of origin at
     the new HEAD, other than its default one, may be a push: no pull either; nor is anything once the default branch
     itself was pushed (`only_fetched`): a branch of the session's own, merged into main then pushed, is fast-forwards
     too."""
     try:
         started = int(os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime)
-        origin, landed = [
+        origin, within = [
             subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, errors="surrogateescape",
                            timeout=GIT_SECONDS, env=git_env())
             for args in (["rev-parse", "origin/HEAD", "--symbolic-full-name", "origin/HEAD"],
                          ["merge-base", "--is-ancestor", now[0], "origin/HEAD"])]
-        if origin.returncode or landed.returncode or len(origin.stdout.split()) != 2:
+        if origin.returncode or within.returncode or len(origin.stdout.split()) != 2:
             return False
         tip, default = origin.stdout.split()
         if not now[1] <= {*was[1:], "refs/remotes/origin/HEAD", default}:
@@ -303,10 +303,11 @@ def only_pulled(sid, top, was, now):
                  for cut in ("", "refs/", "refs/remotes/")}
         pulled = re.compile(r"(?:pull(?: -\S+)*(?: origin(?: %s)?)?(?: -\S+)*|merge (?:%s)): Fast-forward" % (
             re.escape(default[len("refs/remotes/origin/"):]), "|".join(map(re.escape, sorted(names)))))
+        landed = moves_of(top, default) or []
         for at, sha, message in moves_of(top, "HEAD") or []:  # the latest first
             if at <= started and sha == was[0]:
-                return only_fetched(top, default, tip, started, was[0])
-            if at < started or not pulled.fullmatch(message):
+                return only_fetched(top, default, landed, tip, started, was[0])
+            if at < started or not pulled.fullmatch(message) or not any(t <= at and c == sha for t, c, _ in landed):
                 return False
     except (OSError, ValueError, subprocess.SubprocessError):
         return False

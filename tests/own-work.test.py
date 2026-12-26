@@ -351,6 +351,9 @@ for name, words in (
         ("a branch of origin pulled into main, pushed by address and fetched", FEAT + "git -C $w push -q origin feat; "
          "git -C $d pull -q --ff-only origin feat; git -C $d push -q ../origin.git HEAD:main :feat; "
          "git -C $d fetch -q --prune"),
+        ("a local branch pulled as main's upstream, pushed by address and fetched", FEAT +
+         "git -C $d branch -q -u feat; git -C $d pull -q --ff-only; sleep 1.1; "
+         "git -C $d push -q ../origin.git HEAD:main; git -C $d fetch -q origin"),
         ("a local branch merged into main, pushed by address and fetched", FEAT + "git -C $d merge -q --ff-only feat; "
          "git -C $d push -q $(git -C $d remote get-url origin) HEAD:main; git -C $d fetch -q")):
     found = after_a_pull(words)
