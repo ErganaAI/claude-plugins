@@ -1,5 +1,5 @@
-/* Every colour, text size, line, radius and shadow of the film is a custom property of this block: one neutral palette for every
-   company. The stage is 640 by 360 and captured at a device scale factor of 2. */
+/* Every colour, text size, line, radius and shadow of the film is a custom property of this block: a neutral palette, of
+   which a script may set the grounds, the accents and the title's typeface (film.js, LOOK). The stage is 640 by 360 and captured at a device scale factor of 2. */
 :root {
   --ink: #141821;
   --ink-soft: #424a5a;
@@ -28,8 +28,7 @@
   --deep-b: #233252;
   --on-deep: #ffffff;
   --on-deep-soft: #b9c7e6;
-  --deep-line: rgba(255, 255, 255, 0.14);
-  --deep-fill: rgba(255, 255, 255, 0.07);
+  --highlight: #8b7bf0;
   --blob-a: rgba(106, 85, 221, 0.16);
   --blob-b: rgba(229, 154, 31, 0.13);
   --blob-c: rgba(15, 122, 74, 0.10);
@@ -47,8 +46,8 @@
   --text-m: 14.5px;
   --text-l: 17px;
   --text-xl: 21px;
-  --text-hero: 40px;
-  --text-hero-sub: 17px;
+  --text-hero: 35px;
+  --text-hero-sub: 15.5px;
   --text-closing: 34px;
   /* The figures and the terminal take the largest size that fits, between these. */
   --text-figure-min: 30px;
@@ -84,6 +83,7 @@
 
   --sans: "FilmSans", sans-serif;
   --mono: "FilmMono", monospace;
+  --title: "FilmTitle", "FilmSans", sans-serif;
 }
 
 @font-face { font-family: "FilmSans"; src: url("Inter.woff2") format("woff2"); font-weight: 400 800; }
@@ -120,22 +120,15 @@ body {
 .blob-b { width: 420px; height: 420px; left: 390px; top: 90px; background: radial-gradient(closest-side, var(--blob-b), transparent); }
 .blob-c { width: 360px; height: 360px; left: 60px; top: 170px; background: radial-gradient(closest-side, var(--blob-c), transparent); }
 
-/* Title: a deep ground with drawn shapes. */
-.hero { position: absolute; left: 0; top: 0; width: 640px; height: 360px; background: linear-gradient(135deg, var(--deep-a) 25%, var(--deep-b)); overflow: hidden; color: var(--on-deep); }
-.glow { position: absolute; border-radius: var(--radius-round); }
-.glow-a { width: 520px; height: 520px; left: 300px; top: -250px; background: radial-gradient(closest-side, var(--accent-glow), transparent); }
-.glow-b { width: 420px; height: 420px; left: -220px; top: 170px; background: radial-gradient(closest-side, var(--accent-glow), transparent); }
-.art { position: absolute; border: var(--line-s) solid var(--deep-line); background: var(--deep-fill); border-radius: var(--radius-l); padding: 16px; box-shadow: var(--shadow-l); }
-.art-1 { left: 462px; top: 34px; width: 214px; height: 134px; }
-.art-2 { left: 430px; top: 150px; width: 196px; height: 122px; background: var(--deep-b); }
-.art-3 { left: 498px; top: 252px; width: 190px; height: 128px; }
-.bone { height: 8px; border-radius: var(--radius-pill); background: var(--deep-line); margin-bottom: 11px; }
-.bone-accent { background: var(--accent); }
-.bone-good { background: var(--term-accent); }
-.hero-text { position: absolute; left: 40px; top: 0; width: 394px; height: 360px; display: flex; flex-direction: column; justify-content: center; }
-.rule { width: 46px; height: 5px; border-radius: var(--radius-pill); background: var(--accent); margin-bottom: 20px; flex: none; }
-.hero-title { font-size: var(--text-hero); font-weight: 750; letter-spacing: -0.022em; line-height: 1.14; max-height: 188px; flex: none; text-wrap: balance; }
-.hero-sub { font-size: var(--text-hero-sub); color: var(--on-deep-soft); line-height: 1.4; margin-top: 16px; max-height: 50px; flex: none; text-wrap: balance; }
+/* Title: a deep ground, the feature's picture over the whole frame (drawn on its right half), the words on the left. */
+.hero { position: absolute; left: 0; top: 0; width: 640px; height: 360px; background: linear-gradient(120deg, var(--deep-a) 25%, var(--deep-b)); overflow: hidden; color: var(--on-deep); }
+.glow { position: absolute; border-radius: var(--radius-round); width: 640px; height: 520px; left: 170px; top: -80px; background: radial-gradient(closest-side, var(--accent-glow), transparent); }
+.hero-picture { position: absolute; left: 0; top: 0; width: 640px; height: 360px; }
+.hero-text { position: absolute; left: 34px; top: 0; width: 280px; height: 360px; display: flex; flex-direction: column; justify-content: center; }
+.rule { width: 44px; height: 5px; border-radius: var(--radius-pill); background: var(--highlight); margin-bottom: 18px; flex: none; }
+.hero-title { font-family: var(--title); font-size: var(--text-hero); font-weight: 800; letter-spacing: -0.025em; line-height: 1.14; max-height: 202px; flex: none; text-wrap: balance; }
+.hero-sub { font-family: var(--title); font-size: var(--text-hero-sub); font-weight: 500; color: var(--on-deep-soft); line-height: 1.4; margin-top: 14px; max-height: 46px; flex: none; text-wrap: balance; }
+.hero-logo { position: absolute; left: 170px; top: 120px; width: 300px; height: 120px; object-fit: contain; }
 
 /* Closing: the light ground, a panel among rings and two small drawn cards. */
 .closing-panel { position: absolute; left: 62px; top: 38px; width: 516px; height: 236px; overflow: hidden; }

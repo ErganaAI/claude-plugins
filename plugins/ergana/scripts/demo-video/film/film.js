@@ -5,7 +5,11 @@
      lang: "en" | "fr",
      title: text,                 // the first frame, fully drawn (required)
      subtitle: text,              // optional
-     total: frames,               // 30 a second
+     picture: "data:image/...",   // the feature's picture, 640 by 360, its right half drawn; optional here
+     look: {name: colour},        // optional: the tokens of film.css named in LOOK
+     font: base64,                // optional: the title's typeface
+     logo: "data:image/...",      // optional: comes up last, on the deep ground
+     total: frames,               // 30 a second: the end of the last scene, and the closing's 48 (OUTRO)
      scenes: [ {
        kind: "screen" | "before-after" | "steps" | "flow" | "window" | "chat" | "terminal" | "numbers" | "closing",
        start: frame,              // absolute; the first scene starts at 36 (the title is frames 0 to 35, 27 to 35
@@ -48,8 +52,9 @@
    warning names a character the shipped typefaces lack. */
 "use strict";
 (() => {
-  const FPS = 30, TITLE = 36, TITLE_FADE = 9, FADE = 6, GLIDE = 16, ZOOM = 18, SWAP = 8;
+  const FPS = 30, TITLE = 36, TITLE_FADE = 9, OUTRO = 48, FADE = 6, GLIDE = 16, ZOOM = 18, SWAP = 8;
   const CAPTION_CHARS = 42, CAPTION_LINES = 2;
+  const LOOK = ["--deep-a", "--deep-b", "--on-deep-soft", "--accent", "--accent-soft", "--accent-text", "--accent-glow", "--blob-a", "--highlight"];
   /* The code points of the shipped subsets (fontTools' cmap of each). */
   const COVERAGE = {
     sans: "20-7e,a0-ac,ae-148,14a-17f,2c6,2da,2dc,2009,2010-2015,2018-201e,2020-2022,2026,202f-2030,2032-2033,2039-203a,2044,20a0-20af,20b1-20b5,20b8-20ba,20bc-20c0,2122,2190-2199,21a9-21aa,21b0-21b1,21b3-21b5,21ba-21bb,21d0,21d2,21d4,21de-21df,21e4-21e5,21e7,21ea,2212,2713,2717",
@@ -651,26 +656,45 @@
   };
 
   /* ---- the closing, the title ---- */
-  function buildTitle(layer, data) {
+  /* The company's colours, for the whole film, and its typeface, for the title. */
+  async function dress(data) {
+    const look = object(data.look);
+    for (const name of LOOK) if (typeof look[name] === "string") document.documentElement.style.setProperty(name, look[name]);
+    if (!data.font) return;
+    try {
+      const face = new FontFace("FilmTitle", Uint8Array.from(atob(data.font), (c) => c.charCodeAt(0)), { weight: "100 900" });
+      document.fonts.add(await face.load());
+    } catch {
+      problems.push("title: the font cannot be read");
+    }
+  }
+
+  async function image(parent, cls, src, field) {
+    if (!src) return null;
+    if (typeof src !== "string" || !src.startsWith("data:image/")) {
+      problems.push(`title: the ${field} is not a data:image address`);
+      return null;
+    }
+    const img = el(parent, cls, "img");
+    img.src = src;
+    try {
+      await img.decode();
+    } catch {
+      problems.push(`title: the ${field} cannot be read`);
+    }
+    return img;
+  }
+
+  async function buildTitle(layer, data) {
     const hero = el(layer, "hero");
-    el(hero, "glow glow-a");
-    el(hero, "glow glow-b");
-    const art = [
-      [["bone bone-accent", 46], ["bone", 150], ["bone", 112], ["bone", 134], ["bone", 80]],
-      [["bone bone-good", 34], ["bone", 120], ["bone", 148], ["bone", 92]],
-      [["bone", 130], ["bone bone-accent", 62], ["bone", 100]],
-    ].map((bones, i) => {
-      const card = el(hero, "art art-" + (i + 1));
-      for (const [cls, w] of bones) el(card, cls).style.width = w + "px";
-      card.style.transform = `rotate(${[5, -6, 4][i]}deg)`;
-      return card;
-    });
+    const glow = el(hero, "glow");
+    const picture = await image(hero, "hero-picture", data.picture, "picture");
     const box = el(hero, "hero-text");
     el(box, "rule");
     words(box, "hero-title", str(data.title, "title", "title", true), "title", "title");
     const sub = str(data.subtitle, "title", "subtitle");
-    if (sub) words(box, "hero-sub", sub, "title", "subtitle");
-    return art;
+    if (sub) words(box, "hero-sub", sub, "title", "tagline");
+    return { glow, shown: [picture, box].filter(Boolean), logo: await image(hero, "hero-logo", data.logo, "logo") };
   }
 
   PIECES.closing = (scene, root, where) => {
@@ -741,7 +765,7 @@
     return best;
   }
 
-  function buildCaptions(parent, phrases) {
+  function buildCaptions(parent, phrases, over) {
     const weight = (word) => word.length + 1;
     const made = [];
     phrases.forEach(({ from, to, text, where }, i) => {
@@ -768,7 +792,7 @@
           texts.push([row, where, "subtitle"]);
         }
         done += sum(part);
-        const end = c === parts.length - 1 ? Math.max(to, hold) : from + ((to - from) * done) / total;
+        const end = c === parts.length - 1 ? Math.min(over, Math.max(to, hold)) : from + ((to - from) * done) / total;
         made.push({ box, spans, start: c ? start : from, end });
       });
     });
@@ -826,6 +850,7 @@
     if (!total) problems.push("film: \"total\" is not a number of frames");
     film.total = total;
     document.documentElement.lang = data.lang === "fr" ? "fr" : "en";
+    await dress(data);
     await Promise.all(["400 14px FilmSans", "700 14px FilmSans", "400 14px FilmMono"].map((f) => document.fonts.load(f)));
     const sizes = await pictures(scenes);
 
@@ -862,14 +887,15 @@
     });
     if (layers.length) {
       const end = layers[layers.length - 1];
-      if (total && total !== end.start + end.len) problems.push("film: \"total\" is not the end of the last scene");
+      if (total && total !== end.start + end.len + OUTRO) problems.push("film: \"total\" is not the end of the last scene and the closing");
     }
 
     const front = el(parent, "scene"), inner = el(front, "content");
-    const art = buildTitle(inner, data);
+    const hero = await buildTitle(inner, data);
+    const over = total - OUTRO;
     front.style.visibility = "visible";
 
-    const captions = buildCaptions(document.getElementById("captions"), phrases);
+    const captions = buildCaptions(document.getElementById("captions"), phrases, over);
 
     /* Everything is measured in its final state, before the first frame moves anything. */
     for (const l of layers) l.layer.style.visibility = "visible";
@@ -878,12 +904,15 @@
     for (const l of layers) if (l.draw && l.draw.measure) l.draw.measure();
 
     drawers.push((t) => {
-      /* The title: still, then fading over the first scene. */
-      const gone = span(t, TITLE - TITLE_FADE - 1, TITLE_FADE + 1);
-      front.style.visibility = gone >= 1 ? "hidden" : "visible";
-      front.style.opacity = String(n3(1 - inOut(gone)));
-      inner.style.transform = gone > 0 ? `scale(${n3(1 + 0.06 * inOut(gone))})` : "none";
-      art.forEach((card, i) => { card.style.transform = `translateY(${n3(-14 * inOut(gone) * (i + 1))}px) rotate(${[5, -6, 4][i]}deg)`; });
+      /* The title: still, then fading over the first scene. At the end it comes back over the last one, and its picture
+         and words fade into the deep ground, or give way to the logo. */
+      const gone = span(t, TITLE - TITLE_FADE - 1, TITLE_FADE + 1), back_ = span(t, over - 1, 11);
+      const closing = t >= over, left = span(t, over + 26, 18);
+      fade(front, closing ? inOut(back_) : 1 - inOut(gone));
+      inner.style.transform = !closing && gone > 0 ? `scale(${n3(1 + 0.06 * inOut(gone))})` : "none";
+      for (const node of hero.shown) node.style.opacity = String(n3(1 - left));
+      hero.glow.style.opacity = String(n3(hero.logo ? 1 : 1 - left));
+      if (hero.logo) appear(hero.logo, span(t, over + 32, 12));
     });
 
     drawers.push((t) => Promise.all(layers.map((l, i) => {

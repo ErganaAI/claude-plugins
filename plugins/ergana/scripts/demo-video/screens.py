@@ -1,4 +1,4 @@
-"""The app's real screens, photographed in a browser that reaches only this computer (DR-0488.D1, DR-0486.D1).
+"""The app's real screens, photographed in a browser that reaches only this computer (DR-0503.D1, DR-0486.D1).
 
     film_screens(data, browser, work)   (shots, lines, failure): shots[i] for each scene i with a screen, the lines
                                         to print (what was fetched and refused), a Failure's one line or None
