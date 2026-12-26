@@ -693,7 +693,7 @@
     el(box, "rule");
     words(box, "hero-title", str(data.title, "title", "title", true), "title", "title");
     const sub = str(data.subtitle, "title", "subtitle");
-    if (sub) words(box, "hero-sub", sub, "title", "tagline");
+    if (sub) words(box, "hero-sub", sub, "title", "subtitle");
     return { glow, shown: [picture, box].filter(Boolean), logo: await image(hero, "hero-logo", data.logo, "logo") };
   }
 
@@ -812,7 +812,7 @@
     const seen = new Set();
     for (const [node, where, field] of texts) {
       const r = node.getBoundingClientRect();
-      const caption = field === "subtitle";
+      const caption = node.classList.contains("caption-line");
       const over = node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 2;
       const outside = r.width > 0 && (r.left < (caption ? 8 : 0) || r.right > (caption ? 632 : 640) || r.top < 0 || r.bottom > (caption ? 360 : 300));
       const line = `${where}: the ${field} does not fit its box`;

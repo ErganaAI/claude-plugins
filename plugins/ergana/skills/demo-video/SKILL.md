@@ -126,7 +126,7 @@ It is the still people see before they press play, so it must show what this vid
 
 | Field | What it is |
 | --- | --- |
-| `colors` | `ground`: two dark colours, left then right (the darkest shades of the brand's or the dark theme's ramp); `accent`: the main colour, dark enough for white text (rings, buttons, the whole film); `highlight`: the second colour. All `#rrggbb`. None found: leave `colors` out, the ground is a neutral dark blue |
+| `colors` | `ground`: two dark colours, left then right (the darkest shades of the brand's or the dark theme's ramp); `accent`: the main colour, dark enough for white text (rings, buttons, the whole film); `highlight`: the second colour, which shows on the ground. All `#rrggbb`. None found: leave `colors` out, the ground is a neutral dark blue |
 | `font` | the title's font file (WOFF2, WOFF, TTF or OTF), inside the repository; the path is relative to where the tool runs. None there: leave it out, never download one |
 
 ### Who it is for

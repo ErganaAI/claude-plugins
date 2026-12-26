@@ -45,10 +45,12 @@ SCREEN = ("url", "folder", "path", "pictures", "title", "width", "height", "dark
 SIZES = {"width": (320, 1920, 1120), "height": (240, 1200, 500)}
 SCRIPT = ("title", "subtitle", "kind", "lang", "picture", "colors", "font", "audience", "logo", "scenes")
 COLORS = ("ground", "accent", "highlight")
+GROUND = ["#0f1626", "#233252"]  # film.css's --deep-a and --deep-b, which a script without a ground gets
 SVG = "{http://www.w3.org/2000/svg}"
 MAX_DRAWING_BYTES, MAX_FONT_BYTES = 300000, 2000000
 MAX_ELEMENTS, MAX_DEPTH, MAX_USES = 3000, 40, 100
-OUTSIDE = re.compile(r"@import|\\|image-set|\bsrc\(|\bimage\(|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/))", re.I)
+INSIDE = re.compile(r"\s*(#|data:image/(png|jpe?g|webp|gif)\b)", re.I)
+OUTSIDE = re.compile(r"@import|\\|image-set|\bsrc\(|\bimage\(|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/(png|jpe?g|webp|gif)))", re.I)
 FONTS = {b"wOF2", b"wOFF", b"OTTO", b"\0\1\0\0", b"true"}
 LOGO = '"logo" is an SVG, PNG or JPEG file of at most 300 KB inside the repository you run this in'
 DRAWING = '"picture" is an SVG file drawn for the first frame, viewBox="0 0 640 360", at most 300 KB'
@@ -156,21 +158,22 @@ def drawing(path, what=DRAWING, frame=True):
         shown = node.tag.rsplit("}", 1)[-1] if name else ""
         if name in ("script", "foreignobject", "iframe", "set") or name.startswith("animate"):
             return None, "%s, without <%s>: a still picture" % (what, shown)
-        texts = [node.text or ""] if name == "style" else []
+        texts, styles = (["".join(node.itertext())] if name == "style" else []), [node.get("style") or ""]
+        styles += texts
         above += (node.get("id"),)
         for key, value in node.attrib.items():
             key = key.rsplit("}", 1)[-1].lower()
-            if key.startswith("on") or key == "href" and not value.strip().startswith(("#", "data:image/")):
-                return None, '%s: "%s" is refused, only #ids and data:image are drawn' % (what, key[:40])
+            if key.startswith("on") or key == "href" and not INSIDE.match(value):
+                return None, '%s: "%s" is refused, only #ids and pictures in data:image (PNG, JPEG) are drawn' % (what, key[:40])
             if key == "href" and name == "use":
-                uses.append(value.strip()[1:])
+                uses.append(urllib.parse.unquote(value.strip()[1:]))
                 holders.update(above)
             texts.append(value)
         for text in texts:
             if OUTSIDE.search(text):
-                return None, "%s: an outside address or a CSS escape is refused, only #ids and data:image are drawn" % what
-            if re.search(r"animation|@keyframes", text, re.I):
-                return None, "%s, without animation: a still picture" % what
+                return None, "%s: an outside address or a CSS escape is refused, only #ids and pictures in data:image (PNG, JPEG) are drawn" % what
+        if any(re.search(r"\banimation\b|@keyframes", text, re.I) for text in styles):
+            return None, "%s, without an animation in its styles: a still picture" % what
         left += [(child, above) for child in node]
     if len(uses) > MAX_USES or holders.intersection(uses):
         return None, "%s, with at most %d <use>, none of a part that holds a <use>" % (what, MAX_USES)
@@ -203,7 +206,7 @@ def check_look(data, cwd, base):
         yield '"colors" is an object: %s' % ", ".join(COLORS)
         return
     yield from unknown(colors, COLORS, "colors", "the colours")
-    ground = colors.get("ground", ["#000000", "#000000"])
+    ground = colors.get("ground", GROUND)
     asked = (ground if isinstance(ground, list) else [None]) + [colors[k] for k in COLORS[1:] if k in colors]
     if not isinstance(ground, list) or len(ground) != 2 \
             or not all(isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in asked):
@@ -212,6 +215,11 @@ def check_look(data, cwd, base):
     for colour in ground:
         if contrast(colour, "#ffffff") < 10:
             yield 'colors: the ground %s is too light under a white title: take a darker one' % colour
+    for colour in ground if "highlight" in colors else []:
+        if contrast(colour, colors["highlight"]) < 3:
+            yield 'colors: the highlight %s does not show on the ground %s: take a lighter one' % (
+                colors["highlight"], colour)
+            break
     if "accent" in colors and contrast(colors["accent"], "#ffffff") < 4.5:
         yield 'colors: white text cannot be read on the accent %s: take a darker shade of it, and give this one as ' \
               '"highlight"' % colors["accent"]
@@ -364,7 +372,7 @@ def check_pictures(pictures, at, base):
         try:
             with open(path, "rb") as f:
                 size = image_size(f.read(MAX_PICTURE_BYTES)) if os.path.getsize(path) <= MAX_PICTURE_BYTES else None
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a name no file can have
             size = None
         if not size or min(size) < 1:
             yield '%s: %s is not a PNG or JPEG file of at most 8 MB' % (at, json.dumps(name)[:80])

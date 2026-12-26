@@ -1665,12 +1665,20 @@ def test_25_look():
             ("an image set", told(drawn=svg('<g style="background:image-set(\'http://x.y/a\' 1x)"/>')), "outside"),
             ("a moving part", told(drawn=svg('<rect><animate attributeName="y" to="9"/></rect>')), "still"),
             ("a style that moves", told(drawn=svg("<style>g{animation:a 1s}</style>")), "still"),
+            ("a part named so", told(drawn=svg('<g id="Animation" aria-label="An animation"/>')), "accepted"),
             ("a very deep picture", told(drawn=svg("<g>" * 1500 + "</g>" * 1500)), "40 deep"),
             ("too many parts", told(drawn=svg("<g/>" * 3001)), "3000 elements"),
             ("a part of parts", told(drawn=svg('<g id="a"><rect/></g><g id="b"><g><use href="#a"/></g></g>'
                                               '<use href="#b"/>')), "holds a <use>"),
+            ("a part of parts under another spelling", told(drawn=svg(
+                '<g id="a"><rect/></g><g id="b"><use href="#a"/></g><use href="#%62"/>')), "holds a <use>"),
+            ("a drawing in the drawing", told(drawn=svg('<image href="data:image/svg+xml;base64,AAAA"/>')), "PNG"),
+            ("a photo in the drawing", told(drawn=svg('<image href="data:image/png;base64,AAAA"/>')), "accepted"),
+            ("a style after a part of it", told(drawn=svg("<style><g/>@keyframes a{}</style>")), "still"),
+            ("a screen's picture no file can be named", told(scenes=(a_screen(pictures=["\ud800"]),)), "Scene 1"),
             ("a light ground", told(colors={"ground": ["#101010", "#8899aa"]}), "#8899aa is too light"),
             ("a light accent", told(colors={"accent": "#ffb224"}), "darker shade"),
+            ("a highlight nobody sees", told(colors={"highlight": "#1c2a48"}), "does not show"),
             ("a colour by name", told(colors={"accent": "purple"}), "#rrggbb"),
             ("an unknown colour", told(colors={"ink": "#000000"}), "highlight"),
             ("the repository's font", told(font="brand.woff2"), "accepted"),
@@ -1691,6 +1699,10 @@ def test_25_look():
         at = (y // 2 * 320 + x // 2) * 3  # a point of the 640 by 360 stage in a picture of 320 by 180
         return len(data) == 172800 and all(abs(a - b) < 14 for a, b in zip(data[at:at + 3], colour))
 
+    with open(TOOL + "/film/film.css", encoding="utf-8") as f:
+        css = f.read()
+    check("25 the ground of a script without one is the film's", board["GROUND"] == [
+        re.search(r"--deep-%s: (#\w+);" % n, css)[1] for n in "ab"], board["GROUND"])
     shown = load_module("make.py")["moments"]
     film = {"total": 200, "scenes": [{"start": 36, "len": 116, "phrases": [{"from": 40, "to": 90}]}]}
     check("25 the sheet has the first frame, the closing, and the logo when there is one",
