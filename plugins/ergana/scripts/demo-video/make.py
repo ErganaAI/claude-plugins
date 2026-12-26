@@ -1,4 +1,4 @@
-"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0488.D1, DR-0481.D1).
+"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0503.D1, DR-0481.D1).
 
 Order, so that nothing is spoken for a video that cannot be made: the script was checked (board.py) and the programs
 were (demo-video.py); the screens are opened and photographed (screens.py); the whole film is drawn once at one moment
@@ -8,19 +8,22 @@ spoken (voice.py); then the real timing, the frames, the encoding.
 Standard input: {"command", "cache", "ffmpeg", "browser": [what, kind, value, sandbox]}. Exit 0 made, 2 the script is
 refused, 3 made silent although a voice was asked, 4 the voice's link is refused, 1 anything else.
 """
+import base64
 import collections
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import wave
+import xml.etree.ElementTree
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FPS, RATE = 30, 48000
-TITLE = 36
+TITLE, OUTRO = 36, 48
 ESTIMATE_CHARS_A_SECOND = 16
 PHRASE_GAP, SCENE_GAP, FIRST_LEAD = 0.12, 0.25, 0.2
 #: A voice may be a little faster than the estimate: only a film over its limit by this much is refused unspoken.
@@ -97,6 +100,64 @@ def guard(work, launch):
         signal.signal(number, stopped)
 
 
+# ---- the first frame: the company's colours, its typeface and the feature's picture ----
+
+def mixed(one, other, part):
+    """`one` with `part` of `other` in it: the board's #rrggbb colours."""
+    pairs = zip(*[[int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in (one, other)])
+    return "#" + "".join("%02x" % round(a + (b - a) * part) for a, b in pairs)
+
+
+def look_of(colors):
+    """The tokens of film.css that the script's colours change."""
+    look = {}
+    if "ground" in colors:
+        look["--deep-a"], look["--deep-b"] = colors["ground"]
+    if "accent" in colors:
+        accent = colors["accent"]
+        clear = "rgba(%d, %d, %d, %%s)" % tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
+        look.update({"--accent": accent, "--accent-soft": mixed("#ffffff", accent, 0.12),
+                     "--accent-text": mixed(accent, "#000000", 0.18), "--accent-glow": clear % "0.30",
+                     "--blob-a": clear % "0.16", "--on-deep-soft": mixed("#ffffff", accent, 0.25),
+                     "--highlight": mixed(accent, "#ffffff", 0.3)})
+    if "highlight" in colors:
+        look["--highlight"] = colors["highlight"]
+    return look
+
+
+def base64_of(path):
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode("ascii")
+
+
+def dressed(data, board):
+    """What the film gets besides its scenes. The picture is an image of its own: it is given the film's colours, as
+    variables, and the title's typeface, as "Film"."""
+    look = look_of(data.get("colors", {}))
+    font = base64_of(data["font"]) if "font" in data else None
+    with open(os.path.join(HERE, "film", "film.css"), encoding="utf-8") as f:
+        tokens = dict(re.findall(r"(--[\w-]+): (#[0-9a-fA-F]{6});", f.read()))
+    tokens.update(look)
+    root, why = board["drawing"](data["picture"])
+    if why:
+        return board["Refused"](why)
+    xml.etree.ElementTree.register_namespace("", board["SVG"][1:-1])
+    style = xml.etree.ElementTree.Element(board["SVG"] + "style")
+    style.text = ("@font-face{font-family:Film;font-weight:100 900;src:url(data:font/woff2;base64,%s)}"
+                  "svg{%sfont-family:Film,sans-serif}") % (
+        font or base64_of(os.path.join(HERE, "film", "Inter.woff2")),
+        "".join("%s:%s;" % pair for pair in tokens.items()))
+    root.insert(0, style)
+    root.set("width", "640")
+    root.set("height", "360")
+    drawn = base64.b64encode(xml.etree.ElementTree.tostring(root)).decode("ascii")
+    made = {"look": look, "font": font, "picture": "data:image/svg+xml;base64," + drawn}
+    if "logo" in data:
+        kind = {".svg": "svg+xml", ".png": "png"}.get(os.path.splitext(data["logo"])[1].lower(), "jpeg")
+        made["logo"] = "data:image/%s;base64,%s" % (kind, base64_of(data["logo"]))
+    return made
+
+
 # ---- the timeline and the film's data ----
 
 def least_frames(draw, second):
@@ -150,7 +211,7 @@ def place(shot, phrases):
     return pictures, moves, busy
 
 
-def film_of(data, shots, durations):
+def film_of(data, shots, durations, look):
     """(window.FILM, the phrases' frames) from the length of each phrase (seconds)."""
     scenes, spans, start = [], [], TITLE
     for i, scene in enumerate(data["scenes"]):
@@ -176,8 +237,9 @@ def film_of(data, shots, durations):
         scenes.append(made)
         spans += [(p["from"], p["to"]) for p in said]
         start += length
-    film = {"lang": data["lang"], "title": data["title"], "subtitle": data.get("subtitle", ""), "total": start,
+    film = {"lang": data["lang"], "title": data["title"], "subtitle": data.get("subtitle", ""), "total": start + OUTRO,
             "scenes": scenes}
+    film.update(look)
     return film, spans
 
 
@@ -254,13 +316,14 @@ def encode(ffmpeg, frames, audio, out):
 
 
 def moments(film):
-    """One frame per phrase, late enough to show what its moves did: just before the next phrase, and for a scene's
-    last phrase the end of the scene, before it fades."""
+    """The first frame, one per phrase and the closing once its picture is back. A phrase's is late enough to show what
+    its moves did: just before the next phrase, and for a scene's last phrase the end of the scene, before it fades. With a logo, the last frame too."""
     found = []
     for scene in film["scenes"]:
         after = [p["from"] - 1 for p in scene["phrases"][1:]] + [scene["start"] + scene["len"] - 8]
         found += [max(p["from"], at) for p, at in zip(scene["phrases"], after)]
-    return found
+    last = [film["total"] - 1] if film.get("logo") else []
+    return [0] + found + [film["total"] - OUTRO + 20] + last
 
 
 def sheet(ffmpeg, frames, picked, work, out):
@@ -276,7 +339,7 @@ def sheet(ffmpeg, frames, picked, work, out):
 
 # ---- the run ----
 
-def make(data, out, given, work):
+def make(data, out, given, work, look):
     screens, render, voice = load("screens.py"), load("render.py"), load("voice.py")
     browser, ffmpeg = Browser(*given["browser"]), given["ffmpeg"]
     command = (given.get("command") or "").strip()
@@ -290,7 +353,7 @@ def make(data, out, given, work):
 
     limit = {"release": 60.0, "tour": 120.0}[data["kind"]]
     durations = [[len(p) / ESTIMATE_CHARS_A_SECOND for p in scene["say"]] for scene in data["scenes"]]
-    film, spans = film_of(data, shots, durations)
+    film, spans = film_of(data, shots, durations, look)
     found = check_film(render, data, film, spans, browser, work, limit * CLEARLY if spoken else limit)
     if found:
         return fail(*found)
@@ -313,7 +376,7 @@ def make(data, out, given, work):
             wavs = answer.wavs
             left = iter(wavs)
             durations = [[seconds_of(next(left)) for _ in scene["say"]] for scene in data["scenes"]]
-            film, spans = film_of(data, shots, durations)
+            film, spans = film_of(data, shots, durations, look)
     if film["total"] / FPS > limit:
         return fail(too_long(data, film["total"], limit), 2)
 
@@ -357,6 +420,9 @@ def main(argv):
     loaded = board["load"](path, os.getcwd())
     if isinstance(loaded, board["Refused"]):
         return fail(loaded.message, 2)
+    look = dressed(loaded.data, board)
+    if isinstance(look, board["Refused"]):
+        return fail(look.message, 2)
     home = programs["tool_folder"]()
     launch["remove_left"](home, "work-")
     work = tempfile.mkdtemp(prefix="work-%d-" % os.getpid(), dir=home)  # mode 700
@@ -366,7 +432,7 @@ def main(argv):
     tempfile.tempdir = work
     guard(work, launch)
     try:
-        return make(loaded.data, out, given, work)
+        return make(loaded.data, out, given, work, look)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if tmp is not None:

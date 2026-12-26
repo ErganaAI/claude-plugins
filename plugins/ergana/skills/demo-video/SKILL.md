@@ -20,7 +20,7 @@ Write in the workspace's language (else the person's). `lang` is `en` or `fr`: f
 
 In this order: what was released, why, how it was before and how it is now, what one gains. **85 to 110 words in all** for 30 to 40 s. One short sentence per phrase (84 characters at most fills one subtitle), two or more per scene: things move on the phrases.
 
-The words are about the change only. Never the code, the plan, this session, a person or a customer. Claim only what works today: try it, or read its code closely when it cannot run here. If it looks broken, tell the person what and where first, and make the video only if they still want it. No logo or company branding.
+The words are about the change only. No slogan at the end: the last sentence is still about the change, and the video closes by itself. Never the code, the plan, this session, a person or a customer. Claim only what works today: try it, or read its code closely when it cannot run here. If it looks broken, tell the person what and where first, and make the video only if they still want it.
 
 ## 2. The pictures
 
@@ -54,6 +54,8 @@ A shared, staging or production one, a tunnel, or any doubt: **do not run or fil
   "subtitle": "New in the task list",
   "kind": "release",
   "lang": "en",
+  "picture": "first.svg",
+  "colors": {"ground": ["#0e0b24", "#2a2064"], "accent": "#6a55dd", "highlight": "#ffb224"},
   "scenes": [
     {
       "say": ["You can now close several tasks at once.", "It works right from the task list, with nothing to set up."],
@@ -87,14 +89,49 @@ A shared, staging or production one, a tunnel, or any doubt: **do not run or fil
       }
     },
     {
-      "say": ["That means less clicking, and a list that shows only what is left to do.", "Try it on your next review."],
-      "draw": {"piece": "closing", "title": "Only what is left to do"}
+      "say": ["That means less clicking.", "The list shows only what is left to do."],
+      "draw": {"piece": "numbers", "figures": [{"value": 1, "label": "press for all of them"}, {"value": 3, "label": "tasks left to do"}]}
     }
   ]
 }
 ```
 
-`title` is the first frame, not spoken; `subtitle` is optional; `kind` is `release` or `tour`. A scene has `say` and one of `draw` or `screen`.
+`title` is on the first frame, not spoken: 2 to 6 words; `subtitle` is optional; `kind` is `release` or `tour`; `lang` is said above. `scenes`: each has `say` and one of `draw` or `screen`.
+
+### The first frame
+
+It is the still people see before they press play, so it must show what this video is about. White title on the left, on a dark ground; on the right, `picture`: an SVG file you draw for this feature, beside the script (its path is relative to the script). It comes back at the end, then fades away.
+
+- **One idea, seen at a glance, even small.** Draw the feature's own object or what it does: a chart's real columns for a chart, a widget dragged into its slot for a dashboard, an unplugged cable for a disconnection. Never generic cards, a bare icon, or a picture that would suit another video.
+- `viewBox="0 0 640 360"`, everything drawn between x 330 and 640: the title takes the left. Large, solid shapes, a few details, nothing thinner than 2. It may run off the right edge.
+- Three short labels at most, in the video's language, 13 or larger; the title's typeface is already set. Sample data only. Draw only what exists today.
+- Colours: `var(--accent)`, `var(--accent-soft)`, `var(--highlight)`, `var(--deep-a)` and `var(--deep-b)` (the ground), `var(--good)`, `var(--rose)`, and white. Another tool's own icon keeps its colours, when the feature is about that tool.
+- A still: no animation. No script, no outside address, no `<use>` of a part that holds a `<use>`; 300 KB and 3,000 elements at most.
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <rect x="350" y="60" width="250" height="60" rx="14" fill="#fff"/>
+  <rect x="350" y="136" width="250" height="60" rx="14" fill="#fff"/>
+  <rect x="350" y="212" width="250" height="60" rx="14" fill="#fff" opacity="0.35"/>
+  <g fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M372 90l10 10 18-20M372 166l10 10 18-20"/>
+    <path d="M424 90h140M424 166h104" stroke="var(--accent-soft)" stroke-width="10"/>
+  </g>
+  <rect x="452" y="252" width="170" height="54" rx="27" fill="var(--highlight)"/>
+  <text x="537" y="286" font-size="20" font-weight="800" text-anchor="middle" fill="var(--deep-a)">Close 2</text>
+</svg>
+```
+
+**The colours and the typeface are the company's.** Read them in the design system of the area that changed, when it has one of its own, else the repository's: its colour tokens, theme file or CSS variables. Never guess them.
+
+| Field | What it is |
+| --- | --- |
+| `colors` | `ground`: two dark colours, left then right (the darkest shades of the brand's or the dark theme's ramp); `accent`: the main colour, dark enough for white text (rings, buttons, the whole film); `highlight`: the second colour, which shows on the ground. All `#rrggbb`. None found: leave `colors` out, the ground is a neutral dark blue |
+| `font` | the title's font file (WOFF2, WOFF, TTF or OTF), inside the repository; the path is relative to where the tool runs. None there: leave it out, never download one |
+
+### Who it is for
+
+`audience` is `company` (the default: product news, a demo for colleagues) or `public` (customers, a website, social media). Only a `public` video may have a `closing` drawing with one last message, and a `logo` (SVG, PNG or JPEG inside the repository, readable on the dark ground), which comes up at the very end. In doubt, `company`.
 
 ### Screens
 
@@ -125,7 +162,7 @@ Take targets from the app's markup. Every screen scene needs moves, and reloads 
 
 ### Drawings
 
-`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words. Parts arrive one per phrase when there are at least as many phrases as parts, so give a drawing as many phrases as it has parts. In `window` the press, and in `before-after` the second half, come with the second phrase. `closing` has one picture: one phrase is enough.
+`draw` is `piece` plus that piece's fields (`?` optional). Keep every text to a few words. Parts arrive one per phrase when there are at least as many phrases as parts, so give a drawing as many phrases as it has parts. In `window` the press, and in `before-after` the second half, come with the second phrase. `closing` (only for a `public` video) has one picture: one phrase is enough.
 
 | `piece` | Fields |
 | --- | --- |
@@ -156,8 +193,9 @@ From inside the repository, with the app running (allow the command 10 minutes).
 demo make <folder>/script.json <folder>/demo.mp4
 ```
 
-It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (one frame per phrase). **Read the sheet image** before anything is spoken or sent:
+It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (the first frame, one frame per phrase, the closing, and the logo when there is one). **Read the sheet image** before anything is spoken or sent:
 
+- the first frame: covering the title, can one tell the feature from the picture alone? Nothing touches the title. Else draw it again;
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;
 - no unreadable text, nothing that matters cut off, no error page, spinner or empty screen;
 - each still shows what its sentence says, and stills of one scene differ (except `closing`);

@@ -639,7 +639,7 @@ def film_of(board, language):
             picture["src"] = pictures[picture["src"][1:]]
         scene.update(start=start, len=length, phrases=phrases)
         start += length
-    data["total"] = start
+    data["total"] = start + 48  # the closing
     return data
 
 
@@ -672,7 +672,7 @@ def broken():
               scene(216, "screen", pictures=[{"src": "https://example.com/a.png", "at": 0}]),
               scene(276, "numbers", figures=[{"value": "many", "label": "\u4e2d"}]),
               scene(336, "window")]
-    return {"lang": "en", "title": "Supercalifragilisticexpialidocious" * 3, "total": 396, "scenes": scenes}
+    return {"lang": "en", "title": "Supercalifragilisticexpialidocious" * 3, "total": 444, "scenes": scenes}
 
 
 def real_environment():
@@ -1008,8 +1008,17 @@ def real_environment_once():
     return real_environment_once.made
 
 
+PICTURE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+<rect x="360" y="60" width="240" height="240" fill="var(--highlight)"/><text x="380" y="190" font-size="40">Done</text></svg>"""
+
+
 def a_board(*scenes, **more):
-    board = {"title": "The day in one list", "kind": "release", "lang": "en", "scenes": list(scenes)}
+    """A script for people outside the company, which may hold every drawing, the closing one included."""
+    picture = TMP + "/picture.svg"
+    if not os.path.exists(picture):
+        write(picture, PICTURE)
+    board = {"title": "The day in one list", "kind": "release", "lang": "en", "audience": "public",
+             "picture": picture, "scenes": list(scenes)}
     board.update(more)
     return board
 
@@ -1486,8 +1495,8 @@ def test_15_videos():
     said, frames = checked_video("app", m, r, ffmpeg)
     check("15 the voice is in it: AAC mono 48 kHz", re.search(r"Audio: aac.*48000 Hz, mono", said), said)
     check("15 the click's effect shows in a later frame", green(pixels(ffmpeg, m.out, 50)) < 50
-          and max(green(pixels(ffmpeg, m.out, n)) for n in range(frames - 40, frames, 10)) > 500,
-          [green(pixels(ffmpeg, m.out, n)) for n in (50, frames - 20, frames - 1)])
+          and max(green(pixels(ffmpeg, m.out, n)) for n in range(frames - 88, frames - 48, 10)) > 500,
+          [green(pixels(ffmpeg, m.out, n)) for n in (50, frames - 68, frames - 49)])
     spoken = m.spoken()
     check("15 the voice gets the phrase and nothing else", [json.loads(s["said"]) for s in spoken] ==
           [{"text": "Add a task to the list."}, {"text": "Then finish the day."}], spoken)
@@ -1585,10 +1594,13 @@ def test_18_skill():
         text = f.read()
     examples = re.findall(r"^```json\n(.*?)^```", text, re.M | re.S)
     check("18 one example script", len(examples) == 1, len(examples))
+    drawings = re.findall(r"^```svg\n(.*?)^```", text, re.M | re.S)
+    check("18 one example picture", len(drawings) == 1, len(drawings))
     board = load_module("board.py")
     repository = tempfile.mkdtemp(dir=TMP)
     os.mkdir(repository + "/.git")
     write(repository + "/script.json", examples[0])
+    write(repository + "/" + json.loads(examples[0])["picture"], drawings[0])
     loaded = board["load"](repository + "/script.json", repository)
     check("18 the tool accepts the example", isinstance(loaded, board["Board"]), getattr(loaded, "message", ""))
     pieces = [name for name in board["PIECES"] if "| `%s` |" % name not in text]
@@ -1602,6 +1614,123 @@ def test_18_skill():
     check("18 every move is named", not moves, moves)
     screen = [name for name in board["SCREEN"] if "`%s`" % name not in text]
     check("18 every field of a screen is named", not screen, screen)
+    own = [name for name in board["SCRIPT"] + board["COLORS"] if "`%s`" % name not in text]
+    check("18 every field of the script and of its colours is named", not own, own)
+
+
+@group
+def test_25_look():
+    """The first frame: the feature's picture in the company's colours; the end: it comes back, then fades away."""
+    repository = tempfile.mkdtemp(dir=TMP)
+    os.mkdir(repository + "/.git")
+    shutil.copy(TOOL + "/film/Inter.woff2", repository + "/brand.woff2")
+    write(repository + "/logo.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30">'
+                                    '<rect width="90" height="30" fill="#ffffff"/></svg>')
+    write(repository + "/words.woff2", "not a font")
+    write(TMP + "/outside.woff2", "wOF2")
+    os.symlink(TMP + "/outside.woff2", repository + "/link.woff2")
+    board = load_module("board.py")
+    scene = {"say": ["One.", "Two."], "draw": {"piece": "steps", "steps": [{"title": "One"}, {"title": "Two"}]}}
+    closing = {"say": ["Bye."], "draw": {"piece": "closing", "title": "Bye"}}
+
+    def told(name="25", drawn=None, scenes=(scene,), without=(), **more):
+        data = a_board(*scenes, **dict({"audience": "company"}, **more))
+        if drawn is not None:
+            write(repository + "/drawn.svg", drawn)
+            data["picture"] = "drawn.svg"
+        for field in without:
+            del data[field]
+        write(repository + "/script.json", json.dumps(data))
+        return getattr(board["load"](repository + "/script.json", repository), "message", "accepted")
+
+    write(repository + "/empty.svg", "")
+    write(repository + "/script.svg", '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+    svg = lambda inside, head='viewBox="0 0 640 360"': (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" %s>%s</svg>' % (head, inside))
+    for name, answer, wanted in (
+            ("a picture of its own", told(drawn=svg('<defs><linearGradient id="a"/></defs><path fill="url(#a)" d="M0 0"/>'
+                                                    '<use href="#a"/>')), "accepted"),
+            ("no picture", told(without=["picture"]), "picture"),
+            ("a picture that is not there", told(picture="nowhere.svg"), "cannot be read"),
+            ("another size", told(drawn=svg("", 'viewBox="0 0 100 100"')), "0 0 640 360"),
+            ("a picture that is broken", told(drawn="<svg"), "well formed"),
+            ("a script in it", told(drawn=svg("<script>1</script>")), "without <script>"),
+            ("a page in it", told(drawn=svg("<foreignObject/>")), "without <foreignObject>"),
+            ("a handler in it", told(drawn=svg('<g onload="x()"/>')), "onload"),
+            ("a document type", told(drawn='<!DOCTYPE svg [<!ENTITY a "b">]>' + svg("")), "DOCTYPE"),
+            ("an outside image", told(drawn=svg('<image xlink:href="https://example.com/a.png"/>')), "href"),
+            ("an outside style", told(drawn=svg("<style>@import 'https://example.com/a.css';</style>")), "outside"),
+            ("an outside fill", told(drawn=svg('<g fill="url( \'https://example.com/a\')"/>')), "outside"),
+            ("a CSS escape", told(drawn=svg("<style>a{fill:\\75rl(http://x.y/)}</style>")), "escape"),
+            ("an image set", told(drawn=svg('<g style="background:image-set(\'http://x.y/a\' 1x)"/>')), "outside"),
+            ("a moving part", told(drawn=svg('<rect><animate attributeName="y" to="9"/></rect>')), "still"),
+            ("a style that moves", told(drawn=svg("<style>g{animation:a 1s}</style>")), "still"),
+            ("a part named so", told(drawn=svg('<g id="Animation" aria-label="An animation"/>')), "accepted"),
+            ("a very deep picture", told(drawn=svg("<g>" * 1500 + "</g>" * 1500)), "40 deep"),
+            ("too many parts", told(drawn=svg("<g/>" * 3001)), "3000 elements"),
+            ("a part of parts", told(drawn=svg('<g id="a"><rect/></g><g id="b"><g><use href="#a"/></g></g>'
+                                              '<use href="#b"/>')), "holds a <use>"),
+            ("a part under a percent spelling", told(drawn=svg('<g id="b"/><use href="#%62"/>')), "names its part"),
+            ("a part under a spelling with a line end", told(drawn=svg('<g id="bc"/><use href="#b&#10;c"/>')), "names its part"),
+            ("a part whose name ends with a space", told(drawn=svg('<g id="b&#160;"/><use href="#b&#160;"/>')), "names its part"),
+            ("a drawing in the drawing", told(drawn=svg('<image href="data:image/svg+xml;base64,AAAA"/>')), "PNG"),
+            ("a photo in the drawing", told(drawn=svg('<image href="data:image/png;base64,AAAA"/>')), "accepted"),
+            ("a style after a part of it", told(drawn=svg("<style><g/>@keyframes a{}</style>")), "only text"),
+            ("a style cut by a part", told(drawn=svg("<style>@imp<g>x</g>ort 'http://x.y/a'</style>")), "only text"),
+            ("a style sheet before it", told(drawn='<?xml-stylesheet href="data:text/css,*{}"?>' + svg("")), "<?xml"),
+            ("a first line of XML", told(drawn='<?xml version="1.0" encoding="UTF-8"?>' + svg("")), "accepted"),
+            ("a folder no folder can be named", told(scenes=({"say": ["One."], "screen": {"folder": "\ud800"}},)),
+             "inside the repository"),
+            ("a screen's picture no file can be named", told(scenes=(a_screen(pictures=["\ud800"]),)), "Scene 1"),
+            ("a light ground", told(colors={"ground": ["#101010", "#8899aa"]}), "#8899aa is too light"),
+            ("a light accent", told(colors={"accent": "#ffb224"}), "darker shade"),
+            ("a highlight nobody sees", told(colors={"highlight": "#1c2a48"}), "does not show"),
+            ("a colour by name", told(colors={"accent": "purple"}), "#rrggbb"),
+            ("an unknown colour", told(colors={"ink": "#000000"}), "highlight"),
+            ("the repository's font", told(font="brand.woff2"), "accepted"),
+            ("a font outside the repository", told(font="../outside.woff2"), "inside the repository"),
+            ("a link out of it", told(font="link.woff2"), "inside the repository"),
+            ("a file that is no font", told(font="words.woff2"), "WOFF2"),
+            ("a font no file can be named", told(font="\ud800.woff2"), "inside the repository"),
+            ("an unknown audience", told(audience="everyone"), "public"),
+            ("a closing message for the company", told(scenes=(scene, closing)), "Scene 2: a closing message"),
+            ("a closing message for the public", told(scenes=(scene, closing), audience="public"), "accepted"),
+            ("a logo for the company", told(logo="logo.svg"), "outside the company"),
+            ("a logo for the public", told(logo="logo.svg", audience="public"), "accepted"),
+            ("an empty logo", told(logo="empty.svg", audience="public"), "empty"),
+            ("a logo with a script", told(logo="script.svg", audience="public"), "without <script>")):
+        check("25 %s: %s" % (name, wanted), wanted in answer and "\n" not in answer, answer)
+
+    def near(data, x, y, colour):
+        at = (y // 2 * 320 + x // 2) * 3  # a point of the 640 by 360 stage in a picture of 320 by 180
+        return len(data) == 172800 and all(abs(a - b) < 14 for a, b in zip(data[at:at + 3], colour))
+
+    with open(TOOL + "/film/film.css", encoding="utf-8") as f:
+        css = f.read()
+    check("25 the ground of a script without one is the film's", board["GROUND"] == [
+        re.search(r"--deep-%s: (#\w+);" % n, css)[1] for n in "ab"], board["GROUND"])
+    shown = load_module("make.py")["moments"]
+    film = {"total": 200, "scenes": [{"start": 36, "len": 116, "phrases": [{"from": 40, "to": 90}]}]}
+    check("25 the sheet has the first frame, the closing, and the logo when there is one",
+          shown(film) == [0, 144, 172] and shown(dict(film, logo="x")) == [0, 144, 172, 199], shown(film))
+
+    colors = {"ground": ["#200000", "#200000"], "accent": "#6a55dd", "highlight": "#00c000"}
+    for audience, more in (("company", {}), ("public", {"logo": "logo.svg"})):
+        m = Make()
+        r = m.run(a_board(scene, audience=audience, colors=colors, font="brand.woff2", **more), cwd=repository)
+        check("25 %s: made" % audience, r.returncode == 0, (r.returncode, r.all))
+        if r.returncode:
+            continue
+        ffmpeg = ffmpeg_of(m.folder)
+        frames = about(ffmpeg, m.out)[1]
+        first, back, last = (pixels(ffmpeg, m.out, n) for n in (0, frames - 28, frames - 1))
+        check("25 %s: the first frame has the picture, in the script's colour, on its ground" % audience,
+              near(first, 570, 80, (0, 192, 0)) and near(first, 10, 10, (32, 0, 0)), first[:3])
+        check("25 %s: the picture is back before the end" % audience, near(back, 570, 80, (0, 192, 0)))
+        check("25 %s: it has left the last frame" % audience, not near(last, 570, 80, (0, 192, 0))
+              and near(last, 10, 10, (32, 0, 0)))
+        check("25 %s: the logo comes last, for the public only" % audience,
+              near(last, 320, 180, (255, 255, 255)) == (audience == "public"))
 
 
 SETTINGS = r'''# DATABASE_URL=postgres://commented.example.com/app

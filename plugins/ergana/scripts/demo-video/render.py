@@ -1,4 +1,4 @@
-"""The film (film/) opened in a browser and drawn frame by frame (DR-0488.D1). Loaded by its path, as programs.py is,
+"""The film (film/) opened in a browser and drawn frame by frame (DR-0503.D1). Loaded by its path, as programs.py is,
 by a script the tool's own Python runs with programs.py's environment variables (`in_environment`: the folder of the
 tool's own browser and its caches).
 
@@ -98,9 +98,16 @@ class Film:
         return page
 
     async def shot(self, page, frame, path):
-        await page.evaluate("ms => window.film.seek(ms)", frame * 1000 / FPS)
+        await self.in_time(page.evaluate("ms => window.film.seek(ms)", frame * 1000 / FPS))
         options = {"type": "png"} if path.endswith(".png") else {"type": "jpeg", "quality": 92}
         await page.screenshot(path=path, **options)
+
+    async def in_time(self, task):
+        """A page busy with something endless answers nothing, and Playwright's evaluate has no limit of its own."""
+        try:
+            return await asyncio.wait_for(task, READY_MS / 1000)
+        except asyncio.TimeoutError:
+            raise RuntimeError("the page did not answer in %d s: a simpler picture may help" % (READY_MS / 1000))
 
     def run(self, what, task):
         try:
@@ -115,9 +122,9 @@ class Film:
         failure = await self.start()
         if failure:
             return failure
-        self.pages.append(await self.open_page())
-        found = await self.pages[0].evaluate(
-            "({total: window.film.total, problems: window.film.problems, warnings: window.film.warnings})")
+        self.pages.append(await self.in_time(self.open_page()))
+        found = await self.in_time(self.pages[0].evaluate(
+            "({total: window.film.total, problems: window.film.problems, warnings: window.film.warnings})"))
         self.total, self.problems, self.warnings = found["total"], found["problems"], found["warnings"]
         return None
 
@@ -126,7 +133,7 @@ class Film:
 
     async def many(self, frames, folder, pages):
         while len(self.pages) < min(pages, len(frames)):
-            self.pages.append(await self.open_page())
+            self.pages.append(await self.in_time(self.open_page()))
         left = iter(frames)
 
         async def work(page):

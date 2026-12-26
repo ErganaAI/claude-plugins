@@ -2,10 +2,16 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
-## 0.43.2 (2026-12-26)
+## 0.44.1 (2026-12-26)
 
 - Someone's `git pull` in the folder a session works in no longer counts as that session's change, unless a tracked file there was already edited.
 - When Ideation jobs wait for you, the session start tells the agent how many, and how to take one.
+
+## 0.44.0 (2026-12-26)
+
+- A demo video now opens on a picture drawn for its feature, beside a white title on a dark ground, in your design system's colours and typeface. Before, every video opened on the same grey cards.
+- A video no longer stops short: its first picture comes back, then fades away.
+- A closing message, and now your logo, are for videos shown outside your company. Product news for colleagues ends on the change itself.
 
 ## 0.43.1 (2026-12-25)
 

@@ -1,4 +1,4 @@
-"""Where an app's data comes from: the hosts its settings name, before anything is filmed (DR-0488.D1).
+"""Where an app's data comes from: the hosts its settings name, before anything is filmed (DR-0503.D1).
 
     hosts(root, variables)   (exit code, lines to print), or (exit code, one line saying what failed)
 
