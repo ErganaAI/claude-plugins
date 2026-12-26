@@ -106,7 +106,7 @@ It is the still people see before they press play, so it must show what this vid
 - `viewBox="0 0 640 360"`, everything drawn between x 330 and 640: the title takes the left. Large, solid shapes, a few details, nothing thinner than 2. It may run off the right edge.
 - Three short labels at most, in the video's language, 13 or larger; the title's typeface is already set. Sample data only. Draw only what exists today.
 - Colours: `var(--accent)`, `var(--accent-soft)`, `var(--highlight)`, `var(--deep-a)` and `var(--deep-b)` (the ground), `var(--good)`, `var(--rose)`, and white. Another tool's own icon keeps its colours, when the feature is about that tool.
-- No script, no outside address, 300 KB at most.
+- A still: no animation. No script, no outside address, no `<use>` of a part that holds a `<use>`; 300 KB and 3,000 elements at most.
 
 ```svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
@@ -193,7 +193,7 @@ From inside the repository, with the app running (allow the command 10 minutes).
 demo make <folder>/script.json <folder>/demo.mp4
 ```
 
-It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (the first frame, one frame per phrase, the closing). **Read the sheet image** before anything is spoken or sent:
+It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (the first frame, one frame per phrase, the closing, and the logo when there is one). **Read the sheet image** before anything is spoken or sent:
 
 - the first frame: covering the title, can one tell the feature from the picture alone? Nothing touches the title. Else draw it again;
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;

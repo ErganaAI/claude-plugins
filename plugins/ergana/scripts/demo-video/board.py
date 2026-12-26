@@ -47,7 +47,10 @@ SCRIPT = ("title", "subtitle", "kind", "lang", "picture", "colors", "font", "aud
 COLORS = ("ground", "accent", "highlight")
 SVG = "{http://www.w3.org/2000/svg}"
 MAX_DRAWING_BYTES, MAX_FONT_BYTES = 300000, 2000000
+MAX_ELEMENTS, MAX_DEPTH, MAX_USES = 3000, 40, 100
+OUTSIDE = re.compile(r"@import|\\|image-set|\bsrc\(|\bimage\(|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/))", re.I)
 FONTS = {b"wOF2", b"wOFF", b"OTTO", b"\0\1\0\0", b"true"}
+LOGO = '"logo" is an SVG, PNG or JPEG file of at most 300 KB inside the repository you run this in'
 DRAWING = '"picture" is an SVG file drawn for the first frame, viewBox="0 0 640 360", at most 300 KB'
 LOCAL = re.compile(r"(localhost|([a-z0-9-]+\.)*localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.I)
 ONLY_HERE = "only an app on this computer can be filmed: http://localhost, *.localhost, 127.0.0.1 or [::1]"
@@ -128,32 +131,49 @@ def read_file(path, most):
     return data if 0 < len(data) <= most else None
 
 
-def drawing(path):
-    """(the SVG's root element, None), or (None, why not). Nothing outside the file, nothing that runs."""
+def drawing(path, what=DRAWING, frame=True):
+    """(the SVG's root element, None), or (None, why not): a still picture with nothing outside the file, nothing that
+    runs and nothing that takes the browser long. `frame`: it has the first frame's size."""
     data = read_file(path, MAX_DRAWING_BYTES)
     if data is None:
-        return None, "%s: this one cannot be read, is empty or is larger" % DRAWING
+        return None, "%s: this one cannot be read, is empty or is larger" % what
     if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I) or b"\0" in data:
-        return None, "%s, in UTF-8, without a DOCTYPE" % DRAWING
+        return None, "%s, in UTF-8, without a DOCTYPE" % what
     try:
         root = xml.etree.ElementTree.fromstring(data)
     except (xml.etree.ElementTree.ParseError, ValueError, LookupError, RecursionError) as error:
-        return None, "%s: this one is not well formed (%s)" % (DRAWING, words(str(error))[:80])
-    if root.tag != SVG + "svg" or (root.get("viewBox") or "").replace(",", " ").split() != ["0", "0", "640", "360"]:
-        return None, '%s, with xmlns="http://www.w3.org/2000/svg"' % DRAWING
-    for node in root.iter():
-        name = node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
-        if name.lower() in ("script", "foreignobject", "iframe"):
-            return None, "%s, without <%s>" % (DRAWING, name)
-        texts = [node.text or ""] if name.lower() == "style" else []
+        return None, "%s: this one is not well formed (%s)" % (what, words(str(error))[:80])
+    if root.tag != SVG + "svg" or frame and (
+            (root.get("viewBox") or "").replace(",", " ").split() != ["0", "0", "640", "360"]):
+        return None, '%s, with xmlns="http://www.w3.org/2000/svg"' % what
+    count, uses, holders, left = 0, [], set(), [(root, ())]
+    while left:  # not a recursion: the depth is the file's
+        node, above = left.pop()
+        count += 1
+        if count > MAX_ELEMENTS or len(above) > MAX_DEPTH:
+            return None, "%s, with at most %d elements, %d deep" % (what, MAX_ELEMENTS, MAX_DEPTH)
+        name = node.tag.rsplit("}", 1)[-1].lower() if isinstance(node.tag, str) else ""
+        shown = node.tag.rsplit("}", 1)[-1] if name else ""
+        if name in ("script", "foreignobject", "iframe", "set") or name.startswith("animate"):
+            return None, "%s, without <%s>: a still picture" % (what, shown)
+        texts = [node.text or ""] if name == "style" else []
+        above += (node.get("id"),)
         for key, value in node.attrib.items():
             key = key.rsplit("}", 1)[-1].lower()
             if key.startswith("on") or key == "href" and not value.strip().startswith(("#", "data:image/")):
-                return None, '%s: "%s" is refused, only #ids and data:image are drawn' % (DRAWING, key[:40])
+                return None, '%s: "%s" is refused, only #ids and data:image are drawn' % (what, key[:40])
+            if key == "href" and name == "use":
+                uses.append(value.strip()[1:])
+                holders.update(above)
             texts.append(value)
         for text in texts:
-            if re.search(r"@import|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/))", text, re.I):
-                return None, "%s: an outside address is refused, only #ids and data:image are drawn" % DRAWING
+            if OUTSIDE.search(text):
+                return None, "%s: an outside address or a CSS escape is refused, only #ids and data:image are drawn" % what
+            if re.search(r"animation|@keyframes", text, re.I):
+                return None, "%s, without animation: a still picture" % what
+        left += [(child, above) for child in node]
+    if len(uses) > MAX_USES or holders.intersection(uses):
+        return None, "%s, with at most %d <use>, none of a part that holds a <use>" % (what, MAX_USES)
     return root, None
 
 
@@ -162,8 +182,11 @@ def in_repository(name, cwd):
     root = repository(cwd)
     if not root or not isinstance(name, str) or not name.strip() or "\0" in name:
         return None
-    real = os.path.realpath(os.path.join(cwd, name))
-    return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
+    try:
+        real = os.path.realpath(os.path.join(cwd, name))
+        return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
+    except (OSError, ValueError):  # a name no file can have
+        return None
 
 
 def check_look(data, cwd, base):
@@ -201,11 +224,16 @@ def check_look(data, cwd, base):
         yield '"audience" is "company" (the default) or "public"'
     if "logo" in data:
         path = in_repository(data["logo"], cwd)
-        body = (read_file(path, MAX_DRAWING_BYTES) or b"") if path else b""
         if audience != "public":
             yield 'a "logo" ends a video for people outside the company only: "audience": "public"'
-        elif not image_size(body) and not (path or "").lower().endswith(".svg"):
-            yield '"logo" is an SVG, PNG or JPEG file of at most 300 KB inside the repository you run this in'
+        elif not path:
+            yield LOGO
+        elif path.lower().endswith(".svg"):
+            why = drawing(path, LOGO, frame=False)[1]
+            if why:
+                yield why
+        elif not image_size(read_file(path, MAX_DRAWING_BYTES) or b""):
+            yield LOGO
 
 
 def number(value, least, most):

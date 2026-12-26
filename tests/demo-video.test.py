@@ -1643,6 +1643,8 @@ def test_25_look():
         write(repository + "/script.json", json.dumps(data))
         return getattr(board["load"](repository + "/script.json", repository), "message", "accepted")
 
+    write(repository + "/empty.svg", "")
+    write(repository + "/script.svg", '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
     svg = lambda inside, head='viewBox="0 0 640 360"': (
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" %s>%s</svg>' % (head, inside))
     for name, answer, wanted in (
@@ -1659,6 +1661,14 @@ def test_25_look():
             ("an outside image", told(drawn=svg('<image xlink:href="https://example.com/a.png"/>')), "href"),
             ("an outside style", told(drawn=svg("<style>@import 'https://example.com/a.css';</style>")), "outside"),
             ("an outside fill", told(drawn=svg('<g fill="url( \'https://example.com/a\')"/>')), "outside"),
+            ("a CSS escape", told(drawn=svg("<style>a{fill:\\75rl(http://x.y/)}</style>")), "escape"),
+            ("an image set", told(drawn=svg('<g style="background:image-set(\'http://x.y/a\' 1x)"/>')), "outside"),
+            ("a moving part", told(drawn=svg('<rect><animate attributeName="y" to="9"/></rect>')), "still"),
+            ("a style that moves", told(drawn=svg("<style>g{animation:a 1s}</style>")), "still"),
+            ("a very deep picture", told(drawn=svg("<g>" * 1500 + "</g>" * 1500)), "40 deep"),
+            ("too many parts", told(drawn=svg("<g/>" * 3001)), "3000 elements"),
+            ("a part of parts", told(drawn=svg('<g id="a"><rect/></g><g id="b"><g><use href="#a"/></g></g>'
+                                              '<use href="#b"/>')), "holds a <use>"),
             ("a light ground", told(colors={"ground": ["#101010", "#8899aa"]}), "#8899aa is too light"),
             ("a light accent", told(colors={"accent": "#ffb224"}), "darker shade"),
             ("a colour by name", told(colors={"accent": "purple"}), "#rrggbb"),
@@ -1667,16 +1677,24 @@ def test_25_look():
             ("a font outside the repository", told(font="../outside.woff2"), "inside the repository"),
             ("a link out of it", told(font="link.woff2"), "inside the repository"),
             ("a file that is no font", told(font="words.woff2"), "WOFF2"),
+            ("a font no file can be named", told(font="\ud800.woff2"), "inside the repository"),
             ("an unknown audience", told(audience="everyone"), "public"),
             ("a closing message for the company", told(scenes=(scene, closing)), "Scene 2: a closing message"),
             ("a closing message for the public", told(scenes=(scene, closing), audience="public"), "accepted"),
             ("a logo for the company", told(logo="logo.svg"), "outside the company"),
-            ("a logo for the public", told(logo="logo.svg", audience="public"), "accepted")):
+            ("a logo for the public", told(logo="logo.svg", audience="public"), "accepted"),
+            ("an empty logo", told(logo="empty.svg", audience="public"), "empty"),
+            ("a logo with a script", told(logo="script.svg", audience="public"), "without <script>")):
         check("25 %s: %s" % (name, wanted), wanted in answer and "\n" not in answer, answer)
 
     def near(data, x, y, colour):
         at = (y // 2 * 320 + x // 2) * 3  # a point of the 640 by 360 stage in a picture of 320 by 180
         return len(data) == 172800 and all(abs(a - b) < 14 for a, b in zip(data[at:at + 3], colour))
+
+    shown = load_module("make.py")["moments"]
+    film = {"total": 200, "scenes": [{"start": 36, "len": 116, "phrases": [{"from": 40, "to": 90}]}]}
+    check("25 the sheet has the first frame, the closing, and the logo when there is one",
+          shown(film) == [0, 144, 172] and shown(dict(film, logo="x")) == [0, 144, 172, 199], shown(film))
 
     colors = {"ground": ["#200000", "#200000"], "accent": "#6a55dd", "highlight": "#00c000"}
     for audience, more in (("company", {}), ("public", {"logo": "logo.svg"})):

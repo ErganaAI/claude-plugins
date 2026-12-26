@@ -143,7 +143,8 @@ def dressed(data, board):
         return board["Refused"](why)
     xml.etree.ElementTree.register_namespace("", board["SVG"][1:-1])
     style = xml.etree.ElementTree.Element(board["SVG"] + "style")
-    style.text = "@font-face{font-family:Film;font-weight:100 900;src:url(data:font/woff2;base64,%s)}svg{%sfont-family:Film,sans-serif}" % (
+    style.text = ("@font-face{font-family:Film;font-weight:100 900;src:url(data:font/woff2;base64,%s)}"
+                  "svg{%sfont-family:Film,sans-serif}") % (
         font or base64_of(os.path.join(HERE, "film", "Inter.woff2")),
         "".join("%s:%s;" % pair for pair in tokens.items()))
     root.insert(0, style)
@@ -315,13 +316,14 @@ def encode(ffmpeg, frames, audio, out):
 
 
 def moments(film):
-    """The first frame, the closing once its picture is back, and between them one frame per phrase, late enough to show what its moves did: just before the next phrase, and for a scene's
-    last phrase the end of the scene, before it fades."""
+    """The first frame, one per phrase and the closing once its picture is back. A phrase's is late enough to show what
+    its moves did: just before the next phrase, and for a scene's last phrase the end of the scene, before it fades. With a logo, the last frame too."""
     found = []
     for scene in film["scenes"]:
         after = [p["from"] - 1 for p in scene["phrases"][1:]] + [scene["start"] + scene["len"] - 8]
         found += [max(p["from"], at) for p, at in zip(scene["phrases"], after)]
-    return [0] + found + [film["total"] - OUTRO + 20]
+    last = [film["total"] - 1] if film.get("logo") else []
+    return [0] + found + [film["total"] - OUTRO + 20] + last
 
 
 def sheet(ffmpeg, frames, picked, work, out):
