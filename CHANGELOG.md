@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.44.2 (2026-12-26)
+
+- The end of a demo video no longer jumps to a dark screen: the last scene darkens slowly, then the first picture comes back out of the dark and stays.
+- This ending does not count in a video's length, nor in its limit.
+
 ## 0.44.1 (2026-12-26)
 
 - Someone's `git pull` in the folder a session works in no longer counts as that session's change, unless a tracked file there was already edited.

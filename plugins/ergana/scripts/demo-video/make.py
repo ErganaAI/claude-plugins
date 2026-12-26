@@ -1,4 +1,4 @@
-"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0503.D1, DR-0481.D1).
+"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0503.D1, DR-0504.D1).
 
 Order, so that nothing is spoken for a video that cannot be made: the script was checked (board.py) and the programs
 were (demo-video.py); the screens are opened and photographed (screens.py); the whole film is drawn once at one moment
@@ -23,7 +23,8 @@ import xml.etree.ElementTree
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FPS, RATE = 30, 48000
-TITLE, OUTRO = 36, 48
+TITLE = 36
+OUTRO, LOGO = 108, 54  # the ending, and what a logo adds to it (film/film.js)
 ESTIMATE_CHARS_A_SECOND = 16
 PHRASE_GAP, SCENE_GAP, FIRST_LEAD = 0.12, 0.25, 0.2
 #: A voice may be a little faster than the estimate: only a film over its limit by this much is refused unspoken.
@@ -237,15 +238,24 @@ def film_of(data, shots, durations, look):
         scenes.append(made)
         spans += [(p["from"], p["to"]) for p in said]
         start += length
-    film = {"lang": data["lang"], "title": data["title"], "subtitle": data.get("subtitle", ""), "total": start + OUTRO,
-            "scenes": scenes}
+    film = {"lang": data["lang"], "title": data["title"], "subtitle": data.get("subtitle", ""), "scenes": scenes}
     film.update(look)
+    film["total"] = start + ending(film)
     return film, spans
 
 
-def too_long(data, total, limit):
-    return "the %s would last %.1f s, over its %.0f s: shorten the words or the moves" % (
-        data["kind"], total / FPS, limit)
+def ending(film):
+    """The frames after the last scene. The video's length, and its limit, leave them out."""
+    return OUTRO + (LOGO if film.get("logo") else 0)
+
+
+def lasts(film):
+    return (film["total"] - ending(film)) / FPS
+
+
+def too_long(data, film, limit):
+    return "the %s would last %.1f s without its ending, over its %.0f s: shorten the words or the moves" % (
+        data["kind"], lasts(film), limit)
 
 
 def check_film(render, data, film, spans, browser, work, limit):
@@ -256,8 +266,8 @@ def check_film(render, data, film, spans, browser, work, limit):
     try:
         if opened.problems:
             return opened.problems[0], 2
-        if film["total"] / FPS > limit:
-            return too_long(data, film["total"], {"release": 60.0, "tour": 120.0}[data["kind"]]), 2
+        if lasts(film) > limit:
+            return too_long(data, film, {"release": 60.0, "tour": 120.0}[data["kind"]]), 2
         for first, last in spans:
             failure = opened.draw((first + last) // 2, os.path.join(work, "check.jpg"))
             if failure:
@@ -323,7 +333,7 @@ def moments(film):
         after = [p["from"] - 1 for p in scene["phrases"][1:]] + [scene["start"] + scene["len"] - 8]
         found += [max(p["from"], at) for p, at in zip(scene["phrases"], after)]
     last = [film["total"] - 1] if film.get("logo") else []
-    return [0] + found + [film["total"] - OUTRO + 20] + last
+    return [0] + found + [film["total"] - ending(film) + 80] + last
 
 
 def sheet(ffmpeg, frames, picked, work, out):
@@ -377,8 +387,8 @@ def make(data, out, given, work, look):
             left = iter(wavs)
             durations = [[seconds_of(next(left)) for _ in scene["say"]] for scene in data["scenes"]]
             film, spans = film_of(data, shots, durations, look)
-    if film["total"] / FPS > limit:
-        return fail(too_long(data, film["total"], limit), 2)
+    if lasts(film) > limit:
+        return fail(too_long(data, film, limit), 2)
 
     frames = os.path.join(work, "frames")
     os.mkdir(frames)
@@ -408,8 +418,8 @@ def make(data, out, given, work, look):
     for source, suffix in (("video.txt", ".txt"), ("title.png", ".png"), ("sheet.png", ".sheet.png"),
                            ("video.mp4", "")):
         shutil.move(os.path.join(work, source), out + suffix)
-    say("%s: %d bytes, %d frames, %.1f s; transcript %s.txt; title frame %s.png; sheet %s.sheet.png" % (
-        out, size, film["total"], film["total"] / FPS, out, out, out))
+    say("%s: %d bytes, %d frames, %.1f s and an ending of %.1f s, which does not count; transcript %s.txt; title frame %s.png; sheet %s.sheet.png" % (
+        out, size, film["total"], lasts(film), ending(film) / FPS, out, out, out))
     return fail("made silent: " + silent, 3) if silent else 0
 
 

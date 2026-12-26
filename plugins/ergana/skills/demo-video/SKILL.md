@@ -100,7 +100,7 @@ A shared, staging or production one, a tunnel, or any doubt: **do not run or fil
 
 ### The first frame
 
-It is the still people see before they press play, so it must show what this video is about. White title on the left, on a dark ground; on the right, `picture`: an SVG file you draw for this feature, beside the script (its path is relative to the script). It comes back at the end, then fades away.
+It is the still people see before they press play, so it must show what this video is about. White title on the left, on a dark ground; on the right, `picture`: an SVG file you draw for this feature, beside the script (its path is relative to the script). At the end the last scene darkens slowly, then this frame comes back out of the dark and stays.
 
 - **One idea, seen at a glance, even small.** Draw the feature's own object or what it does: a chart's real columns for a chart, a widget dragged into its slot for a dashboard, an unplugged cable for a disconnection. Never generic cards, a bare icon, or a picture that would suit another video.
 - `viewBox="0 0 640 360"`, everything drawn between x 330 and 640: the title takes the left. Large, solid shapes, a few details, nothing thinner than 2. It may run off the right edge.
@@ -199,7 +199,7 @@ It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) a
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;
 - no unreadable text, nothing that matters cut off, no error page, spinner or empty screen;
 - each still shows what its sentence says, and stills of one scene differ (except `closing`);
-- the length printed is 30 to 45 s: else add or cut words.
+- the length printed is 30 to 45 s: else add or cut words. The ending, about 4 s, does not count: neither here nor in the limits above.
 
 Fix the script and make it again.
 

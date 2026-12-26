@@ -639,7 +639,7 @@ def film_of(board, language):
             picture["src"] = pictures[picture["src"][1:]]
         scene.update(start=start, len=length, phrases=phrases)
         start += length
-    data["total"] = start + 48  # the closing
+    data["total"] = start + 108  # the ending
     return data
 
 
@@ -730,8 +730,8 @@ def test_9_film():
               out["faces"] and all(face == [True, ""] for face in out["faces"]), out["faces"])
         differ = out["differ"] + [f for f, a in zip(sorted(out["frames"]), out["forwards"]) if len(a) != 64]
         check("9 %s: the same moment twice, in any order, is the same picture" % language, not differ, differ)
-        check("9 %s: the moments differ from one another" % language,
-              len(set(out["forwards"])) == len(set(out["frames"])), len(set(out["forwards"])))
+        check("9 %s: the moments differ from one another, the last aside: it is the first again" % language,
+              len(set(out["forwards"][:-1])) == len(set(out["frames"])) - 1, len(set(out["forwards"][:-1])))
     out = seen["en"]
     check("9 a range is drawn by four pages, each frame as alone",
           out["range"] == sorted("%06d.jpg" % (f + 1) for f in list(range(100, 112)) + [5]) and out["pages"] == 4
@@ -1495,8 +1495,8 @@ def test_15_videos():
     said, frames = checked_video("app", m, r, ffmpeg)
     check("15 the voice is in it: AAC mono 48 kHz", re.search(r"Audio: aac.*48000 Hz, mono", said), said)
     check("15 the click's effect shows in a later frame", green(pixels(ffmpeg, m.out, 50)) < 50
-          and max(green(pixels(ffmpeg, m.out, n)) for n in range(frames - 88, frames - 48, 10)) > 500,
-          [green(pixels(ffmpeg, m.out, n)) for n in (50, frames - 68, frames - 49)])
+          and max(green(pixels(ffmpeg, m.out, n)) for n in range(frames - 148, frames - 108, 10)) > 500,
+          [green(pixels(ffmpeg, m.out, n)) for n in (50, frames - 128, frames - 109)])
     spoken = m.spoken()
     check("15 the voice gets the phrase and nothing else", [json.loads(s["said"]) for s in spoken] ==
           [{"text": "Add a task to the list."}, {"text": "Then finish the day."}], spoken)
@@ -1709,10 +1709,12 @@ def test_25_look():
         css = f.read()
     check("25 the ground of a script without one is the film's", board["GROUND"] == [
         re.search(r"--deep-%s: (#\w+);" % n, css)[1] for n in "ab"], board["GROUND"])
-    shown = load_module("make.py")["moments"]
-    film = {"total": 200, "scenes": [{"start": 36, "len": 116, "phrases": [{"from": 40, "to": 90}]}]}
+    make = load_module("make.py")
+    shown, film = make["moments"], {"total": 260, "scenes": [{"start": 36, "len": 116, "phrases": [{"from": 40, "to": 90}]}]}
     check("25 the sheet has the first frame, the closing, and the logo when there is one",
-          shown(film) == [0, 144, 172] and shown(dict(film, logo="x")) == [0, 144, 172, 199], shown(film))
+          shown(film) == [0, 144, 232] and shown(dict(film, total=314, logo="x")) == [0, 144, 232, 313], shown(film))
+    check("25 the ending does not count in the length",
+          make["lasts"](film) == make["lasts"](dict(film, total=314, logo="x")) == 152 / 30, make["lasts"](film))
 
     colors = {"ground": ["#200000", "#200000"], "accent": "#6a55dd", "highlight": "#00c000"}
     for audience, more in (("company", {}), ("public", {"logo": "logo.svg"})):
@@ -1723,12 +1725,16 @@ def test_25_look():
             continue
         ffmpeg = ffmpeg_of(m.folder)
         frames = about(ffmpeg, m.out)[1]
-        first, back, last = (pixels(ffmpeg, m.out, n) for n in (0, frames - 28, frames - 1))
+        over = frames - (108 if audience == "company" else 162)
+        first, dimmed, back, last = (pixels(ffmpeg, m.out, n) for n in (0, over + 10, over + 80, frames - 1))
+        check("25 %s: it says how long it lasts without its ending" % audience,
+              "%.1f s and an ending of" % (over / 30) in r.all, r.all)
         check("25 %s: the first frame has the picture, in the script's colour, on its ground" % audience,
               near(first, 570, 80, (0, 192, 0)) and near(first, 10, 10, (32, 0, 0)), first[:3])
         check("25 %s: the picture is back before the end" % audience, near(back, 570, 80, (0, 192, 0)))
-        check("25 %s: it has left the last frame" % audience, not near(last, 570, 80, (0, 192, 0))
-              and near(last, 10, 10, (32, 0, 0)))
+        check("25 %s: the last scene darkens slowly before it" % audience, sum(dimmed[:3]) > 450, dimmed[:3])
+        check("25 %s: it stays to the end, unless a logo takes its place" % audience,
+              near(last, 570, 80, (0, 192, 0)) == (audience == "company") and near(last, 10, 10, (32, 0, 0)))
         check("25 %s: the logo comes last, for the public only" % audience,
               near(last, 320, 180, (255, 255, 255)) == (audience == "public"))
 

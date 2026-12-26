@@ -9,7 +9,7 @@
      look: {name: colour},        // optional: the tokens of film.css named in LOOK
      font: base64,                // optional: the title's typeface
      logo: "data:image/...",      // optional: comes up last, on the deep ground
-     total: frames,               // 30 a second: the end of the last scene, and the closing's 48 (OUTRO)
+     total: frames,               // 30 a second: the end of the last scene, and the ending's 108 (OUTRO), 162 with a logo
      scenes: [ {
        kind: "screen" | "before-after" | "steps" | "flow" | "window" | "chat" | "terminal" | "numbers" | "closing",
        start: frame,              // absolute; the first scene starts at 36 (the title is frames 0 to 35, 27 to 35
@@ -52,7 +52,7 @@
    warning names a character the shipped typefaces lack. */
 "use strict";
 (() => {
-  const FPS = 30, TITLE = 36, TITLE_FADE = 9, OUTRO = 48, FADE = 6, GLIDE = 16, ZOOM = 18, SWAP = 8;
+  const FPS = 30, TITLE = 36, TITLE_FADE = 9, OUTRO = 108, LOGO = 54, FADE = 6, GLIDE = 16, ZOOM = 18, SWAP = 8;
   const CAPTION_CHARS = 42, CAPTION_LINES = 2;
   const LOOK = ["--deep-a", "--deep-b", "--on-deep-soft", "--accent", "--accent-soft", "--accent-text", "--accent-glow", "--blob-a", "--highlight"];
   /* The code points of the shipped subsets (fontTools' cmap of each). */
@@ -862,6 +862,7 @@
 
     const parent = document.getElementById("scenes");
     const phrases = [];
+    const ending = OUTRO + (data.logo ? LOGO : 0), over = total - ending;
     const layers = scenes.map((scene, i) => {
       const where = `scene ${i + 1} (${typeof scene.kind === "string" ? scene.kind : "?"})`;
       const layer = el(parent, "scene"), content = el(layer, "content");
@@ -887,12 +888,11 @@
     });
     if (layers.length) {
       const end = layers[layers.length - 1];
-      if (total && total !== end.start + end.len + OUTRO) problems.push("film: \"total\" is not the end of the last scene and the closing");
+      if (total && total !== end.start + end.len + ending) problems.push("film: \"total\" is not the end of the last scene and the closing");
     }
 
     const front = el(parent, "scene"), inner = el(front, "content");
     const hero = await buildTitle(inner, data);
-    const over = total - OUTRO;
     front.style.visibility = "visible";
 
     const captions = buildCaptions(document.getElementById("captions"), phrases, over);
@@ -904,15 +904,14 @@
     for (const l of layers) if (l.draw && l.draw.measure) l.draw.measure();
 
     drawers.push((t) => {
-      /* The title: still, then fading over the first scene. At the end it comes back over the last one, and its picture
-         and words fade into the deep ground, or give way to the logo. */
-      const gone = span(t, TITLE - TITLE_FADE - 1, TITLE_FADE + 1), back_ = span(t, over - 1, 11);
-      const closing = t >= over, left = span(t, over + 26, 18);
-      fade(front, closing ? inOut(back_) : 1 - inOut(gone));
+      /* The title: still, then fading over the first scene. At the end the last scene darkens slowly into the deep
+         ground, the picture and the words come up out of it, and stay, or give way to the logo. */
+      const gone = span(t, TITLE - TITLE_FADE - 1, TITLE_FADE + 1), closing = t >= over;
+      const seen = closing ? inOut(span(t, over + 32, 30)) * (hero.logo ? 1 - inOut(span(t, over + OUTRO, 18)) : 1) : 1;
+      fade(front, closing ? inOut(span(t, over, 42)) : 1 - inOut(gone));
       inner.style.transform = !closing && gone > 0 ? `scale(${n3(1 + 0.06 * inOut(gone))})` : "none";
-      for (const node of hero.shown) node.style.opacity = String(n3(1 - left));
-      hero.glow.style.opacity = String(n3(hero.logo ? 1 : 1 - left));
-      if (hero.logo) appear(hero.logo, span(t, over + 32, 12));
+      for (const node of [...hero.shown, hero.glow]) node.style.opacity = String(n3(seen));
+      if (hero.logo) appear(hero.logo, span(t, over + OUTRO + 14, 14));
     });
 
     drawers.push((t) => Promise.all(layers.map((l, i) => {
