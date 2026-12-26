@@ -117,17 +117,6 @@
     ]
    },
    {
-    "kind": "before-after",
-    "lines": [
-     "Before, the status lived in three places.",
-     "Now one list says where everything stands."
-    ],
-    "beforeLabel": "Before",
-    "afterLabel": "Now",
-    "before": "Status kept by hand, in three different files",
-    "after": "One list, always up to date on its own"
-   },
-   {
     "kind": "steps",
     "lines": [
      "Setting it up takes five short steps."
@@ -410,17 +399,6 @@
       }
      }
     ]
-   },
-   {
-    "kind": "before-after",
-    "lines": [
-     "Avant, le statut vivait à trois endroits.",
-     "Désormais, une seule liste dit où tout en est."
-    ],
-    "beforeLabel": "Avant",
-    "afterLabel": "Désormais",
-    "before": "Un statut tenu à la main, dans trois fichiers différents",
-    "after": "Une seule liste, toujours à jour d’elle-même"
    },
    {
     "kind": "steps",
