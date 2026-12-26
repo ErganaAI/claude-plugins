@@ -67,9 +67,11 @@
   const span = (t, from, frames) => clamp((t - from) / frames);
   const out = (p) => 1 - Math.pow(1 - p, 4);
   const inOut = (p) => (p < 0.5 ? 8 * p ** 4 : 1 - Math.pow(-2 * p + 2, 4) / 2);
+  const soft = (p) => 1 - Math.pow(1 - p, 3);
   const back = (p) => 1 + 2.4 * Math.pow(p - 1, 3) + 1.4 * Math.pow(p - 1, 2);
   const mix = (a, b, p) => a + (b - a) * p;
   const n3 = (x) => Math.round(x * 1000) / 1000;
+  /* Only for what shows that something is going on (the dot of a flow, someone typing): what has arrived holds still. */
   const wave = (t, period, phase = 0) => Math.sin((t / period + phase) * Math.PI * 2);
 
   /* ---- drawing ---- */
@@ -77,11 +79,11 @@
   const fade = (el, p) => { el.style.opacity = String(n3(clamp(p))); el.style.visibility = p <= 0 ? "hidden" : "visible"; };
   /* Only for elements inside a layer that is itself shown or hidden: "inherit" keeps a hidden scene hidden. */
   const appear = (el, p) => { el.style.opacity = String(n3(clamp(p))); el.style.visibility = p <= 0 ? "hidden" : "inherit"; };
-  /* Arrives from below with a little overshoot, then floats. */
+  /* Arrives from below with a little overshoot, then holds still. */
   const rise = (el, t, at, i = 0, extra = "") => {
     const p = span(t, at, 16);
     appear(el, span(t, at, 8));
-    move(el, 0, 22 * (1 - back(p)) + wave(t - at, 110, i * 0.23) * 1.3 * p, 0.94 + 0.06 * back(p), extra);
+    move(el, 0, 22 * (1 - back(p)), 0.94 + 0.06 * back(p), extra);
   };
 
   function el(parent, cls, tag = "div") {
@@ -205,10 +207,11 @@
       hold(place, t, scene, at + 3);
       /* The past: only its drawn shapes grow quiet, its words stay readable. */
       before.art.style.opacity = String(n3(1 - 0.45 * span(t, at, 14)));
-      mess.forEach((bar, i) => move(bar, wave(t, 52 + i * 7, i * 0.31) * 6, wave(t, 67 + i * 5, i * 0.57) * 3, 1, ` rotate(${n3(wave(t, 90 + i * 9, i * 0.4) * 4)}deg)`));
+      /* Out of line, and still. */
+      mess.forEach((bar, i) => move(bar, wave(0, 1, i * 0.31) * 6, wave(0, 1, i * 0.57) * 3, 1, ` rotate(${n3(wave(0, 1, i * 0.4) * 4)}deg)`));
       const d = span(t, at - 4, 14);
       appear(disc, span(t, at - 4, 5));
-      move(disc, wave(t, 34) * 2.5 * d, 0, back(d));
+      move(disc, 0, 0, back(d));
       rise(after.card, t, at + 3, 1);
       ticks.forEach(({ tick, line }, i) => {
         const from = at + 16 + i * 9;
@@ -376,9 +379,9 @@
       move(win, 0, 14 * (1 - back(p)), 0.96 + 0.04 * back(p));
       items.forEach((item, i) => { appear(item, span(t, scene.start + 4 + i * 3, 8)); move(item, -10 * (1 - out(span(t, scene.start + 4 + i * 3, 12))), 0); });
       made.forEach((row, i) => { appear(row, span(t, scene.start + 8 + i * 5, 8)); move(row, 0, 14 * (1 - back(span(t, scene.start + 8 + i * 5, 14)))); });
-      press(cursor, ripple, t, at, { x: 300 + wave(t, 80) * 5, y: 225 + wave(t, 60) * 4 }, target);
+      press(cursor, ripple, t, at, { x: 300, y: 225 }, target);
       appear(cursor, span(t, at - 10, 8));
-      move(button, 0, 0, 1 - 0.07 * (span(t, at + GLIDE - 2, 3) - span(t, at + GLIDE + 2, 6)) + 0.012 * wave(t, 40));
+      move(button, 0, 0, 1 - 0.07 * (span(t, at + GLIDE - 2, 3) - span(t, at + GLIDE + 2, 6)));
       if (changed) {
         const q = out(span(t, at + GLIDE + 8, 14)), gone = span(t, at + GLIDE + 4, 5);
         appear(fresh, q);
@@ -446,7 +449,7 @@
         appear(m.avatar, span(t, at[i] - (i ? 12 : 4), 6));
         appear(m.column, shown);
         move(m.bubble, 0, 0, 0.75 + 0.25 * back(q));
-        move(m.column, 0, 12 * (1 - out(q)) + wave(t, 120, i * 0.27) * 0.8);
+        move(m.column, 0, 12 * (1 - out(q)));
         appear(m.typing, i ? span(t, at[i] - 12, 4) - span(t, at[i] - 2, 2) : 0);
         m.dots.forEach((dot, d) => move(dot, 0, -3 * Math.max(0, wave(t, 14, -d * 0.18))));
       });
@@ -534,9 +537,9 @@
       hold(f.place, t, scene, at[i]);
       const p = out(span(t, at[i] + 4, 34));
       f.big.textContent = f.show(p >= 1 ? f.number : Math.round(f.number * p * 100) / 100 === f.number ? f.number : Math.trunc(f.number * p));
-      f.accent.style.transform = `scaleX(${n3(back(span(t, at[i] + 14, 22)) * (1 + 0.16 * wave(t, 46)))})`;
+      f.accent.style.transform = `scaleX(${n3(back(span(t, at[i] + 14, 22)))})`;
       move(f.big, 0, 0, 1 + 0.06 * (span(t, at[i] + 32, 8) - span(t, at[i] + 40, 14)));
-      f.orbs.forEach((orb, j) => move(orb, wave(t, 96 + 30 * j, i * 0.3 + j * 0.5) * 12, wave(t, 74 + 22 * j, i * 0.2) * 10, 1 + 0.07 * wave(t, 60, j * 0.4)));
+      f.orbs.forEach((orb, j) => move(orb, wave(0, 1, i * 0.3 + j * 0.5) * 12, wave(0, 1, i * 0.2) * 10));
     });
   };
 
@@ -549,8 +552,7 @@
     const size = given.w > 0 && given.h > 0 ? { w: given.w, h: given.h } : sizes.get(shots[0].src);
     const title = str(scene.title, where, "title");
     const BAR = 23, MAX = { w: 604, h: 262 };
-    /* The whole picture leaves room for the slow drift, so that nothing of it is cut. */
-    const fit = Math.min(MAX.w / size.w, MAX.h / size.h) / 1.035;
+    const fit = Math.min(MAX.w / size.w, MAX.h / size.h);
     const win = windowFrame(root, "screen", title, where);
     win.classList.remove("card", "win");
     win.style.width = Math.max(240, fit * size.w) + "px";
@@ -610,8 +612,6 @@
         const p = inOut(span(t, z.at, ZOOM));
         s = mix(z.from.s, z.to.s, p); cx = mix(z.from.x, z.to.x, p); cy = mix(z.from.y, z.to.y, p);
       }
-      /* A slow drift in, so that a picture that stays never stands still. */
-      s *= 1 + 0.035 * span(t, scene.start, scene.len);
       const W = Math.min(MAX.w, s * size.w), H = Math.min(MAX.h, s * size.h);
       const x = clamp(W / 2 - s * cx, W - s * size.w, 0), y = clamp(H / 2 - s * cy, H - s * size.h, 0);
       const enter = span(t, scene.start, 18);
@@ -629,10 +629,12 @@
 
       const r = [...rings].reverse().find((ring) => ring.at <= t && t < ring.until + 6);
       if (r) {
-        const p = span(t, r.at, 10), at = on(r.box), pad = 4 + 10 * (1 - out(p)) + 1.2 * wave(t - r.at, 36);
-        Object.assign(ring.style, { left: n3(at.x - pad) + "px", top: n3(at.y - pad) + "px", width: n3(s * r.box.w + 2 * pad) + "px", height: n3(s * r.box.h + 2 * pad) + "px" });
+        /* It closes on its target once, gently, then holds; placed by a transform, it follows the camera between pixels. */
+        const at = on(r.box), pad = 4 + 6 * (1 - soft(span(t, r.at, 14)));
+        Object.assign(ring.style, { width: n3(s * r.box.w + 2 * pad) + "px", height: n3(s * r.box.h + 2 * pad) + "px" });
+        move(ring, at.x - pad, at.y - pad);
       }
-      appear(ring, r ? span(t, r.at, 8) - span(t, r.until, 6) : 0);
+      appear(ring, r ? soft(span(t, r.at, 10)) - span(t, r.until, 6) : 0);
 
       let c = null;
       for (const click of clicks) if (click.at - 8 <= t) c = click;
@@ -690,7 +692,7 @@
     const [from, then] = [scene.start, Math.max(scene.start + 14, second(scene) - 6)];
     return (t) => {
       const q = span(t, scene.start, 18);
-      move(panel, 0, 16 * (1 - back(q)) + wave(t, 120) * 1.6, 0.94 + 0.06 * back(q));
+      move(panel, 0, 16 * (1 - back(q)), 0.94 + 0.06 * back(q));
       halos.forEach((halo, i) => {
         const u = ((t - from) / 75 + i / 3) % 1, p = u < 0 ? u + 1 : u;
         halo.style.transform = `scale(${n3(0.55 + 1.5 * p)})`;
@@ -698,7 +700,7 @@
       });
       shapes.forEach((card, i) => {
         const p = out(span(t, from, 24));
-        card.style.transform = `translate(${n3((i ? 1 : -1) * 60 * (1 - p))}px, ${n3(wave(t, 90, i * 0.4) * 5)}px) rotate(${i ? 7 : -8}deg)`;
+        card.style.transform = `translate(${n3((i ? 1 : -1) * 60 * (1 - p))}px, 0px) rotate(${i ? 7 : -8}deg)`;
       });
       rise(title, t, from + 2, 0);
       if (pill) rise(pill, t, then, 2);
@@ -828,13 +830,10 @@
     const sizes = await pictures(scenes);
 
     const ground = document.getElementById("ground");
-    const grid = el(ground, "grid"), blobs = ["a", "b", "c"].map((x) => el(ground, "blob blob-" + x));
-    drawers.push((t) => {
-      /* Still under the title, so that its frames are one picture. */
-      const u = Math.max(0, t - (TITLE - TITLE_FADE));
-      move(grid, (u * 0.22) % 20, (u * 0.13) % 20);
-      blobs.forEach((blob, i) => move(blob, wave(u, 230 + 60 * i, i * 0.31) * 50 - u * 0.02 * (i - 1), wave(u, 190 + 40 * i, i * 0.17) * 34));
-    });
+    el(ground, "grid");
+    const blobs = ["a", "b", "c"].map((x) => el(ground, "blob blob-" + x));
+    /* The ground never moves: only what a scene shows does. */
+    blobs.forEach((blob, i) => move(blob, wave(0, 1, i * 0.31) * 50, wave(0, 1, i * 0.17) * 34));
 
     const parent = document.getElementById("scenes");
     const phrases = [];
@@ -900,8 +899,8 @@
       l.layer.style.visibility = "visible";
       /* The outgoing scene stays whole under the incoming one's first half, then leaves: no grey dip between them. */
       l.layer.style.opacity = String(n3(p * (1 - inOut(q))));
-      const push = 1 + 0.028 * span(t, l.start, l.len);
-      l.content.style.transform = `translateY(${n3(14 * (1 - p) - 10 * q)}px) scale(${n3(push * (0.97 + 0.03 * p))})`;
+      /* A scene comes in, then holds still: the camera moves only to go to its content. */
+      l.content.style.transform = `translateY(${n3(14 * (1 - p) - 10 * q)}px) scale(${n3(0.97 + 0.03 * p)})`;
       return l.draw ? l.draw(t) : null;
     })));
     drawers.push(captions);

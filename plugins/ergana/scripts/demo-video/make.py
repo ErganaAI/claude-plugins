@@ -28,7 +28,7 @@ CLEARLY = 1.1
 TAIL = 15
 MAX_BYTES = 4000000
 #: The film's stage: what a screen may take of it (film/film.js).
-STAGE_W, STAGE_H, DRIFT = 604, 262, 1.035
+STAGE_W, STAGE_H = 604, 262
 #: How much of the stage a zoom gives its target.
 ROOM = 0.84
 
@@ -126,7 +126,7 @@ def place(shot, phrases):
     """A screen's pictures and camera moves at their frames, and the frame its last action ends."""
     pictures = [{"src": shot["first"], "at": 0}]
     moves, busy = [], 6
-    fit = min(STAGE_W / shot["size"]["w"], STAGE_H / shot["size"]["h"]) / DRIFT
+    fit = min(STAGE_W / shot["size"]["w"], STAGE_H / shot["size"]["h"])
     ring = None
     for action in shot["actions"]:
         start = max(busy, phrases[action["phrase"]][0] + action["delay"])
