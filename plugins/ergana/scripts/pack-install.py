@@ -12,7 +12,8 @@ only, existence and keys, nothing run), finds the folders each pack applies to a
 sends report_pack_tools, and prints the install offer or the waiting pull request's line the answer carries, which
 repo-checks.py's probe, run by session-context.sh, puts in the agent's context. The same plugin_settings answer says
 whether the demo video tool may be offered (news.video_offer): the probe then exits VIDEO_OFFER instead of 0, for
-repo-checks.py. A failure is silent. It stays within about 5 s from its first call:
+repo-checks.py; and how many Ideation jobs wait for the person (ideation.jobs_waiting): above 0, the first line printed is
+`ideation_jobs=<n>`, which repo-checks.py turns into the agent's line. A failure is silent. It stays within about 5 s from its first call:
 session start has 10 s in all. Python 3.9, standard library only.
 """
 import json
@@ -97,9 +98,12 @@ def probe(raw):
     code, out, _ = call("plugin_settings", 3, [], raw, hard=3)
     try:
         settings = json.loads(out) if code == 0 else {}
-        packs, news = settings.get("rule_packs"), settings.get("news")
+        packs, news, ideation = settings.get("rule_packs"), settings.get("news"), settings.get("ideation")
     except (ValueError, AttributeError):
         return 0
+    jobs = ideation.get("jobs_waiting") if isinstance(ideation, dict) else None
+    if type(jobs) is int and jobs > 0:  # never a boolean
+        print("ideation_jobs=%d" % jobs)
     # An older Ergana says nothing of news: 0, as before.
     done = VIDEO_OFFER if isinstance(news, dict) and news.get("video_offer") is True else 0
     if not isinstance(packs, list) or not packs:
