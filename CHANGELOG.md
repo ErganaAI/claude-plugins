@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.44.0 (2026-12-26)
+
+- A demo video now opens on a picture drawn for its feature, beside a white title on a dark ground, in your design system's colours and typeface. Before, every video opened on the same grey cards.
+- A video no longer stops short: its first picture comes back, then fades away.
+- A closing message, and now your logo, are for videos shown outside your company. Product news for colleagues ends on the change itself.
+
 ## 0.43.1 (2026-12-25)
 
 - Demo videos no longer zoom slowly all along: the camera goes to what is shown, then holds still. A screen's picture now fills its whole frame.

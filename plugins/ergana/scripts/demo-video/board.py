@@ -1,14 +1,17 @@
-"""The script of a video (board, version 3), checked strictly before anything is opened, spoken or drawn (DR-0488.D1).
+"""The script of a video (board, version 3), checked strictly before anything is opened, spoken or drawn (DR-0503.D1).
 
     load(path, cwd)   the Board with its paths resolved, or a Refused whose one line names the scene and what is
                       accepted (DR-0432.D1)
 
-    {"title", "subtitle"?, "kind": "release"|"tour", "lang": "en"|"fr",
+    {"title", "subtitle"?, "kind": "release"|"tour", "lang": "en"|"fr", "picture": the first frame's drawing (SVG),
+     "colors"?: {"ground"?: [two dark colours], "accent"?, "highlight"?}, "font"?, "audience"?: "company"|"public",
+     "logo"? (public only),
      "scenes": [{"say": [phrases], "draw": {"piece", ...} | "screen": {...}}]}
     screen: {"url" | "folder" (+"path"?) | "pictures", "title"?, "width"?, "height"?, "dark"?, "moves"?}
     move:   {"do", "phrase" (from 0), "delay"? (frames), ...MOVES[do]}
 
-A `folder` is relative to the current directory and inside its repository; pictures are relative to the script.
+A `folder`, the `font` and the `logo` are relative to the current directory and inside its repository; pictures, the
+first frame's included, are relative to the script.
 Loaded by its path, as programs.py is. Python 3.9, standard library only.
 """
 import collections
@@ -17,6 +20,7 @@ import math
 import os
 import re
 import urllib.parse
+import xml.etree.ElementTree
 
 MAX_SECONDS = {"release": 60.0, "tour": 120.0}
 MAX_CHARS, MAX_PHRASE_BYTES, MAX_TYPED, MAX_PICTURE_BYTES = 6000, 4800, 200, 8000000
@@ -39,6 +43,18 @@ MOVES = {"zoom": (("target",), ("scale",)), "wide": ((), ()), "highlight": (("ta
 PICTURE_MOVES = ("zoom", "wide", "highlight", "click", "next")
 SCREEN = ("url", "folder", "path", "pictures", "title", "width", "height", "dark", "moves")
 SIZES = {"width": (320, 1920, 1120), "height": (240, 1200, 500)}
+SCRIPT = ("title", "subtitle", "kind", "lang", "picture", "colors", "font", "audience", "logo", "scenes")
+COLORS = ("ground", "accent", "highlight")
+GROUND = ["#0f1626", "#233252"]  # film.css's --deep-a and --deep-b, which a script without a ground gets
+SVG = "{http://www.w3.org/2000/svg}"
+MAX_DRAWING_BYTES, MAX_FONT_BYTES = 300000, 2000000
+MAX_ELEMENTS, MAX_DEPTH, MAX_USES = 3000, 40, 100
+PART = re.compile(r"#[A-Za-z0-9_.:-]+")  # a browser decodes any other spelling its own way
+INSIDE = re.compile(r"\s*(#|data:image/(png|jpe?g|webp|gif)\b)", re.I)
+OUTSIDE = re.compile(r"@import|\\|image-set|\bsrc\(|\bimage\(|url\(\s*['\"]?(?!\s*['\"]?(#|data:image/(png|jpe?g|webp|gif)))", re.I)
+FONTS = {b"wOF2", b"wOFF", b"OTTO", b"\0\1\0\0", b"true"}
+LOGO = '"logo" is an SVG, PNG or JPEG file of at most 300 KB inside the repository you run this in'
+DRAWING = '"picture" is an SVG file drawn for the first frame, viewBox="0 0 640 360", at most 300 KB'
 LOCAL = re.compile(r"(localhost|([a-z0-9-]+\.)*localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.I)
 ONLY_HERE = "only an app on this computer can be filmed: http://localhost, *.localhost, 127.0.0.1 or [::1]"
 
@@ -91,6 +107,148 @@ def image_size(data):
             return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
         at += 2 + length
     return None
+
+
+def channels(colour):
+    return [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def contrast(one, other):
+    """The WCAG contrast of two #rrggbb colours, 1 to 21."""
+    def light(colour):
+        r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+                   for c in (v / 255 for v in channels(colour))]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    high, low = sorted((light(one), light(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def read_file(path, most):
+    """The file's bytes, or None when it cannot be read, is empty or is larger than `most`."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(most + 1)
+    except (OSError, ValueError):
+        return None
+    return data if 0 < len(data) <= most else None
+
+
+def drawing(path, what=DRAWING, frame=True):
+    """(the SVG's root element, None), or (None, why not): a still picture with nothing outside the file, nothing that
+    runs and nothing that takes the browser long. `frame`: it has the first frame's size."""
+    data = read_file(path, MAX_DRAWING_BYTES)
+    if data is None:
+        return None, "%s: this one cannot be read, is empty or is larger" % what
+    if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I) or b"\0" in data:
+        return None, "%s, in UTF-8, without a DOCTYPE" % what
+    if re.search(rb"<\?(?!xml\s)", data):  # a stylesheet's, which the parser drops and a browser applies
+        return None, "%s, without a <? line other than <?xml" % what
+    try:
+        root = xml.etree.ElementTree.fromstring(data)
+    except (xml.etree.ElementTree.ParseError, ValueError, LookupError, RecursionError) as error:
+        return None, "%s: this one is not well formed (%s)" % (what, words(str(error))[:80])
+    if root.tag != SVG + "svg" or frame and (
+            (root.get("viewBox") or "").replace(",", " ").split() != ["0", "0", "640", "360"]):
+        return None, '%s, with xmlns="http://www.w3.org/2000/svg"' % what
+    count, uses, holders, left = 0, [], set(), [(root, ())]
+    while left:  # not a recursion: the depth is the file's
+        node, above = left.pop()
+        count += 1
+        if count > MAX_ELEMENTS or len(above) > MAX_DEPTH:
+            return None, "%s, with at most %d elements, %d deep" % (what, MAX_ELEMENTS, MAX_DEPTH)
+        name = node.tag.rsplit("}", 1)[-1].lower() if isinstance(node.tag, str) else ""
+        shown = node.tag.rsplit("}", 1)[-1] if name else ""
+        if name in ("script", "foreignobject", "iframe", "set") or name.startswith("animate"):
+            return None, "%s, without <%s>: a still picture" % (what, shown)
+        if name == "style" and len(node):
+            return None, "%s: a <style> holds only text" % what
+        texts, styles = ([node.text or ""] if name == "style" else []), [node.get("style") or ""]
+        styles += texts
+        above += (node.get("id"),)
+        for key, value in node.attrib.items():
+            key = key.rsplit("}", 1)[-1].lower()
+            if key.startswith("on") or key == "href" and not INSIDE.match(value):
+                return None, '%s: "%s" is refused, only #ids and pictures in data:image (PNG, JPEG) are drawn' % (what, key[:40])
+            if key == "href" and name == "use":
+                if not PART.fullmatch(value):
+                    return None, '%s: a <use> names its part "#" then letters, digits, - _ . or :' % what
+                uses.append(value[1:])
+                holders.update(above)
+            texts.append(value)
+        for text in texts:
+            if OUTSIDE.search(text):
+                return None, "%s: an outside address or a CSS escape is refused, only #ids and pictures in data:image (PNG, JPEG) are drawn" % what
+        if any(re.search(r"\banimation\b|@keyframes", text, re.I) for text in styles):
+            return None, "%s, without an animation in its styles: a still picture" % what
+        left += [(child, above) for child in node]
+    if len(uses) > MAX_USES or holders.intersection(uses):
+        return None, "%s, with at most %d <use>, none of a part that holds a <use>" % (what, MAX_USES)
+    return root, None
+
+
+def in_repository(name, cwd):
+    """The real path of a file inside the repository, or None."""
+    root = repository(cwd)
+    if not root or not isinstance(name, str) or not name.strip() or "\0" in name:
+        return None
+    try:
+        real = os.path.realpath(os.path.join(cwd, name))
+        return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
+    except (OSError, ValueError):  # a name no file can have
+        return None
+
+
+def check_look(data, cwd, base):
+    """The first frame's picture, the company's colours, typeface and logo, and who the video is for."""
+    name = data.get("picture")
+    if not isinstance(name, str) or not name.strip() or "\0" in name:
+        yield 'the script needs "picture": %s' % DRAWING
+    else:
+        why = drawing(os.path.join(base, name))[1]
+        if why:
+            yield why
+    colors = data.get("colors", {})
+    if not isinstance(colors, dict):
+        yield '"colors" is an object: %s' % ", ".join(COLORS)
+        return
+    yield from unknown(colors, COLORS, "colors", "the colours")
+    ground = colors.get("ground", GROUND)
+    asked = (ground if isinstance(ground, list) else [None]) + [colors[k] for k in COLORS[1:] if k in colors]
+    if not isinstance(ground, list) or len(ground) != 2 \
+            or not all(isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in asked):
+        yield 'colors: "ground" is two colours, "accent" and "highlight" one each, all written #rrggbb'
+        return
+    for colour in ground:
+        if contrast(colour, "#ffffff") < 10:
+            yield 'colors: the ground %s is too light under a white title: take a darker one' % colour
+    for colour in ground if "highlight" in colors else []:
+        if contrast(colour, colors["highlight"]) < 3:
+            yield 'colors: the highlight %s does not show on the ground %s: take a lighter one' % (
+                colors["highlight"], colour)
+            break
+    if "accent" in colors and contrast(colors["accent"], "#ffffff") < 4.5:
+        yield 'colors: white text cannot be read on the accent %s: take a darker shade of it, and give this one as ' \
+              '"highlight"' % colors["accent"]
+    if "font" in data:
+        path = in_repository(data["font"], cwd)
+        if not path or (read_file(path, MAX_FONT_BYTES) or b"")[:4] not in FONTS:
+            yield '"font" is a WOFF2, WOFF, TTF or OTF file of at most 2 MB inside the repository you run this in'
+    audience = data.get("audience", "company")
+    if audience not in ("company", "public"):
+        yield '"audience" is "company" (the default) or "public"'
+    if "logo" in data:
+        path = in_repository(data["logo"], cwd)
+        if audience != "public":
+            yield 'a "logo" ends a video for people outside the company only: "audience": "public"'
+        elif not path:
+            yield LOGO
+        elif path.lower().endswith(".svg"):
+            why = drawing(path, LOGO, frame=False)[1]
+            if why:
+                yield why
+        elif not image_size(read_file(path, MAX_DRAWING_BYTES) or b""):
+            yield LOGO
 
 
 def number(value, least, most):
@@ -192,7 +350,10 @@ def check_screen(screen, phrases, at, cwd, base):
         yield "%s: %s" % (at, ONLY_HERE)
     if kind == "folder":
         folder, root = screen["folder"], repository(cwd)
-        real = os.path.realpath(os.path.join(cwd, folder)) if isinstance(folder, str) and "\0" not in folder else ""
+        try:
+            real = os.path.realpath(os.path.join(cwd, folder)) if isinstance(folder, str) else ""
+        except (OSError, ValueError):  # a name no folder can have
+            real = ""
         if not root or not (real == root or real.startswith(root + os.sep)):
             yield '%s: "folder" is a folder inside the repository you run this in' % at
         elif not os.path.isdir(real):
@@ -221,7 +382,7 @@ def check_pictures(pictures, at, base):
         try:
             with open(path, "rb") as f:
                 size = image_size(f.read(MAX_PICTURE_BYTES)) if os.path.getsize(path) <= MAX_PICTURE_BYTES else None
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a name no file can have
             size = None
         if not size or min(size) < 1:
             yield '%s: %s is not a PNG or JPEG file of at most 8 MB' % (at, json.dumps(name)[:80])
@@ -236,7 +397,7 @@ def problems(data, cwd, base):
     if not isinstance(data, dict):
         yield "the script is a JSON object: title, kind, lang, scenes"
         return
-    yield from unknown(data, ("title", "subtitle", "kind", "lang", "scenes"), "the script", "the script")
+    yield from unknown(data, SCRIPT, "the script", "the script")
     title = data.get("title")
     if not isinstance(title, str) or not title.strip():
         yield 'the script needs a "title"'
@@ -271,12 +432,21 @@ def problems(data, cwd, base):
             yield from check_draw(scene["draw"], at)
         else:
             yield from check_screen(scene["screen"], len(say), at, cwd, base)
+        if data.get("audience", "company") == "company" and isinstance(scene.get("draw"), dict) \
+                and scene["draw"].get("piece") == "closing":
+            yield '%s: a closing message is for people outside the company ("audience": "public"). End on the change ' \
+                  'itself: the video closes by itself' % at
+    yield from check_look(data, cwd, base)
     if total > MAX_CHARS:
         yield "the script says %d characters, over %d: shorten it" % (total, MAX_CHARS)
 
 
 def resolved(data, cwd, base):
     """The checked script with its phrases tidied and its files as full paths."""
+    data["picture"] = os.path.realpath(os.path.join(base, data["picture"]))
+    for name in ("font", "logo"):
+        if name in data:
+            data[name] = in_repository(data[name], cwd)
     for scene in data["scenes"]:
         scene["say"] = [words(p) for p in scene["say"]]
         screen = scene.get("screen")
