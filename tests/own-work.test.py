@@ -247,6 +247,151 @@ with open(os.path.join(mine, "before.txt"), "a") as f:
     f.write("written where no call was seen\n")
 check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="v21")[0])
 os.remove(os.path.join(mine, "before.txt"))
+
+# A pull that only moves HEAD along origin's default branch is no change of the session's, whoever ran it, in a checkout
+# that holds files from before (claude-plugins#337); a commit, a push or any other move of HEAD since the start is.
+PULLED = [0]
+
+
+def after_a_pull(change, pulled="git -C $d pull -q --ff-only", setup=None):
+    """What the record says of a checkout of main holding an untracked file, after a commit lands on origin's main and
+    `change` runs on it with its folder in a variable. `pulled` is run by nobody's call (another session)."""
+    PULLED[0] += 1
+    name, sid = "shared%d" % PULLED[0], "p%d" % PULLED[0]
+    shared = clone(name)
+    git(shared, "config", "user.name", "t")
+    git(shared, "config", "user.email", "t@t")
+    if setup:
+        setup(shared)
+    with open(os.path.join(shared, "before.txt"), "w") as f:
+        f.write("from before the session\n")
+    started(sid, shared)
+    git(seed, "fetch", "-q", "origin")
+    git(seed, "reset", "-q", "--hard", "origin/main")
+    with open(os.path.join(seed, "landed.txt"), "a") as f:
+        f.write("x\n")
+    git(seed, "add", "landed.txt")
+    git(seed, "commit", "-qm", "landed file %d" % PULLED[0])
+    git(seed, "push", "-q", "origin", "HEAD:main")
+    before = subprocess.run(["git", "-C", shared, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    subprocess.run(["/bin/sh", "-c", "d=%s; %s" % (shared, pulled)], check=True, capture_output=True)
+    bash("n=%s; d=../$n; %s" % (name, change), sid=sid, cwd=outside)
+    after = subprocess.run(["git", "-C", shared, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    check("HEAD moved in %s" % name, before != after)
+    return listed(sid=sid, cwd=shared)[0]
+
+
+found = after_a_pull("git -C $d log -1")
+check("another session's pull leaves it as it started", found.get("changed") is False, found)
+found = after_a_pull("git -C $d log -1", pulled="git -C $d fetch -q; git -C $d merge -q --ff-only origin/main")
+check("a fetch and a fast-forward merge leave it as it started", found.get("changed") is False, found)
+found = after_a_pull("git -C $d pull -q --ff-only", pulled="true")
+check("the session's own pull leaves it as it started", found.get("changed") is False, found)
+found = after_a_pull("git -C $d log -1; echo x > $d/r.txt")
+check("a write after a pull is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d commit -q --allow-empty -m mine")
+check("a commit after a pull is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d commit -q --allow-empty -m mine; git -C $d push -q origin HEAD:main")
+check("a commit pushed to main is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d commit -q --allow-empty -m mine; git -C $d push -q origin HEAD:main; "
+                     "git -C $d reset -q --hard HEAD~1; git -C $d pull -q --ff-only")
+check("a commit pushed to main, then pulled back, is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d push -q origin HEAD:pushed-after-a-pull")
+check("a push after a pull is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d checkout -q -B elsewhere origin/main", pulled="git -C $d fetch -q")
+check("a checkout of the new main is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d log -1", setup=lambda c: git(c, "config", "core.logAllRefUpdates", "false"),
+                     pulled="rm -rf $d/.git/logs; git -C $d pull -q --ff-only")
+check("a move no reflog tells is not claimed unchanged", "changed" not in found, found)
+for words in ("pull", "pull -q --ff-only origin main", "fetch -q origin; merge -q --ff-only origin/HEAD",
+              "fetch --all; merge -q refs/remotes/origin/main"):
+    found = after_a_pull("; ".join("git -C $d " + w for w in words.split("; ")), pulled="true")
+    check("only pulled: git %s" % words, found.get("changed") is False, found)
+
+
+def land_then(*args):
+    """A setup: a commit lands on origin's main, then git runs `args` in the checkout, a second before the start."""
+    def setup(shared):
+        git(seed, "fetch", "-q", "origin")
+        git(seed, "reset", "-q", "--hard", "origin/main")
+        git(seed, "commit", "-q", "--allow-empty", "-m", "landed before the start")
+        git(seed, "push", "-q", "origin", "HEAD:main")
+        git(shared, *args)
+        time.sleep(1.1)
+    return setup
+
+
+found = after_a_pull("git -C $d merge -q --ff-only origin/main", pulled="true", setup=land_then("fetch", "-q"))
+check("a merge of what was fetched before the start leaves it as it started", found.get("changed") is False, found)
+
+
+def push_before(shared):
+    git(shared, "commit", "-q", "--allow-empty", "-m", "mine, before the start")
+    git(shared, "push", "-q", "origin", "HEAD:main")
+    time.sleep(1.1)
+
+
+found = after_a_pull("git -C $d pull -q --ff-only", pulled="true", setup=push_before)
+check("a push to main before the start does not count against a pull after it", found.get("changed") is False, found)
+
+# A branch of the session's own, fast-forwarded into main and pushed, reads as fast-forwards in HEAD's reflog too: only
+# the name merged, and the reflog of origin's default branch, tell it from a pull.
+FEAT = ("git -C $d worktree add -q -b feat ../$n-feat; w=../$n-feat; git -C $w commit -q --allow-empty -m mine; ")
+PUSH = "; git -C $d push -q origin HEAD:main"
+for name, words in (
+        ("a local branch merged into main and pushed", FEAT + "git -C $d merge -q --ff-only feat" + PUSH),
+        ("a branch of origin merged into main and pushed", FEAT + "git -C $w push -q origin feat; git -C $d fetch -q; "
+         "git -C $d merge -q --ff-only origin/feat" + PUSH + " :feat"),
+        ("a branch of origin pulled into main and pushed", FEAT + "git -C $w push -q origin feat; "
+         "git -C $d pull -q --ff-only origin feat" + PUSH + " :feat"),
+        ("a branch pushed to main from its worktree, then merged from origin", FEAT +
+         "git -C $w push -q origin feat:main; git -C $d merge -q --ff-only origin/main"),
+        ("a local branch pulled into main, pushed by address and fetched", FEAT + "git -C $d pull -q --ff-only . feat; "
+         "git -C $d push -q ../origin.git HEAD:main; git -C $d fetch -q"),
+        ("a branch of origin pulled into main, pushed by address and fetched", FEAT + "git -C $w push -q origin feat; "
+         "git -C $d pull -q --ff-only origin feat; git -C $d push -q ../origin.git HEAD:main :feat; "
+         "git -C $d fetch -q --prune"),
+        ("a local branch pulled as main's upstream, pushed by address and fetched", FEAT +
+         "git -C $d branch -q -u feat; git -C $d pull -q --ff-only; sleep 1.1; "
+         "git -C $d push -q ../origin.git HEAD:main; git -C $d fetch -q origin"),
+        ("a local branch merged into main, pushed by address and fetched", FEAT + "git -C $d merge -q --ff-only feat; "
+         "git -C $d push -q $(git -C $d remote get-url origin) HEAD:main; git -C $d fetch -q")):
+    found = after_a_pull(words)
+    check("%s is not claimed unchanged" % name, "changed" not in found, found)
+found = after_a_pull("git -C $d status; rm $d/.git/logs/refs/remotes/origin/main")
+check("a pull with no reflog of origin's main is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull("git -C $d status; sed -i.bak '$d' $d/.git/logs/refs/remotes/origin/main",
+                     pulled="git -C $d pull -q --ff-only", setup=land_then("pull", "-q", "--ff-only"))
+check("a reflog of origin's main that is not current is not claimed unchanged", "changed" not in found, found)
+LAND = ("git -C ../seed pull -q --ff-only origin main; git -C ../seed -c user.name=t -c user.email=t@t commit -q "
+        "--allow-empty -m theirs; git -C ../seed push -q origin HEAD:main; ")
+UNTOLD = "git -C $w -c core.logAllRefUpdates=false "
+found = after_a_pull("git -C $d worktree add -q -b feat ../$n-feat; w=../$n-feat; " + UNTOLD + "pull -q origin main; "
+                     "git -C $w commit -q --allow-empty -m mine; " + UNTOLD + "push -q origin feat:main; " + LAND +
+                     "git -C $d pull -q --ff-only", pulled="true")
+check("a reflog of origin's main with a push left out is not claimed unchanged", "changed" not in found, found)
+
+# A signed commit in the pulled history: the signature program the checkout's config names never runs from the hook.
+signature = os.path.join(TMP, "signature-program-ran")
+verifier = os.path.join(TMP, "verifier.sh")
+with open(verifier, "w") as f:
+    f.write("#!/bin/sh\ntouch %s\necho 'gpg: checked' >&2\n" % signature)
+os.chmod(verifier, 0o755)
+
+
+def shows_signatures(shared):
+    git(shared, "config", "log.showSignature", "true")
+    git(shared, "config", "gpg.program", verifier)
+
+
+SIGNED = ("s=%s; c=$(printf 'tree %%s\\nparent %%s\\nauthor t <t@t> 1 +0000\\ncommitter t <t@t> 1 +0000\\n"
+          "gpgsig -----BEGIN PGP SIGNATURE-----\\n \\n x\\n -----END PGP SIGNATURE-----\\n\\nsigned\\n' "
+          "$(git -C $s rev-parse HEAD^{tree} HEAD) | git -C $s hash-object -t commit -w --stdin); "
+          "git -C $s push -q origin $c:main; git -C $d pull -q --ff-only; git -C $d log -1; test -e %s; rm %s"
+          % (seed, signature, signature))
+found = after_a_pull("git -C $d status", pulled=SIGNED, setup=shows_signatures)
+check("a pulled signed commit leaves it as it started, log.showSignature on", found.get("changed") is False, found)
+check("no signature program runs from the hook", not os.path.exists(signature))
 started("v22", mine, source="resume")
 bash("d=../other; git -C $d log -1", sid="v22")
 check("a record with no start of its own claims nothing", "changed" not in listed(sid="v22")[0])
