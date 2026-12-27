@@ -247,6 +247,57 @@ check("where: lacks, once", lines(by.get("once", {})) == [("db/migrations/1.down
 check("outermost: a column inside a reported table is not reported again",
       len(by.get("outermost", {}).get("findings", [])) == 4, out)
 
+# -- 1b engine 12: a transaction's statements, and the text of PL/pgSQL's EXECUTE -------------------------------------
+CONNAME = ["cmds", "AlterTableCmd", "def", "Constraint", "conname"]
+VALIDATE = {"match": N("AlterTableStmt", fields=[F(["cmds", "AlterTableCmd", "subtype"], **{"in": ["AT_ValidateConstraint"]})]),
+            "same": [[CONNAME, ["cmds", "AlterTableCmd", "name"]]]}
+NOT_VALID = [F(["cmds", "AlterTableCmd", "def", "Constraint", "skip_validation"], **{"in": [True]})]
+TOGETHER = dict(sql(N("AlterTableStmt", fields=NOT_VALID, also=[dict(VALIDATE, scope="transaction")])), engine=12)
+NEVER = dict(sql(N("AlterTableStmt", fields=NOT_VALID, unless=[dict(VALIDATE, scope="folder")])), engine=12)
+ADD = "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT VALID;\n"
+VAL = "ALTER TABLE t VALIDATE CONSTRAINT c;\n"
+DYN_ADD = "  EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (a > 0) NOT VALID', p, p || '_c');\n"
+DYN_VAL = "  EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT %I', p, p || '_c');\n"
+OTHER_VAL = "  EXECUTE 'ALTER TABLE ' || quote_ident(p) || ' VALIDATE CONSTRAINT ' || quote_ident(q);\n"
+DO = "DO $$\nDECLARE p text; q text;\nBEGIN\n%sEND $$;\n"
+CASES = {  # file text, line of TOGETHER's finding (or None), line of NEVER's
+    "one transaction": (ADD + VAL, 1, None),
+    "explicit transaction": ("BEGIN;\n" + ADD + VAL + "COMMIT;\n", 2, None),
+    "commit between": (ADD + "COMMIT;\n" + VAL, None, None),
+    "two transactions": ("BEGIN;\n" + ADD + "COMMIT;\nBEGIN;\n" + VAL + "COMMIT;\n", None, None),
+    "savepoint between": ("BEGIN;\n" + ADD + "SAVEPOINT s;\n" + VAL + "COMMIT;\n", 2, None),
+    "a statement no transaction takes": ("CREATE INDEX CONCURRENTLY i ON t (a);\n" + ADD + VAL, None, None),
+    "that statement, then a transaction": ("CREATE INDEX CONCURRENTLY i ON t (a);\nBEGIN;\n" + ADD + VAL + "COMMIT;\n", 3, None),
+    "a tool told to open none": ("-- +goose NO TRANSACTION\n" + ADD + VAL, None, None),
+    "never validated": (ADD, None, 1),
+    "validated in a comment": (ADD + "-- " + VAL, None, 1),
+    "another constraint validated": (ADD + VAL.replace(" c;", " d;"), None, 1),
+    "EXECUTE, one block": (DO % (DYN_ADD + DYN_VAL), 4, None),
+    "EXECUTE, a commit in the block": (DO % (DYN_ADD + "  COMMIT;\n" + DYN_VAL), None, None),
+    "EXECUTE, another name": (DO % (DYN_ADD + OTHER_VAL), None, None),
+    "EXECUTE, never validated": (DO % DYN_ADD, None, 4),
+    "EXECUTE of a constant": (DO % ("  EXECUTE '" + ADD.strip() + "';\n  EXECUTE '" + VAL.strip() + "';\n"), 4, None),
+    "a name known at run time validates any": (ADD + DO % OTHER_VAL, None, None),
+}
+for label, (text, together, never) in CASES.items():
+    top = repo(DB, {"db/1.sql": text})
+    out, by = results(top, [pattern(TOGETHER, "together", engine=12), pattern(NEVER, "never", engine=12)])
+    want = {"together": together, "never": never}
+    check("engine 12: " + label, all(lines(by.get(k, {})) == ([("db/1.sql", n)] if n else []) and by.get(k, {}).get("outcome")
+                                     == ("failed" if n else "passed") for k, n in want.items()), by or out)
+top = repo(DB, {"db/1.sql": ADD, "db/2.sql": VAL})
+out, by = results(top, [pattern(TOGETHER, "together", engine=12), pattern(NEVER, "never", engine=12)])
+check("engine 12: validated by a later file", [by.get(k, {}).get("outcome") for k in ("together", "never")] == ["passed"] * 2, out)
+DROPS = {"match": N("DropStmt", fields=[F(["removeType"], **{"in": ["OBJECT_INDEX"]})]), "scope": "earlier",
+         "same": [[["idxname"], ["objects", "List", "items", "String", "sval"]]]}
+UNDROPPED = dict(sql(N("IndexStmt", unless=[DROPS])), engine=12)
+top = repo(DB, {"db/1.sql": "DROP INDEX s.i;\nCREATE INDEX i ON t (a);\n", "db/2.sql": "CREATE INDEX i ON t (a);\nDROP INDEX i;\n"})
+out, by = results(top, [pattern(UNDROPPED, "undropped", engine=12)])
+check("engine 12: earlier reads the statements before, not after", lines(by.get("undropped", {})) == [("db/2.sql", 1)], out)
+top = repo(DB, {"db/1.sql": DO % DYN_ADD})
+out, by = results(top, [pattern(dict(NEVER, engine=9), "never")])
+check("engine 9: the text of an EXECUTE stays opaque", by.get("never", {}).get("outcome") == "passed", out)
+
 # -- 2 a rule outside the grammar runs nothing ----------------------------------------------------------------------
 BAD = {
     "regex key": sql(N("CreateStmt", fields=[F(["relation", "relname"], regex="^pg_")])),
@@ -260,6 +311,10 @@ BAD = {
     "list of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["t%d" % i for i in range(201)]})])),
     "text of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["x" * 201]})])),
     "null in a list": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": [None]})])),
+    "transaction scope of engine 9": dict(TOGETHER, engine=9),
+    "earlier scope of engine 9": sql(N("IndexStmt", unless=[DROPS])),
+    "transaction scope of an unless": dict(sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="transaction")])), engine=12),
+    "js rule of engine 12": {"engine": 12, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": {"jsx": {}}}},
     "bad scope": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="repo")])),
     "join without same": sql(N("CreatePolicyStmt", unless=[{"match": ENABLES["match"], "scope": "file"}])),
     "count with nothing": sql(N("IndexStmt", fields=[F(["indexParams"], count={})])),

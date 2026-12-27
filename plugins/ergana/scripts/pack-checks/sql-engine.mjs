@@ -25,9 +25,12 @@
 // or plpgsql, stmts are the body's SQL statements, or libpg_query's PLpgSQL_function tree, each of whose PLpgSQL_expr
 // gets `stmts`, its SQL parsed; `parsed` is false when a part of the body could not be parsed or bodies nest deeper
 // than MAX_BODY_DEPTH. In any other language the body is opaque text: parsed false, no stmts.
+// For a rule of engine 12, a PLpgSQL_stmt_dynexecute whose text is a string, format('...', ...) or pieces joined by ||
+// gets `executed`, that text parsed: each piece only known at run time is a name of its own (HOLE), the same for the same
+// expression. A text that does not parse stays opaque, and so does a variable's.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
-//   rule  {engine: 9, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
+//   rule  {engine: 9|12, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
 //   E     ".sql" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" | ".vue" | ".py" | ".go" | ".java" | ".kt" | ".kts"
 //         | ".rb" | ".php" | ".cs"  (a code file: its SQL strings)
 //   R     {node: Q, outermost?: bool, once?: bool}
@@ -46,7 +49,10 @@
 //                                         of the other's is one of this node's (differs: in has only)
 //   J     {match: Q, scope: "file"|"folder", same: [[K, K]], differs?: [[K, K]]}   another node of the file, or of
 //                                         any .sql file of the folder, the same way (also: one at least; unless:
-//                                         none; differs: in also only)
+//                                         none; differs: in also only). A name known at run time only equals, in
+//                                         an unless, any name; in an also, the same expression's
+//         scope "earlier" (engine 12): of an earlier statement of the file; "transaction" (engine 12, also only): of
+//         the file, run in the same transaction (places())
 //   K     [step...]: a field name or node type walked into, a list on the way walked item by item; or an integer i,
 //         the item at position i of a list there (0 the first, -1 the last; none when the list is shorter, nothing
 //         on a value that is not a list)
@@ -69,6 +75,7 @@
 // counts as checked; the answer's stderr then says "skipped: N file(s) the parser cannot read", N counting too the
 // folder's .sql files a join over the folder could not read.
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,6 +193,7 @@ const readable = (p) => p.endsWith(".sql") || CODE_FILE.test(p);
 let parsed = new Map();
 // Whether the file being read holds SQL the parser refuses: a function body, or a string that starts like a statement.
 let partial = false;
+let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
 const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
 // those of its SQL strings (sql-strings.mjs); a code file its own parser cannot read counts as unparsed, like a .sql
@@ -525,6 +533,13 @@ function plpgsql(func, first, lines) {
     const [type, obj] = w;
     const at = typeof obj.lineno === "number" && obj.lineno > 0 ? first + obj.lineno - 1 : line;
     lines.set(obj, at);
+    if (executes && type === "PLpgSQL_stmt_dynexecute") {
+      const stmts = executed(obj.query && obj.query.PLpgSQL_expr);
+      if (stmts) {
+        obj.executed = stmts;
+        for (const r of stmts) place(r.stmt, 0, at, lines, null);
+      }
+    }
     if (type === "PLpgSQL_expr" && typeof obj.query === "string") {
       const stmts = expression(obj.query, obj.parseMode);
       if (!stmts) ok = false;
@@ -537,6 +552,43 @@ function plpgsql(func, first, lines) {
     for (const item of Object.values(obj)) stack.push([item, at]);
   }
   return ok;
+}
+
+const HOLE = "ergana_hole_";
+// A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written.
+const hole = (node) => HOLE + createHash("sha256")
+  .update(JSON.stringify(node, (k, v) => (k === "location" ? undefined : v)) || "").digest("hex").slice(0, 8);
+
+// The statements an EXECUTE's text holds, or null when the text cannot be told or parsed.
+function executed(expr) {
+  const stmts = expr && typeof expr.query === "string" ? expression(expr.query, expr.parseMode) : null;
+  const target = stmts && stmts.length === 1 && at(stmts[0], ["stmt", "SelectStmt", "targetList", 0, "ResTarget", "val"])[0];
+  const text = target ? sqlText(target) : null;
+  return text === null || !/\s/.test(text.trim()) ? null : parseSql(text);
+}
+
+function sqlText(node) {
+  const w = wrapper(node);
+  if (!w) return "";
+  const [type, obj] = w;
+  if (type === "A_Const") return obj.sval ? obj.sval.sval || "" : "";
+  if (type === "TypeCast") return sqlText(obj.arg);
+  if (type === "A_Expr" && scalars(at(obj, ["name", "String", "sval"])).join() === "||") return sqlText(obj.lexpr) + sqlText(obj.rexpr);
+  const name = type === "FuncCall" ? scalars(at(obj, ["funcname", -1, "String", "sval"]))[0] : "";
+  if (name === "quote_literal" || name === "quote_nullable") return "''";
+  const [format, ...args] = obj.args || [];
+  if (name !== "format" || !at(format, ["A_Const", "sval"]).length) return hole(node);
+  let next = 0;
+  return sqlText(format).replace(/%(?:(\d+)\$)?-?\d*([sIL%])/g, (_, position, kind) => {
+    if (kind === "%") return "%";
+    if (position) next = Number(position) - 1;
+    const arg = args[next++];
+    // a constant argument is its own text, a name quoted
+    const known = arg && at(arg, ["A_Const", "sval", "sval"])[0];
+    if (kind === "L") return "''";
+    if (typeof known !== "string") return hole(arg);
+    return kind === "I" ? '"' + known.replaceAll('"', '""') + '"' : known;
+  });
 }
 
 // A PL/pgSQL expression as SQL: a whole statement (mode 0), an expression (2), an assignment's value (3 to 5).
@@ -596,15 +648,42 @@ function field(f) {
   };
 }
 
-// True when, for each pair of paths, the other node holds at its path a value this one holds at its own.
-function shares(pairs, mine, other) {
+// True when, for each pair of paths, the other node holds at its path a value this one holds at its own; with `loose`, a
+// name known at run time only is any name.
+const unknown = (v) => typeof v === "string" && v.includes(HOLE);
+function shares(pairs, mine, other, loose = false) {
   return pairs.every(([a, b]) => {
     const left = new Set(scalars(at(mine, a)));
     return scalars(at(other, b)).some((v) => {
       spend();
-      return left.has(v);
+      return left.has(v) || (loose && left.size > 0 && (unknown(v) || [...left].some(unknown)));
     });
   });
+}
+
+// Where each node of a file runs: its statement's position (at) and its transaction (run), as numbers; the transaction
+// is null for a block that commits by itself. A file is one
+// transaction, as most migration tools run it, but for its own BEGIN and COMMIT; one that holds a statement PostgreSQL
+// refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside them.
+const APART = [["IndexStmt", "concurrent"], ["DropStmt", "concurrent"], ["VacuumStmt", "is_vacuumcmd"]];
+const NO_TRANSACTION = /^\s*--.*\b(?:no[ _-]?transaction|transaction\s*[:=]\s*(?:false|off|none))\b/im;
+function places(f) {
+  if (f.places) return f.places;
+  const kind = (raw) => (raw.stmt.TransactionStmt ? raw.stmt.TransactionStmt.kind || "TRANS_STMT_BEGIN" : "");
+  const alone = NO_TRANSACTION.test(f.text) || f.roots.some(({ stmt }) => APART.some(([t, flag]) => stmt[t] && stmt[t][flag]));
+  f.places = new Map();
+  let n = 0;
+  let open = false;
+  for (const [at, raw] of f.roots.entries()) {
+    const k = kind(raw);
+    const edge = /_(BEGIN|START|COMMIT|ROLLBACK|PREPARE)$/.test(k);
+    if (edge || (alone && !open)) n++;
+    if (edge) open = /_(BEGIN|START)$/.test(k);
+    const inside = [...nodes(raw.stmt)];
+    const run = inside.some(([t]) => t === "PLpgSQL_stmt_commit") ? null : n;
+    for (const [, o] of inside) f.places.set(o, { at, run });
+  }
+  return f.places;
 }
 
 // True when, for each pair of paths, both nodes hold a value there and none the other holds is one this one holds.
@@ -655,8 +734,15 @@ function joins(list, want) {
       return cache.get(f);
     };
     return (obj, f) => {
-      for (const other of j.scope === "file" ? [f] : folderFiles()) {
-        for (const o of hits(other)) if (o !== obj && shares(j.same, obj, o) && differs(diff, obj, o)) return want;
+      const reaches = (o) => {
+        if (j.scope === "file" || j.scope === "folder") return true;
+        const [mine, its] = [places(f).get(obj), places(f).get(o)];
+        return j.scope === "earlier" ? its.at < mine.at : mine.run !== null && its.run === mine.run;
+      };
+      for (const other of j.scope === "folder" ? folderFiles() : [f]) {
+        for (const o of hits(other)) {
+          if (o !== obj && reaches(o) && shares(j.same, obj, o, !want) && differs(diff, obj, o)) return want;
+        }
       }
       // none found: unknown for `unless` when a .sql file of the folder could not be read
       return !want && !(j.scope === "folder" && unread.size);
@@ -838,6 +924,7 @@ function check(input, files) {
   all = null;
   unread = new Set();
   pushedCode = [];
+  executes = Boolean(input && input.rule && input.rule.engine === 12);
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
     return { code: 2, out: "", err: "no file given" };
   }

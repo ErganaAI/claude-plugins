@@ -239,7 +239,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 11 is engine 7 plus descendant on a JSX element (an element written between its tags, at any depth) and
 #: calls_only on a JSX attribute (an inline function that only calls listed names): pattern-engine.mjs's descends()
 #: and callsOnly().
-ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -462,7 +462,7 @@ def _node_ok(q, lang, d, eng):
     if lang == "css":
         return op == "at" and _at_ok(a)
     if lang == "sql":
-        return op == "node" and _sql_node_ok(a, d + 1)
+        return op == "node" and _sql_node_ok(a, d + 1, eng)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -587,12 +587,12 @@ def _sql_same_ok(v):
     return _list(v, lambda p: isinstance(p, list) and len(p) == 2 and all(_sql_path(x) for x in p)) and len(v) <= 4
 
 
-def _sql_node_ok(n, d):
+def _sql_node_ok(n, d, eng):
     """The node block of the SQL language: a parse node's type, its fields, and nodes inside it or beside it."""
     if d > MAX_RULE_DEPTH or not _shape(n, ("type",), ("fields", "has", "lacks", "also", "unless")) \
             or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
         return False
-    q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
+    q = lambda x: _node_ok(x, "sql", d + 1, eng)  # noqa: E731
     # a folder join only outside any negation: a .sql file of the folder the parser cannot read makes it unknown,
     # which a negation would turn into a finding
     outer = _SQL_NEGATED[0]
@@ -601,11 +601,13 @@ def _sql_node_ok(n, d):
     pairs = lambda x: ("differs" not in x or (not _SQL_NEGATED[0] and _sql_same_ok(x["differs"]))) \
         and ("same" not in x or _sql_same_ok(x["same"]))  # noqa: E731
     inner = lambda h: _shape(h, ("match",), ("same", "differs")) and pairs(h) and q(h["match"])  # noqa: E731
-    beside = lambda j: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in ("file", "folder") \
-        and (j["scope"] == "file" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
+    beside = lambda j, scopes: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in scopes \
+        and (j["scope"] != "folder" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
+    scopes = ("file", "folder") + (("earlier",) if eng >= 12 else ())
+    also = lambda j: beside(j, scopes + (("transaction",) if eng >= 12 else ()))  # noqa: E731
+    parts = {"has": inner, "lacks": inner, "also": also, "unless": lambda j: beside(j, scopes)}
     return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
-        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], inner if k in ("has", "lacks") else beside))
-                for k in ("has", "lacks", "also", "unless"))
+        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], parts[k])) for k in parts)
 
 
 #: How many negations (lacks, unless, not) surround the SQL node being checked: `differs` needs none.
@@ -654,7 +656,7 @@ def _file_ok(p, lang, d, eng):
 
 def pattern_ok(rule):
     """A rule of engines 1 to 5's closed grammar (language js), engine 1's or 10's (language python), or of engine 6's
-    (css), 8's (vue) or 9's (sql), within its limits; anything else is never run."""
+    (css), 8's (vue) 9's or 12's (sql), within its limits; anything else is never run."""
     global VALUES
     VALUES = None
     try:
@@ -671,7 +673,7 @@ def pattern_ok(rule):
         return False
     if (lang == "vue") != (eng == 8):  # engine 8 is the vue engine, and the only one
         return False
-    if (lang == "sql") != (eng == 9):  # engine 9 is the SQL engine, and the only one
+    if (lang == "sql") != (eng in (9, 12)):  # the SQL engine: 12 adds order, transactions, EXECUTE's text
         return False
     if eng == 10 and lang != "python":  # engine 10 is the Python engine, and the only one for Python beyond engine 1
         return False
