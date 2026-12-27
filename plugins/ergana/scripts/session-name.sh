@@ -20,10 +20,9 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 transcript=$(printf '%s' "$input" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' | head -n 1)
 [ -n "$id" ] && [ -f "$transcript" ] || exit 0
 
-# The latest value of a transcript entry's string field (JSON-escaped), empty when none.
+# The latest value of a title field (JSON-escaped) among the titles read, empty when none.
 latest() {
-  grep -o "\"$1\":\"\\([^\"\\\\]\\|\\\\.\\)*\"" "$transcript" 2>/dev/null | tail -n 1 |
-    sed "s/^\"$1\":\"//; s/\"\$//"
+  printf '%s\n' "$titles" | sed -n "s/^\"$1\":\"\(.*\)\"\$/\1/p" | tail -n 1
 }
 
 # The declared parts of one kind (prefix or suffix), concatenated in file-name order. A part is the
@@ -48,8 +47,14 @@ pre=$(parts prefix; printf x); pre=${pre%x}
 suf=$(parts suffix; printf x); suf=${suf%x}
 
 now=$(wc -c <"$transcript" | tr -d ' ')
-ai=$(latest aiTitle)
-cur=$(latest customTitle)
+# Both titles in one read, from the end of the file: a long session's transcript is hundreds of MB, and reading it all
+# takes longer than the hook's timeout. More is read only while one of them is missing.
+for end in 4000000 64000000 "$now"; do
+  titles=$(tail -c "$end" "$transcript" 2>/dev/null | grep -o '"\(aiTitle\|customTitle\)":"\([^"\\]\|\\.\)*"')
+  ai=$(latest aiTitle)
+  cur=$(latest customTitle)
+  if { [ -n "$ai" ] && [ -n "$cur" ]; } || [ "$end" -ge "$now" ]; then break; fi
+done
 
 dir="$CLAUDE_PLUGIN_DATA/session-names"
 file="$dir/$id"

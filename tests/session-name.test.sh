@@ -133,4 +133,16 @@ reset; mkdir -p "$CLAUDE_PLUGIN_DATA/session-names"; printf 'ergana\nNew\nNew\nO
 ai 'New'; custom 'New'; custom 'Old'
 check o "$(title "$(prompt)")" 'New'
 
+# (p) a long session: the title is found at the end of the file, and still found when it is far from the end
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Old name'; head -c 5000000 /dev/zero | tr '\0' 'x' >>"$tr"; echo >>"$tr"
+check p-far "$(title "$(prompt)")" 'F3 · Old name'
+custom 'F3 · Old name'; ai 'New name'
+check p-end "$(title "$(prompt)")" 'F3 · New name'
+# the end alone is read when the title is there: each read of the file is a tail, recorded here
+mkdir -p "$tmp/bin"; real=$(command -v tail)
+printf '#!/bin/sh\ncase "$*" in *"%s"*) echo "$2" >>"%s" ;; esac\nexec "%s" "$@"\n' "$tr" "$tmp/reads" "$real" >"$tmp/bin/tail"
+chmod +x "$tmp/bin/tail"; custom 'F3 · New name'
+PATH="$tmp/bin:$PATH" prompt >/dev/null
+check p-reads "$(sort -u "$tmp/reads" | tr '\n' '|')" '4000000|'
+
 exit $failed
