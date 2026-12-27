@@ -1834,7 +1834,7 @@ NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-uniqu
                    "adding-field-with-default")
 MAY_EXIST_RULES = NEW_TABLE_RULES[:2]
 #: The third element of a span, and the rules it is for; a span without one is for all NEW_TABLE_RULES.
-SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES}
+SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES, "attach": ("constraint-missing-not-valid",)}
 #: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
 #: the checks that follow. Past it an index keeps its alert. With less than PARENTS_LEAST left the project is not read:
 #: the engine's run is then cut so short that a large pushed file would lose the answer on its own new tables.
@@ -1846,11 +1846,13 @@ MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 def new_table_spans(found, top, folder, deadline):
     """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
     or proves empty, [first, last line, "exists"] when it may have existed before, and [first, last line, "index"] of a
-    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned), asked only for the files of INDEX_RULE findings
+    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned)
+    or "attach" of a foreign key its partitions already have, validated; asked only for the files of MAY_EXIST_RULES findings
     and of the other NEW_TABLE_RULES findings that hold a CREATE ... TABLE or a NOT NULL.
     Empty when the engine fails or runs out of time: every finding then stays."""
     files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
-    indexed = {f["file"] for f in found if f.get("rule_id") == INDEX_RULE and f.get("file")}
+    # the rules whose finding the project's other files may prove false
+    indexed = {f["file"] for f in found if f.get("rule_id") in MAY_EXIST_RULES and f.get("file")}
     wanted = []
     for f in files:
         try:

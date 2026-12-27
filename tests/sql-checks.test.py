@@ -269,6 +269,7 @@ CASES = {  # file text, line of TOGETHER's finding (or None), line of NEVER's
     "a statement no transaction takes": ("CREATE INDEX CONCURRENTLY i ON t (a);\n" + ADD + VAL, None, None),
     "that statement, then a transaction": ("CREATE INDEX CONCURRENTLY i ON t (a);\nBEGIN;\n" + ADD + VAL + "COMMIT;\n", 3, None),
     "a tool told to open none": ("-- +goose NO TRANSACTION\n" + ADD + VAL, None, None),
+    "another tool told to open none": ("-- postgres-migrations disable-transaction\n" + ADD + VAL, None, None),
     "never validated": (ADD, None, 1),
     "validated in a comment": (ADD + "-- " + VAL, None, 1),
     "another constraint validated": (ADD + VAL.replace(" c;", " d;"), None, 1),
@@ -294,6 +295,12 @@ UNDROPPED = dict(sql(N("IndexStmt", unless=[DROPS])), engine=12)
 top = repo(DB, {"db/1.sql": "DROP INDEX s.i;\nCREATE INDEX i ON t (a);\n", "db/2.sql": "CREATE INDEX i ON t (a);\nDROP INDEX i;\n"})
 out, by = results(top, [pattern(UNDROPPED, "undropped", engine=12)])
 check("engine 12: earlier reads the statements before, not after", lines(by.get("undropped", {})) == [("db/2.sql", 1)], out)
+CHECKED = dict(sql(N("IndexStmt", unless=[{"match": N("A_Const"), "scope": "folder", "same": [[["idxname"], ["sval", "sval"]]]}])), engine=12)
+READS = "SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('%s') AND NOT indisvalid;\n"
+for text, want in (('public."I_idx"', []), ('"I_idx"', []), ("I_idx", []), ("I_idx2", [("db/1.sql", 1)]), ("x I_idx", [("db/1.sql", 1)])):
+    top = repo(DB, {"db/1.sql": 'CREATE INDEX "I_idx" ON t (a);\n', "db/2.sql": READS % text})
+    out, by = results(top, [pattern(CHECKED, "checked", engine=12)])
+    check("engine 12: the literal '%s' %s the index I_idx" % (text, "is not" if want else "names"), lines(by.get("checked", {})) == want, out)
 top = repo(DB, {"db/1.sql": DO % DYN_ADD})
 out, by = results(top, [pattern(dict(NEVER, engine=9), "never")])
 check("engine 9: the text of an EXECUTE stays opaque", by.get("never", {}).get("outcome") == "passed", out)
@@ -896,7 +903,7 @@ NEW = [
     ("temp.sql", "CREATE TEMP TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n", [2], "a temporary table is new"),
     ("ctas.sql", "CREATE TABLE t AS SELECT * FROM big;\nCREATE INDEX i ON t (b);\nCREATE TABLE IF NOT EXISTS u AS SELECT 1 AS b;\n"
      "CREATE INDEX j ON u (b);\nCREATE MATERIALIZED VIEW v AS SELECT 1 AS b;\nCREATE INDEX k ON v (b);\n",
-     [2, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too; a view is not"),
+     [2, 6, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too, and a materialized view"),
     ("filled.sql", "CREATE TABLE t (id bigint, b bigint);\nINSERT INTO t SELECT id, b FROM big;\nCREATE INDEX i ON t (b);\n"
      "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (b) REFERENCES big (id);\n", [3, 4],
      "filled by INSERT ... SELECT before the index: still new, no live writer"),
@@ -1083,6 +1090,8 @@ def parent_spans(files, asked=None, limits=None, seconds=60):
 
 IDX = "CREATE INDEX i ON t (b);\n"
 PARENT = "CREATE TABLE t (id bigint, b bigint) PARTITION BY RANGE (id);\n"
+FK = "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES u (id);\n"
+VALID = "ALTER TABLE t1 VALIDATE CONSTRAINT k;\n"
 for why, files, want in [
     ("ON ONLY, with nothing else known", {"p/i.sql": "CREATE INDEX i ON ONLY t (b);\n"}, [[1, 1, "index"]]),
     ("no proof: the alert stays", {"p/i.sql": IDX}, []),
@@ -1136,6 +1145,13 @@ for why, files, want in [
      "p/b.sql": "ALTER MATERIALIZED VIEW s.t SET SCHEMA public;\n"}, []),
     ("a column renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE u RENAME COLUMN c TO t;\n"}, [[1, 1, "index"]]),
     ("a proof found only in a test fixture", {"p/i.sql": IDX, "p/tests/fixtures/x.sql": PARENT}, []),
+    ("a foreign key its partitions have, validated", {"p/i.sql": FK, "p/a.sql": VALID}, [[1, 1, "attach"]]),
+    ("a foreign key its partitions have, validated by EXECUTE", {"p/i.sql": FK,
+     "p/a.sql": "DO $$ DECLARE p text; BEGIN EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT k', p); END $$;\n"}, [[1, 1, "attach"]]),
+    ("a foreign key validated under another name", {"p/i.sql": FK, "p/a.sql": VALID.replace(" k;", " k2;")}, []),
+    ("a foreign key validated on the same table", {"p/i.sql": FK, "p/a.sql": VALID.replace(" t1 ", " t ")}, []),
+    ("a check validated on another table", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT k CHECK (b > 0);\n", "p/a.sql": VALID}, []),
+    ("a foreign key beside a check that scans", {"p/i.sql": FK.replace(";", ", ADD CHECK (b > 0);"), "p/a.sql": VALID}, []),
     ("a proof found only in a __tests__ folder", {"p/i.sql": IDX, "p/src/__tests__/x.sql": PARENT}, []),
 ]:
     got = parent_spans(files, ["p/i.sql"])

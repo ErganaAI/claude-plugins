@@ -50,7 +50,9 @@
 //   J     {match: Q, scope: "file"|"folder", same: [[K, K]], differs?: [[K, K]]}   another node of the file, or of
 //                                         any .sql file of the folder, the same way (also: one at least; unless:
 //                                         none; differs: in also only). A name known at run time only equals, in
-//                                         an unless, any name; in an also, the same expression's
+//                                         an unless, any name; in an also, the same expression's. In a rule of
+//                                         engine 12, a string literal ('s."I"', as ::regclass takes it) also equals
+//                                         the last name it writes (I)
 //         scope "earlier" (engine 12): of an earlier statement of the file; "transaction" (engine 12, also only): of
 //         the file, run in the same transaction (places())
 //   K     [step...]: a field name or node type walked into, a list on the way walked item by item; or an integer i,
@@ -650,11 +652,16 @@ function field(f) {
 
 // True when, for each pair of paths, the other node holds at its path a value this one holds at its own; with `loose`, a
 // name known at run time only is any name.
+const written = (v) => (typeof v === "string" ? /^(?:"[^"]+"\.|[\w$]+\.)?(?:"([^"]+)"|([\w$]+))$/.exec(v) : null);
 const unknown = (v) => typeof v === "string" && v.includes(HOLE);
 function shares(pairs, mine, other, loose = false) {
   return pairs.every(([a, b]) => {
     const left = new Set(scalars(at(mine, a)));
-    return scalars(at(other, b)).some((v) => {
+    const values = scalars(at(other, b));
+    if (executes && b.slice(-2).join() === "sval,sval") {
+      for (const name of values.map(written)) if (name) values.push(name[1] || name[2]);
+    }
+    return values.some((v) => {
       spend();
       return left.has(v) || (loose && left.size > 0 && (unknown(v) || [...left].some(unknown)));
     });
@@ -666,7 +673,7 @@ function shares(pairs, mine, other, loose = false) {
 // transaction, as most migration tools run it, but for its own BEGIN and COMMIT; one that holds a statement PostgreSQL
 // refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside them.
 const APART = [["IndexStmt", "concurrent"], ["DropStmt", "concurrent"], ["VacuumStmt", "is_vacuumcmd"]];
-const NO_TRANSACTION = /^\s*--.*\b(?:no[ _-]?transaction|transaction\s*[:=]\s*(?:false|off|none))\b/im;
+const NO_TRANSACTION = /^\s*--.*\b(?:(?:no|disable)[ _-]?transaction|transaction\s*[:=]\s*(?:false|off|none)|txmode\s+none)\b/im;
 function places(f) {
   if (f.places) return f.places;
   const kind = (raw) => (raw.stmt.TransactionStmt ? raw.stmt.TransactionStmt.kind || "TRANS_STMT_BEGIN" : "");
@@ -981,7 +988,7 @@ function provesEmpty(s) {
 // The line spans of a .sql file's statements on a table the file itself created before them, so empty and not yet
 // written by anyone but this file, or proves empty: CREATE INDEX and ALTER TABLE, for pack-checks.py, which drops
 // Squawk's NEW_TABLE_RULES findings there. A table is new after
-// CREATE TABLE (temporary, a partition, AS SELECT); DROP, a RENAME from or onto its name, SET SCHEMA, SET search_path
+// CREATE TABLE (temporary, a partition, AS SELECT) or CREATE MATERIALIZED VIEW; DROP, a RENAME from or onto its name, SET SCHEMA, SET search_path
 // (for unqualified names) and, for every table, a schema renamed or a set_config() of search_path end that. So does another table that becomes its partition or child (ATTACH PARTITION, INHERIT), or one of its
 // descendants': altering it then alters that table too, and its rows. Names match exactly as PostgreSQL
 // folds them: schema-qualified on one side only is not the same table; the bare name is enough to end newness. Squawk's findings carry a line, so a span that
@@ -999,7 +1006,10 @@ function provesEmpty(s) {
 // true), pack-checks.py's MAY_EXIST_RULES, and as old for the others.
 // A third element "index" marks the span of a CREATE INDEX that PostgreSQL cannot build CONCURRENTLY, whatever the table
 // holds: ON ONLY, or on a table of `parents` (partitionedTables). Only require-concurrent-index-creation is false there.
-function newTableSpans(f, parents) {
+// A third element "attach" marks an ALTER TABLE whose every constraint added without NOT VALID is a foreign key the
+// project validates under that name on other tables (validatedOn), as PostgreSQL 17 and older want it: each partition
+// first, then the partitioned table, which scans nothing. Only constraint-missing-not-valid is false there.
+function newTableSpans(f, parents, validated = new Map()) {
   const made = new Map(); // table: "created", "exists" (perhaps before the file) or "proven" empty
   const key = tableKey;
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
@@ -1044,8 +1054,8 @@ function newTableSpans(f, parents) {
     if (type === "CreateStmt") {
       create(s.relation, s);
       for (const { RangeVar: parent } of s.inhRelations || []) link(s.relation.relname, parent.relname);
-    } else if (type === "CreateTableAsStmt" && s.objtype === "OBJECT_TABLE") create(s.into && s.into.rel, s);
-    else if (type === "DropStmt" && s.removeType === "OBJECT_TABLE") {
+    } else if (type === "CreateTableAsStmt") create(s.into && s.into.rel, s);
+    else if (type === "DropStmt" && ["OBJECT_TABLE", "OBJECT_MATVIEW"].includes(s.removeType)) {
       for (const o of s.objects || []) {
         end(((o.List && o.List.items) || []).map((i) => i.String && i.String.sval).pop());
       }
@@ -1075,8 +1085,14 @@ function newTableSpans(f, parents) {
         for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
       }
       const index = type === "IndexStmt";
+      const added = (s.cmds || []).flatMap(({ AlterTableCmd: c }) => (c && c.subtype === "AT_AddConstraint" && c.def.Constraint
+        && !c.def.Constraint.skip_validation ? [c.def.Constraint] : []));
+      const attach = added.length > 0 && added.every((c) => {
+        const on = c.contype === "CONSTR_FOREIGN" && validated.get(c.conname);
+        return Boolean(on) && !on.has(s.relation.relname);
+      });
       const parent = index && (!s.relation.inh || (parents.has(table) && !(setsPath(f) && !s.relation.schemaname)));
-      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table), exists: made.get(table) === "exists", index, parent });
+      seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table), exists: made.get(table) === "exists", index, parent, attach });
     }
   }
   const alone = (list, others) => list.map((x) => x.span)
@@ -1089,7 +1105,31 @@ function newTableSpans(f, parents) {
       .map((x) => [...x, "exists"]),
     ...alone(seen.filter((x) => x.parent && !x.empty), seen.filter((x) => x.index && !x.parent && !x.empty))
       .map((x) => [...x, "index"]),
+    ...alone(seen.filter((x) => x.attach && !x.empty), seen.filter((x) => !x.attach && !x.empty)).map((x) => [...x, "attach"]),
   ];
+}
+
+// The constraints of the project's .sql files a VALIDATE CONSTRAINT names, each with the tables it is on (a table known at
+// run time only is a name of its own), read only when a pushed file adds a named foreign key without NOT VALID.
+function validatedOn(pushed, ends) {
+  const found = new Map();
+  const names = pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => ((stmt.AlterTableStmt && stmt.AlterTableStmt.cmds) || [])
+    .map(({ AlterTableCmd: c }) => c && c.def && c.def.Constraint).filter((c) => c && c.contype === "CONSTR_FOREIGN" && c.conname)
+    .map((c) => c.conname)));
+  for (const real of names.length ? sqlPaths() : []) {
+    if (Date.now() >= ends) return new Map();
+    if (segments(real).some((d) => TEST_FOLDERS.has(d.toLowerCase()))) continue;
+    const text = reads.read(real, readable);
+    if (!text || !/\bvalidate\s+constraint\b/i.test(text) || !names.some((n) => text.includes(n))) continue;
+    const f = info(real);
+    for (const { stmt } of f ? f.roots : []) for (const [type, s] of nodes(stmt)) {
+      if (type !== "AlterTableStmt") continue;
+      for (const { AlterTableCmd: c } of s.cmds || []) {
+        if (c && c.subtype === "AT_ValidateConstraint") found.set(c.name, (found.get(c.name) || new Set()).add(s.relation.relname));
+      }
+    }
+  }
+  return found;
 }
 
 const tableKey = (schema, name) => JSON.stringify([schema || "", name]);
@@ -1176,18 +1216,19 @@ try {
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
   // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>, "seconds": n}: stdout
   // {file: [[first line, last line]...]} for each .sql file of the folder that parses and has statements newTableSpans
-  // names. With a project, a second line answers again with the parents its .sql files prove partitioned, read for at most
+  // names. With a project, a second line answers again with the parents its .sql files prove partitioned and the constraints they validate, read for at most
   // `seconds`; the first stands when that fails or runs out of time. Exit 0.
   const read = new Map();
-  const answer = (parents) => {
+  const answer = (parents, validated) => {
     const spans = {};
     for (const [file, f] of read) {
-      const found = newTableSpans(f, parents);
+      const found = newTableSpans(f, parents, validated);
       if (found.length) spans[file] = found;
     }
     fs.writeSync(1, JSON.stringify(spans) + "\n");
   };
   try {
+    executes = true; // validatedOn() reads a partition's VALIDATE run by EXECUTE
     enter(input.folder);
     for (const file of input.new_tables) {
       const real = typeof file === "string" ? realOrNull(path.resolve(input.folder, file)) : null;
@@ -1198,7 +1239,9 @@ if (input && Array.isArray(input.new_tables) && typeof input.folder === "string"
     answer(new Set());
     if (typeof input.project === "string") {
       enter(input.project);
-      answer(partitionedTables([...read.values()], Date.now() + 1000 * (Number(input.seconds) || 0)));
+      const ends = Date.now() + 1000 * (Number(input.seconds) || 0);
+      const pushed = [...read.values()];
+      answer(partitionedTables(pushed, ends), validatedOn(pushed, ends));
     }
   } catch {
     // a limit or a parser failure: the line written stands, and with none every finding stays
