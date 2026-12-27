@@ -114,7 +114,7 @@ its bracketed value, and a JSX element may test its nearest ancestor's classes (
 of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
 and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
 (children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
-of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
+of language vue (pack-checks/vue.mjs). Engines 9 and 12 are the engines of language sql (12 adds the scopes `earlier` and `transaction`, and reads PL/pgSQL EXECUTE): pack-checks/sql-engine.mjs reads
 .sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
 a count), looks for nodes inside it (has, lacks, with `same` and `differs` pairs of values) and for others in the file
