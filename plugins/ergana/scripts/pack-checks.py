@@ -115,7 +115,7 @@ its bracketed value, and a JSX element may test its nearest ancestor's classes (
 of language css: pattern-engine.mjs reads the at-rules of .css, .scss and .less files and .vue <style> blocks (stylesheets.mjs)
 and compares them only with closed lists of names and yes or no facts (DR-0466.D1). Engine 7 is engine 5 plus, on a JSX element, what it holds between its tags
 (children: none or text only) and being an attribute's value, a render prop (attr_value). Engine 8 is the one engine
-of language vue (pack-checks/vue.mjs). Engine 9 is the one engine of language sql: pack-checks/sql-engine.mjs reads
+of language vue (pack-checks/vue.mjs). Engines 9 and 12 are the engines of language sql (12 adds the scopes `earlier` and `transaction`, and reads PL/pgSQL EXECUTE): pack-checks/sql-engine.mjs reads
 .sql files and the SQL strings of code files as PostgreSQL's parse tree with the embedded parser, libpg_query 18 (pack-checks/vendor/libpg-query.cjs and
 .wasm, DR-0459.D1). A rule names a node type of that tree (report.node), tests its fields (exact equality, a name, present,
 a count), looks for nodes inside it (has, lacks, with `same` and `differs` pairs of values) and for others in the file
@@ -241,7 +241,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #: Engine 11 is engine 7 plus descendant on a JSX element (an element written between its tags, at any depth) and
 #: calls_only on a JSX attribute (an inline function that only calls listed names): pattern-engine.mjs's descends()
 #: and callsOnly().
-ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+ENGINES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 CHILDREN = ("none", "text")
 FACT_FLAGS = ("has_comma", "has_space", "untyped_variable", "joined_selector")
 FACT_LISTS = ("names", "units")
@@ -464,7 +464,7 @@ def _node_ok(q, lang, d, eng):
     if lang == "css":
         return op == "at" and _at_ok(a)
     if lang == "sql":
-        return op == "node" and _sql_node_ok(a, d + 1)
+        return op == "node" and _sql_node_ok(a, d + 1, eng)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -589,12 +589,12 @@ def _sql_same_ok(v):
     return _list(v, lambda p: isinstance(p, list) and len(p) == 2 and all(_sql_path(x) for x in p)) and len(v) <= 4
 
 
-def _sql_node_ok(n, d):
+def _sql_node_ok(n, d, eng):
     """The node block of the SQL language: a parse node's type, its fields, and nodes inside it or beside it."""
     if d > MAX_RULE_DEPTH or not _shape(n, ("type",), ("fields", "has", "lacks", "also", "unless")) \
             or not (isinstance(n["type"], str) and SQL_KEY.fullmatch(n["type"])):
         return False
-    q = lambda x: _node_ok(x, "sql", d + 1, 9)  # noqa: E731
+    q = lambda x: _node_ok(x, "sql", d + 1, eng)  # noqa: E731
     # a folder join only outside any negation: a .sql file of the folder the parser cannot read makes it unknown,
     # which a negation would turn into a finding
     outer = _SQL_NEGATED[0]
@@ -603,11 +603,13 @@ def _sql_node_ok(n, d):
     pairs = lambda x: ("differs" not in x or (not _SQL_NEGATED[0] and _sql_same_ok(x["differs"]))) \
         and ("same" not in x or _sql_same_ok(x["same"]))  # noqa: E731
     inner = lambda h: _shape(h, ("match",), ("same", "differs")) and pairs(h) and q(h["match"])  # noqa: E731
-    beside = lambda j: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in ("file", "folder") \
-        and (j["scope"] == "file" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
+    beside = lambda j, scopes: _shape(j, ("match", "scope", "same"), ("differs",)) and j["scope"] in scopes \
+        and (j["scope"] != "folder" or not outer) and pairs(j) and q(j["match"])  # noqa: E731
+    scopes = ("file", "folder") + (("earlier",) if eng >= 12 else ())
+    also = lambda j: beside(j, scopes + (("transaction",) if eng >= 12 else ()))  # noqa: E731
+    parts = {"has": inner, "lacks": inner, "also": also, "unless": lambda j: beside(j, scopes)}
     return ("fields" not in n or _list(n["fields"], lambda f: _sql_field_ok(f, d))) \
-        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], inner if k in ("has", "lacks") else beside))
-                for k in ("has", "lacks", "also", "unless"))
+        and all(k not in n or _negated(k in ("lacks", "unless"), lambda: _list(n[k], parts[k])) for k in parts)
 
 
 #: How many negations (lacks, unless, not) surround the SQL node being checked: `differs` needs none.
@@ -656,7 +658,7 @@ def _file_ok(p, lang, d, eng):
 
 def pattern_ok(rule):
     """A rule of engines 1 to 5's closed grammar (language js), engine 1's or 10's (language python), or of engine 6's
-    (css), 8's (vue) or 9's (sql), within its limits; anything else is never run."""
+    (css), 8's (vue) 9's or 12's (sql), within its limits; anything else is never run."""
     global VALUES
     VALUES = None
     try:
@@ -673,7 +675,7 @@ def pattern_ok(rule):
         return False
     if (lang == "vue") != (eng == 8):  # engine 8 is the vue engine, and the only one
         return False
-    if (lang == "sql") != (eng == 9):  # engine 9 is the SQL engine, and the only one
+    if (lang == "sql") != (eng in (9, 12)):  # the SQL engine: 12 adds order, transactions, EXECUTE's text
         return False
     if eng == 10 and lang != "python":  # engine 10 is the Python engine, and the only one for Python beyond engine 1
         return False
@@ -1834,7 +1836,7 @@ NEW_TABLE_RULES = (INDEX_RULE, "constraint-missing-not-valid", "disallowed-uniqu
                    "adding-field-with-default")
 MAY_EXIST_RULES = NEW_TABLE_RULES[:2]
 #: The third element of a span, and the rules it is for; a span without one is for all NEW_TABLE_RULES.
-SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES}
+SPAN_RULES = {"index": (INDEX_RULE,), "exists": MAY_EXIST_RULES, "attach": ("constraint-missing-not-valid",)}
 #: Seconds a push may spend looking for partitioned parents in its projects, all its checks together: the time is taken from
 #: the checks that follow. Past it an index keeps its alert. With less than PARENTS_LEAST left the project is not read:
 #: the engine's run is then cut so short that a large pushed file would lose the answer on its own new tables.
@@ -1846,11 +1848,13 @@ MAY_BE_EMPTY = re.compile(r"\bcreate\b[^;]*?\btable\b|\bnot\s+null\b", re.I)
 def new_table_spans(found, top, folder, deadline):
     """{repo-relative file: [[first, last line]...]} of the statements on a table their file created before them
     or proves empty, [first, last line, "exists"] when it may have existed before, and [first, last line, "index"] of a
-    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned), asked only for the files of INDEX_RULE findings
+    CREATE INDEX that cannot be CONCURRENTLY (sql-engine.mjs's new_tables; the .sql files of `folder` prove a table partitioned)
+    or "attach" of a foreign key its partitions already have, validated; asked only for the files of MAY_EXIST_RULES findings
     and of the other NEW_TABLE_RULES findings that hold a CREATE ... TABLE or a NOT NULL.
     Empty when the engine fails or runs out of time: every finding then stays."""
     files = sorted({f["file"] for f in found if f.get("rule_id") in NEW_TABLE_RULES and f.get("file")})
-    indexed = {f["file"] for f in found if f.get("rule_id") == INDEX_RULE and f.get("file")}
+    # the rules whose finding the project's other files may prove false
+    indexed = {f["file"] for f in found if f.get("rule_id") in MAY_EXIST_RULES and f.get("file")}
     wanted = []
     for f in files:
         try:

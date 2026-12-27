@@ -9,6 +9,7 @@ The vendored parser is the pinned one; each block finds its fixture on its line 
 of the rule runs nothing; what is read stays inside the folder and its limits, past which the run is an error; a
 finding carries the check's id, its file and its line, and no output ever holds the code's text.
 """
+import concurrent.futures
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -102,11 +104,11 @@ def results(top, checks, **extra):
     return out, {r["check_id"]: r for r in out.get("results", [])}
 
 
-def engine(folder, rule, files, env=None):
+def engine(folder, rule, files, env=None, timeout=300):
     e = dict(ENV)
     e.update(env or {})
     return subprocess.run(["node", ENGINE, "--"] + files, cwd=folder, input=json.dumps({"check_id": "x", "rule": rule}),
-                          capture_output=True, text=True, env=e, timeout=300)
+                          capture_output=True, text=True, env=e, timeout=timeout)
 
 
 def sql(node, where=None, name=None, **report):
@@ -247,6 +249,157 @@ check("where: lacks, once", lines(by.get("once", {})) == [("db/migrations/1.down
 check("outermost: a column inside a reported table is not reported again",
       len(by.get("outermost", {}).get("findings", [])) == 4, out)
 
+# -- 1b engine 12: a transaction's statements, and the text of PL/pgSQL's EXECUTE -------------------------------------
+CONNAME = ["cmds", "AlterTableCmd", "def", "Constraint", "conname"]
+VALIDATE = {"match": N("AlterTableStmt", fields=[F(["cmds", "AlterTableCmd", "subtype"], **{"in": ["AT_ValidateConstraint"]})]),
+            "same": [[CONNAME, ["cmds", "AlterTableCmd", "name"]]]}
+NOT_VALID = [F(["cmds", "AlterTableCmd", "def", "Constraint", "skip_validation"], **{"in": [True]})]
+TOGETHER = dict(sql(N("AlterTableStmt", fields=NOT_VALID, also=[dict(VALIDATE, scope="transaction")])), engine=12)
+NEVER = dict(sql(N("AlterTableStmt", fields=NOT_VALID, unless=[dict(VALIDATE, scope="folder")])), engine=12)
+ADD = "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT VALID;\n"
+VAL = "ALTER TABLE t VALIDATE CONSTRAINT c;\n"
+DYN_ADD = "  EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (a > 0) NOT VALID', p, p || '_c');\n"
+DYN_VAL = "  EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT %I', p, p || '_c');\n"
+OTHER_VAL = "  EXECUTE 'ALTER TABLE ' || quote_ident(p) || ' VALIDATE CONSTRAINT ' || quote_ident(q);\n"
+NEXTVAL = sql(N("FuncCall", fields=[F(["funcname", "String", "sval"], **{"in": ["nextval"]})]))
+NEXTVAL_12 = dict(NEXTVAL, engine=12)
+DO = "DO $$\nDECLARE p text; q text;\nBEGIN\n%sEND $$;\n"
+CASES = {  # file text, line of TOGETHER's finding (or None), line of NEVER's
+    "one transaction": (ADD + VAL, 1, None),
+    "explicit transaction": ("BEGIN;\n" + ADD + VAL + "COMMIT;\n", 2, None),
+    "commit between": (ADD + "COMMIT;\n" + VAL, None, None),
+    "two transactions": ("BEGIN;\n" + ADD + "COMMIT;\nBEGIN;\n" + VAL + "COMMIT;\n", None, None),
+    "savepoint between": ("BEGIN;\n" + ADD + "SAVEPOINT s;\n" + VAL + "COMMIT;\n", 2, None),
+    "a statement no transaction takes": ("CREATE INDEX CONCURRENTLY i ON t (a);\n" + ADD + VAL, None, None),
+    "that statement, then a transaction": ("CREATE INDEX CONCURRENTLY i ON t (a);\nBEGIN;\n" + ADD + VAL + "COMMIT;\n", 3, None),
+    "a tool told to open none": ("-- +goose NO TRANSACTION\n" + ADD + VAL, None, None),
+    "another tool told to open none": ("-- postgres-migrations disable-transaction\n" + ADD + VAL, None, None),
+    "a DO block that commits": (ADD + "DO $$ BEGIN UPDATE t SET a = 1 WHERE a < 1; COMMIT; END $$;\n" + VAL, None, None),
+    "a procedure that commits is only created": (ADD + "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN COMMIT; END $$;\n" + VAL, 1, None),
+    "REINDEX CONCURRENTLY": ("REINDEX INDEX CONCURRENTLY i;\n" + ADD + VAL, None, None),
+    "REINDEX alone": ("REINDEX INDEX i;\n" + ADD + VAL, 2, None),
+    "DETACH CONCURRENTLY": ("ALTER TABLE p DETACH PARTITION q CONCURRENTLY;\n" + ADD + VAL, None, None),
+    "ALTER SYSTEM": ("ALTER SYSTEM SET work_mem = '8MB';\n" + ADD + VAL, None, None),
+    "Liquibase told to open none": ("--changeset me:1 runInTransaction:false\n" + ADD + VAL, None, None),
+    "Flyway told to open none": ("-- flyway:executeInTransaction=false\n" + ADD + VAL, None, None),
+    "tern told to open none": ("---- tern: disable-tx ----\n" + ADD + VAL, None, None),
+    "two Liquibase changesets": ("--liquibase formatted sql\n--changeset me:1\n" + ADD + "--changeset me:2\n" + VAL, None, None),
+    "one Liquibase changeset": ("--liquibase formatted sql\n--changeset me:1\n" + ADD + VAL, 3, None),
+    "a second BEGIN opens nothing": ("BEGIN;\n" + ADD + "BEGIN;\n" + VAL + "COMMIT;\n", 2, None),
+    "an author with a space": ("--liquibase formatted sql\n--changeset John Doe:1\n" + ADD + "--changeset John Doe:2\n" + VAL, None, None),
+    "another changeset opens none": ("--liquibase formatted sql\n--changeset me:1 runInTransaction:false\nCREATE INDEX CONCURRENTLY i ON t (a);\n"
+                                     "--changeset me:2\n" + ADD + VAL, 5, None),
+    "prose on changesets": (ADD + "-- changeset notes: see the wiki\n" + VAL, 1, None),
+    "prose on transactions": ("-- payments that have no tx hash, orders with no transaction yet\n" + ADD + VAL, 2, None),
+    "sqlx told to open none": ("-- no-transaction\n" + ADD + VAL, None, None),
+    "dbmate told to open none": ("-- migrate:up transaction:false\n" + ADD + VAL, None, None),
+    "EXECUTE, long names that differ at their end": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT a_rather_long_name_%s_%s_%s_new CHECK (a > 0) NOT VALID', p, q, p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT a_rather_long_name_%s_%s_%s_old', p, q, p);\n"), None, None),
+    "sql-migrate told to open none": ("-- +migrate Up notransaction\n" + ADD + VAL, None, None),
+    "sqlx told to open none, and why": ("-- no-transaction because of an index\n" + ADD + VAL, None, None),
+    "prose with a colon": ("-- each payment has one transaction: none may be lost\n" + ADD + VAL, 2, None),
+    "EXECUTE, a name cut inside its run-time piece": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT " + "n" * 59 + "%s CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT " + "n" * 59 + "%s', q);\n"), None, None),
+    "EXECUTE, a name cut before a wide character": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT %s" + "n" * 49 + "\u00e9_new CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT %s" + "n" * 49 + "\u00e9_old', p);\n"), None, None),
+    "EXECUTE, the same long name": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT %s" + "n" * 70 + " CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT %s" + "n" * 70 + "', p);\n"), 4, None),
+    "EXECUTE, long quoted names with blanks": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT \"a rather " + "n" * 50 + " %s_new\" CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT \"a rather " + "n" * 50 + " %s_old\"', p);\n"), None, None),
+    "EXECUTE, a name whose known start fills the 63 bytes": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT " + "n" * 70 + "%s CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE 'ALTER TABLE t VALIDATE CONSTRAINT " + "n" * 70 + "';\n"), 4, None),
+    "EXECUTE, a long name in another case": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT A" + "n" * 55 + "%s CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT a" + "n" * 55 + "%s', p);\n"), 4, None),
+    "never validated": (ADD, None, 1),
+    "validated in a comment": (ADD + "-- " + VAL, None, 1),
+    "another constraint validated": (ADD + VAL.replace(" c;", " d;"), None, 1),
+    "EXECUTE, one block": (DO % (DYN_ADD + DYN_VAL), 4, None),
+    "EXECUTE, a commit in the block": (DO % (DYN_ADD + "  COMMIT;\n" + DYN_VAL), None, None),
+    "EXECUTE, another name": (DO % (DYN_ADD + OTHER_VAL), None, None),
+    "EXECUTE, never validated": (DO % DYN_ADD, None, 4),
+    "EXECUTE of a constant": (DO % ("  EXECUTE '" + ADD.strip() + "';\n  EXECUTE '" + VAL.strip() + "';\n"), 4, None),
+    "a name known at run time validates any": (ADD + DO % OTHER_VAL, None, None),
+}
+for label, (text, together, never) in CASES.items():
+    top = repo(DB, {"db/1.sql": text})
+    out, by = results(top, [pattern(TOGETHER, "together", engine=12), pattern(NEVER, "never", engine=12)])
+    want = {"together": together, "never": never}
+    check("engine 12: " + label, all(lines(by.get(k, {})) == ([("db/1.sql", n)] if n else []) and by.get(k, {}).get("outcome")
+                                     == ("failed" if n else "passed") for k, n in want.items()), by or out)
+top = repo(DB, {"db/1.sql": ADD, "db/2.sql": VAL})
+out, by = results(top, [pattern(TOGETHER, "together", engine=12), pattern(NEVER, "never", engine=12)])
+check("engine 12: validated by a later file", [by.get(k, {}).get("outcome") for k in ("together", "never")] == ["passed"] * 2, out)
+DROPS = {"match": N("DropStmt", fields=[F(["removeType"], **{"in": ["OBJECT_INDEX"]})]), "scope": "earlier",
+         "same": [[["idxname"], ["objects", "List", "items", "String", "sval"]]]}
+UNDROPPED = dict(sql(N("IndexStmt", unless=[DROPS])), engine=12)
+top = repo(DB, {"db/1.sql": "DROP INDEX s.i;\nCREATE INDEX i ON t (a);\n", "db/2.sql": "CREATE INDEX i ON t (a);\nDROP INDEX i;\n"})
+out, by = results(top, [pattern(UNDROPPED, "undropped", engine=12)])
+check("engine 12: earlier reads the statements before, not after", lines(by.get("undropped", {})) == [("db/2.sql", 1)], out)
+top = repo(DB, {"db/1.sql": "DO $$\nBEGIN\n  DROP INDEX i;\n  CREATE INDEX i ON t (a);\nEND $$;\n",
+                "db/2.sql": "DO $$\nBEGIN\n  CREATE INDEX i ON t (a);\n  DROP INDEX i;\nEND $$;\n"})
+out, by = results(top, [pattern(UNDROPPED, "undropped", engine=12)])
+check("engine 12: earlier follows the order inside a DO block", lines(by.get("undropped", {})) == [("db/2.sql", 3)], out)
+CHECKED = dict(sql(N("IndexStmt", unless=[{"match": N("A_Const"), "scope": "folder", "same": [[["idxname"], ["sval", "sval"]]]}])), engine=12)
+READS = "SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('%s') AND NOT indisvalid;\n"
+for text, want in (('public."I_idx"', []), ('"I_idx"', []), ("I_idx", []), ("I_idx2", [("db/1.sql", 1)]), ("x I_idx", [("db/1.sql", 1)])):
+    top = repo(DB, {"db/1.sql": 'CREATE INDEX "I_idx" ON t (a);\n', "db/2.sql": READS % text})
+    out, by = results(top, [pattern(CHECKED, "checked", engine=12)])
+    check("engine 12: the literal '%s' %s the index I_idx" % (text, "is not" if want else "names"), lines(by.get("checked", {})) == want, out)
+top = repo(DB, {"db/1.sql": "CREATE INDEX i ON t (a);\n",
+                "db/2.sql": DO % "  EXECUTE 'INSERT INTO log (msg) VALUES (''' || p || ''')';\n"})
+out, by = results(top, [pattern(CHECKED, "checked", engine=12)])
+check("engine 12: a literal known at run time only names no index", lines(by.get("checked", {})) == [("db/1.sql", 1)], out)
+SAME_NAME = sql(N("IndexStmt", unless=[{"match": N("CreateStmt"), "scope": "file", "same": [[["relation", "relname"]] * 2]}]))
+for number in (9, 12):
+    top = repo(DB, {"db/1.sql": "CREATE TABLE ergana_hole_ (a int);\nCREATE INDEX i ON users (id);\n"})
+    out, by = results(top, [pattern(dict(SAME_NAME, engine=number), "r", engine=number)])
+    check("engine %d: a table named like a run-time piece hides nothing" % number, lines(by.get("r", {})) == [("db/1.sql", 2)], out)
+
+
+def timed(text, rule):
+    """(exit code, findings, seconds) of the engine alone on one file."""
+    folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    write(os.path.join(folder, "f.sql"), text)
+    began = time.monotonic()
+    try:
+        p = engine(folder, rule, ["f.sql"], timeout=20)
+    except subprocess.TimeoutExpired:
+        return None, 0, 99.0
+    return p.returncode, sum(len(r["messages"]) for r in json.loads(p.stdout or "[]")), time.monotonic() - began
+
+
+# the cost of each grew with the square of the file, or its depth ended the check
+CALLED = {"match": N("FuncCall"), "scope": "file", "same": [[["relation", "relname"], ["args", "A_Const", "sval", "sval"]]]}
+DROPPED = ["objects", "List", "items", "String", "sval"]
+TWICE = sql(N("DropStmt", unless=[{"match": N("DropStmt"), "scope": "file", "same": [[DROPPED, DROPPED]]}]))
+SLOW = [
+    ("300,000 blank lines", ADD + "\n" * 300000 + VAL, TOGETHER, (1, 1)),
+    ("a changeset of 300,000 blanks", "--liquibase formatted sql\n--changeset" + " " * 300000 + "x\n" + ADD + VAL, TOGETHER, (1, 1)),
+    ("a line of 300,000 dashes", ADD + "-" * 300000 + "x\n" + VAL, TOGETHER, (1, 1)),
+    ("20,000 statements before 20,000 others", "".join("CREATE INDEX i%d ON t (a);\n" % i for i in range(20000)) + "DROP INDEX j;\n" * 20000,
+     UNDROPPED, (1, 20000)),
+    ("a long literal beside many tables", "SELECT f('%s');\n" % ("x" * 2000000) + "CREATE TABLE a (b int);\n" * 10000,
+     dict(sql(N("CreateStmt", unless=[CALLED])), engine=12), (1, 10000)),
+    ("two lists of 40,000 names", "".join("DROP TABLE %s;\n" % ", ".join("%s%d" % (k, i) for i in range(40000)) for k in "ab"),
+     dict(TWICE, engine=12), (1, 2)),
+    ("format() with one long argument many times", DO % ("  EXECUTE format('SELECT %s1', f('%s'));\n" % ("%1$s," * 50000, "x" * 500000)),
+     NEXTVAL_12, (0, 0)),
+    ("5,000 pieces joined", DO % ("  EXECUTE %s;\n" % " || ".join(["'SELECT nextval(''s'') '"] + ["' '"] * 5000)), NEXTVAL_12, (1, 1))]
+with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    for (label, _text, _rule, want), got in zip(SLOW, pool.map(lambda c: timed(c[1], c[2]), SLOW)):
+        check("engine 12: %s, in linear time" % label, got[:2] == want and got[2] < 10, got)
+
+top = repo(DB, {"db/1.sql": DO % DYN_ADD})
+out, by = results(top, [pattern(dict(NEVER, engine=9), "never")])
+check("engine 9: the text of an EXECUTE stays opaque", by.get("never", {}).get("outcome") == "passed", out)
+
 # -- 2 a rule outside the grammar runs nothing ----------------------------------------------------------------------
 BAD = {
     "regex key": sql(N("CreateStmt", fields=[F(["relation", "relname"], regex="^pg_")])),
@@ -260,6 +413,10 @@ BAD = {
     "list of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["t%d" % i for i in range(201)]})])),
     "text of 201": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": ["x" * 201]})])),
     "null in a list": sql(N("CreateStmt", fields=[F(["relation", "relname"], **{"in": [None]})])),
+    "transaction scope of engine 9": dict(TOGETHER, engine=9),
+    "earlier scope of engine 9": sql(N("IndexStmt", unless=[DROPS])),
+    "transaction scope of an unless": dict(sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="transaction")])), engine=12),
+    "js rule of engine 12": {"engine": 12, "language": "js", "files": {"extensions": [".js"]}, "report": {"node": {"jsx": {}}}},
     "bad scope": sql(N("CreatePolicyStmt", unless=[dict(ENABLES, scope="repo")])),
     "join without same": sql(N("CreatePolicyStmt", unless=[{"match": ENABLES["match"], "scope": "file"}])),
     "count with nothing": sql(N("IndexStmt", fields=[F(["indexParams"], count={})])),
@@ -732,7 +889,6 @@ for order in (["acct.sql", "z.ts"], ["z.ts", "acct.sql"]):
           % order[0], got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 
 # -- 9 code the checks did not read is never passed (#356): an extension's case, a function body the parser refuses ------
-NEXTVAL = sql(N("FuncCall", fields=[F(["funcname", "String", "sval"], **{"in": ["nextval"]})]))
 DYNAMIC = sql(N("PLpgSQL_stmt_dynexecute"))
 
 
@@ -744,7 +900,7 @@ def plpgsql_fn(declared, statement, name="f"):
 
 def pushed(files, rule, base=DB):
     """(outcome, findings, whether the note `unparsed` is there, files checked) of a rule on a push."""
-    out, by = results(repo(base, files), [pattern(rule, "r")])
+    out, by = results(repo(base, files), [pattern(rule, "r", engine=rule["engine"])])
     r = by.get("r", {})
     return r.get("outcome"), lines(r), "unparsed" in out.get("notes", []), len(r.get("checked_files", []))
 
@@ -818,6 +974,80 @@ check("body: a refused body a join over the folder meets is noted, the finding s
 OPAQUE = "CREATE FUNCTION p() RETURNS int LANGUAGE plpython3u AS $$ return ]] $$;\nCREATE FUNCTION c() RETURNS int LANGUAGE c AS 'lib', 'c';\n"
 got = pushed({"db/o.sql": OPAQUE}, TABLES)
 check("body: one in another language is opaque: no note, its file checked", got == ("passed", [], False, 1), got)
+
+# the same of the text of PL/pgSQL's EXECUTE, which a rule of engine 12 reads
+FN = "EXECUTE 'CREATE FUNCTION g() RETURNS bigint LANGUAGE sql AS $f$\n%s $f$';"
+for label, statement, want in (
+        ("a function it creates is read, on its own line", FN % "SELECT nextval(''s'')", ("failed", [("db/f.sql", 5)], False, 1)),
+        ("a refused body of a function it creates is noted unparsed, its file not checked", FN % "SELEC 1", ("passed", [], True, 0)),
+        ("a text the parser refuses is noted unparsed, its file not checked", "EXECUTE 'SELECT 1 ORDER BY 1 ' || t;", ("passed", [], True, 0)),
+        ("SQL in a CASE is noted unparsed", "EXECUTE CASE WHEN t = '' THEN 'SELECT nextval(''s'')' ELSE t END;", ("passed", [], True, 0)),
+        ("concat() is read", "EXECUTE concat('SELECT ', 'nextval(''s'')');", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a text without blanks is read", "EXECUTE 'SELECT/**/nextval(''s'')';", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("FOR ... IN EXECUTE is read", "FOR t IN EXECUTE 'SELECT nextval(''s'')' LOOP NULL; END LOOP;", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a cursor OPEN FOR EXECUTE is read", "OPEN c FOR EXECUTE 'SELECT nextval(''s'')';", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("SQL after a comment in another function is noted unparsed", "EXECUTE replace('-- c\nDO $x$ BEGIN PERFORM nextval(1); END $x$', 'x', t);",
+         ("passed", [], True, 0)),
+        ("a first word alone in a CASE is noted unparsed", "EXECUTE CASE WHEN t = '' THEN 'TRUNCATE ' ELSE 'ANALYZE ' END || quote_ident(t);", ("passed", [], True, 0)),
+        ("words joined by another function are noted unparsed", "EXECUTE concat_ws(' ', 'SELECT', 'nextval(1)');", ("passed", [], True, 0)),
+        ("a call in a CASE is noted unparsed", "EXECUTE 'SELECT ' || CASE WHEN t = '' THEN 'nextval(1)' ELSE '1' END;", ("passed", [], True, 0)),
+        ("SQL after a block comment in another function is noted unparsed", "EXECUTE replace('/* c */ SELECT nextval(1)', 'x', t);", ("passed", [], True, 0)),
+        ("SQL that NULLIF returns is noted unparsed", "EXECUTE NULLIF('SELECT nextval(1)', t);", ("passed", [], True, 0)),
+        ("words a CASE compares in a list are no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE WHEN t IN ('INSERT', 'UPDATE') THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
+        ("words a CASE compares in an array are no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE WHEN t = ANY (ARRAY['INSERT', 'UPDATE']) THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a JSON key is no SQL", "EXECUTE format('SELECT nextval(1) FROM %I', t::json->>'table');", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a long name beside a dollar quote is read", "EXECUTE format('CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $fn$SELECT nextval(1) AS " + "n" * 30
+         + "_%s_%s_%s$fn$', t, t, t);", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a word a CASE compares is no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE t WHEN 'DELETE' THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a word compared in a CASE is no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE WHEN t = 'DELETE' THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a number joined is read", "EXECUTE 'SELECT nextval(1) LIMIT ' || 10;", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a variable and a semicolon are opaque", "EXECUTE t || ';';", ("passed", [], False, 1)),
+        ("two variables joined are opaque", "EXECUTE t || ' ' || t;", ("passed", [], False, 1)),
+        ("a variable's text is opaque, its file checked", "EXECUTE t;", ("passed", [], False, 1))):
+    got = pushed({"db/f.sql": plpgsql_fn("t text; c refcursor", statement)}, NEXTVAL_12)
+    check("engine 12, EXECUTE: " + label, got == want, got)
+got = pushed({"db/f.sql": plpgsql_fn("t text", FN % "SELEC 1")}, NEXTVAL)
+check("engine 9, EXECUTE: its text is not read, nor noted", got == ("passed", [], False, 1), got)
+got = pushed({"db/f.sql": plpgsql_fn("t text", "RETURN QUERY EXECUTE 'SELECT nextval(''s'')';").replace("void", "SETOF bigint")}, NEXTVAL_12)
+check("engine 12, EXECUTE: RETURN QUERY EXECUTE is read", got == ("failed", [("db/f.sql", 4)], False, 1), got)
+SECURED = dict(sql(N("CreateStmt", also=[{"match": ENABLES["match"], "scope": "folder", "same": [[["relation", "relname"]] * 2]}])), engine=12)
+got = pushed({"db/acct.sql": "CREATE TABLE acct (a int);\n"}, SECURED,
+             dict(DB, **{"db/2.sql": plpgsql_fn("t text", "EXECUTE 'ALTER TABLE acct ENABLE ROW LEVEL SECURITY ' || t;")}))
+check("engine 12, EXECUTE: a refused text a join over the folder meets is noted, nothing is checked", got == ("passed", [], True, 0), got)
+got = pushed({"db/1.sql": ADD, "db/2.sql": VAL}, NEVER, dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT 1 ORDER BY 1 ' || t;")}))
+check("engine 12, EXECUTE: a refused text of the folder hides nothing from an unless: the push is checked", got == ("passed", [], False, 2), got)
+NAMED = "EXECUTE format('CREATE INDEX idx_order_items_%s_%s_customer_id_created_at_key ON t (a)', t, t);"
+NAMED_LONG = NAMED.replace("idx_order_items_", "idx_customer_order_items_archive_")
+for test, NAMED in (({"prefix": "idx_order_items_"}, NAMED), ({"suffix": "_created_at_key"}, NAMED), ({"prefix": "idx_customer_order_items_archive_"}, NAMED_LONG)):
+    for name, want in ((test, "failed"), ({"not": test}, "passed")):
+        got = pushed({"db/f.sql": plpgsql_fn("t text", NAMED)}, dict(sql(N("IndexStmt", fields=[F(["idxname"], name=name)])), engine=12))
+        check("engine 12, EXECUTE: a long name keeps its known start and end: %s" % name, got[0] == want, got)
+USERS = dict(sql(N("RangeVar", fields=[F(["relname"], **{"in": ["users"]})])), engine=12)
+JOINED = " NATURAL JOIN users NATURAL JOIN customer_addresses NATURAL JOIN audit_log_ab "
+for label, text in (("a quoted alias with parentheses", 'CREATE VIEW v AS SELECT a AS "Total (EUR)" FROM orders_%s' + JOINED + 'WHERE "Region" = 1'),
+                    ("a lone quote in a string", """SELECT ''5" pipe'' FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in an escape string", """SELECT E''5\\''" pipe'' FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in a comment", """SELECT /* 5" */ 1 FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in a line comment", """SELECT 1 -- 5"\n FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"')):
+    got = pushed({"db/f.sql": plpgsql_fn("t text", "EXECUTE format('" + text + "', t);")}, USERS)
+    check("engine 12, EXECUTE: nothing between two names is lost: " + label, got == ("failed", [("db/f.sql", 4)], False, 1), got)
+for label, text in (("a dollar string", 'SELECT $$5"$$ FROM %s AS a' + JOINED + 'NATURAL JOIN "z"'),
+                    ("a nested comment", 'SELECT /* a /* b */ 5" */ 1 FROM %s AS a' + JOINED + 'NATURAL JOIN "z"')):
+    got = pushed({"db/f.sql": plpgsql_fn("t text", "EXECUTE format('" + text + "', t);").replace("$$", "$b$").replace("$b$5\"$b$", "$$5\"$$")}, USERS)
+    check("engine 12, EXECUTE: a lone quote in " + label + " never passes unread SQL", got == ("passed", [], True, 0) or got[0] == "failed", got)
+UNREAD_LACKS = dict(sql(N("CreateStmt", unless=[{"match": N("CreateFunctionStmt", lacks=[{"match": NEXTVAL["report"]["node"]}]), "scope": "folder",
+                                                 "same": [[["relation", "relname"], ["funcname", "String", "sval"]]]}])), engine=12)
+got = pushed({"db/a.sql": "CREATE TABLE f (a int);\n"}, UNREAD_LACKS,
+             dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT nextval(1) ORDER BY 1 ' || t;")}))
+check("engine 12, EXECUTE: a refused text of the folder may hide what an unless lacks: nothing is checked", got == ("passed", [], True, 0), got)
+got = pushed({"db/bad.sql": ADD + VAL + BAD_SQL}, dict(TOGETHER))
+check("engine 12: a finding beside a refused body stands, noted unparsed", got == ("failed", [("db/bad.sql", 1)], True, 0), got)
+got = pushed({"db/f.sql": plpgsql_fn("v users%ROWTYPE", "v.name := 'a'; EXECUTE 'SELECT nextval(''s'')';")}, NEXTVAL_12)
+check("engine 12: EXECUTE is read in a body with a %ROWTYPE field", got == ("failed", [("db/f.sql", 4)], False, 1), got)
 
 # DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
 # another language's strings included (lines are the host file's)
@@ -929,7 +1159,10 @@ NEW = [
     ("temp.sql", "CREATE TEMP TABLE t (id bigint, b bigint);\nCREATE INDEX i ON t (b);\n", [2], "a temporary table is new"),
     ("ctas.sql", "CREATE TABLE t AS SELECT * FROM big;\nCREATE INDEX i ON t (b);\nCREATE TABLE IF NOT EXISTS u AS SELECT 1 AS b;\n"
      "CREATE INDEX j ON u (b);\nCREATE MATERIALIZED VIEW v AS SELECT 1 AS b;\nCREATE INDEX k ON v (b);\n",
-     [2, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too; a view is not"),
+     [2, 6, 4], "CREATE TABLE AS: new though filled (no live writer), with IF NOT EXISTS too, and a materialized view"),
+    ("swapped-view.sql", "CREATE MATERIALIZED VIEW v AS SELECT 1 AS b;\nALTER MATERIALIZED VIEW v RENAME TO v2;\n"
+     "ALTER MATERIALIZED VIEW big RENAME TO v;\nCREATE INDEX i ON v (b);\nCREATE INDEX j ON v2 (b);\n", [5],
+     "a materialized view renamed keeps its newness, one renamed to its old name does not take it"),
     ("filled.sql", "CREATE TABLE t (id bigint, b bigint);\nINSERT INTO t SELECT id, b FROM big;\nCREATE INDEX i ON t (b);\n"
      "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (b) REFERENCES big (id);\n", [3, 4],
      "filled by INSERT ... SELECT before the index: still new, no live writer"),
@@ -1116,6 +1349,8 @@ def parent_spans(files, asked=None, limits=None, seconds=60):
 
 IDX = "CREATE INDEX i ON t (b);\n"
 PARENT = "CREATE TABLE t (id bigint, b bigint) PARTITION BY RANGE (id);\n"
+FK = "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES u (id);\n"
+VALID = "ALTER TABLE t1 VALIDATE CONSTRAINT k;\n"
 for why, files, want in [
     ("ON ONLY, with nothing else known", {"p/i.sql": "CREATE INDEX i ON ONLY t (b);\n"}, [[1, 1, "index"]]),
     ("no proof: the alert stays", {"p/i.sql": IDX}, []),
@@ -1169,6 +1404,27 @@ for why, files, want in [
      "p/b.sql": "ALTER MATERIALIZED VIEW s.t SET SCHEMA public;\n"}, []),
     ("a column renamed to that name", {"p/i.sql": IDX, "p/a.sql": PARENT, "p/b.sql": "ALTER TABLE u RENAME COLUMN c TO t;\n"}, [[1, 1, "index"]]),
     ("a proof found only in a test fixture", {"p/i.sql": IDX, "p/tests/fixtures/x.sql": PARENT}, []),
+    ("a foreign key its partitions have, validated", {"p/i.sql": FK, "p/a.sql": PARENT + VALID}, [[1, 1, "attach"]]),
+    ("a foreign key added to each of pg_inherits, validated", {"p/i.sql": FK, "p/a.sql": VALID,
+     "p/b.sql": "DO $$ DECLARE p regclass; BEGIN FOR p IN SELECT inhrelid::regclass FROM pg_inherits WHERE inhparent = 't'::regclass LOOP "
+     "EXECUTE format('ALTER TABLE %s ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES u (id) NOT VALID', p); END LOOP; END $$;\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits joined, its parent named", {"p/i.sql": FK, "p/a.sql": VALID,
+     "p/b.sql": "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 't'::regclass;\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits names it as a partition", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhrelid = 't'::regclass;\n"}, []),
+    ("pg_inherits by to_regclass", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent = to_regclass('t');\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits negated", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE NOT (inhparent = 't'::regclass);\n"}, []),
+    ("pg_inherits after 150,000 terms", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE " + "true AND " * 150000 + "inhparent = 't'::regclass;\n"}, [[1, 1, "attach"]]),
+    ("another relation's inhparent", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits i, x WHERE x.inhparent = 't';\n"}, []),
+    ("pg_inherits leaves it out", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent <> 't'::regclass;\n"}, []),
+    ("pg_inherits proves no index's table partitioned", {"p/i.sql": IDX, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent = 't'::regclass;\n"}, []),
+    ("a foreign key validated under the same name on an unrelated table", {"p/i.sql": FK, "p/a.sql": "CREATE TABLE t (b int);\n" + VALID}, []),
+    ("a foreign key on a table nothing proves partitioned", {"p/i.sql": FK, "p/a.sql": VALID}, []),
+    ("a foreign key its partitions have, validated by EXECUTE", {"p/i.sql": FK,
+     "p/a.sql": PARENT + "DO $$ DECLARE p text; BEGIN EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT k', p); END $$;\n"}, [[1, 1, "attach"]]),
+    ("a foreign key validated under another name", {"p/i.sql": FK, "p/a.sql": PARENT + VALID.replace(" k;", " k2;")}, []),
+    ("a foreign key validated on the same table", {"p/i.sql": FK, "p/a.sql": PARENT + VALID.replace(" t1 ", " t ")}, []),
+    ("a check validated on another table", {"p/i.sql": "ALTER TABLE t ADD CONSTRAINT k CHECK (b > 0);\n", "p/a.sql": PARENT + VALID}, []),
+    ("a foreign key beside a check that scans", {"p/i.sql": FK.replace(";", ", ADD CHECK (b > 0);"), "p/a.sql": PARENT + VALID}, []),
     ("a proof found only in a __tests__ folder", {"p/i.sql": IDX, "p/src/__tests__/x.sql": PARENT}, []),
 ]:
     got = parent_spans(files, ["p/i.sql"])
@@ -1177,6 +1433,9 @@ many = {"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + 
 got = parent_spans(many, ["p/i.sql"], {"ERGANA_PATTERN_LIMITS": "400"})
 check("partitioned: a project over the limit keeps the file's own new tables and proves no parent",
       got == {"p/i.sql": [[2, 2]]}, got)
+heavy = dict({"p/z%d.sql" % i: "-- " + "x" * 4900000 + "\n" for i in range(6)}, **{"p/i.sql": IDX + FK, "p/a.sql": PARENT + VALID})
+got = parent_spans(heavy, ["p/i.sql"])
+check("partitioned: a project too big to look for validated keys still proves its parents", got == {"p/i.sql": [[1, 1, "index"]]}, got)
 got = parent_spans({"p/i.sql": "CREATE TABLE n (id bigint);\nCREATE INDEX j ON n (id);\n" + IDX, "p/a.sql": PARENT}, ["p/i.sql"], seconds=0)
 check("partitioned: out of time, the file's own new tables stand and no parent is proven", got == {"p/i.sql": [[2, 2]]}, got)
 for why, text in [("schema", "INSERT INTO n VALUES\n" + ",\n".join(["('a schema')"] * 60000) + ";\n"),
