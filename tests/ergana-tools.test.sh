@@ -320,6 +320,9 @@ for t in report_step open_change check_done; do
   has "connector-$t-denied" "$out" '"permissionDecision":"deny"'
   has "connector-$t-names-the-plugins" "$out" "Call mcp__plugin_ergana_ergana__$t instead: mcp__claude_ai_Ergana__$t is a Claude.ai connector's copy"
 done
+for t in begin_simulation record_simulation; do
+  has "connector-$t-denied" "$(copy Ergana "$t" ergana:simulate)" '"permissionDecision":"deny"'
+done
 has connector-other-name-denied "$(copy Ergana_AI begin_check ergana:check)" 'mcp__claude_ai_Ergana_AI__begin_check is a Claude.ai'
 out=$(printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__report_step","tool_input":{"session_id":"x"}}' "$repo" | sh "$script")
 has plugin-report-step-kept "$out" '"updatedInput":{"session_id":"s1"}'

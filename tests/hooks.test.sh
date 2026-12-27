@@ -144,14 +144,16 @@ done
 rm -rf "$tmp"
 echo "ok   shell-gate.sh hands a commit, a push and a pull request to ergana-hook.py"
 # The check tools (0.22.0, N6): the general Ergana entry leaves begin_check and record_check to their own
-# entry, which waits 60 seconds for the plugin to prepare the change and blocks on a failure; each Ergana tool
+# entry, which waits 60 seconds for the plugin to prepare the change and blocks on a failure (with the two
+# simulation tools, whose caller must never be the one an agent typed); each Ergana tool
 # is matched by exactly one ergana-tools.sh entry; the code the check agent reads is the plugin's.
-python3 - "$here/plugins/ergana/hooks/hooks.json" "$here/plugins/ergana/agents/check.md" <<'PY'
+python3 - "$here/plugins/ergana/hooks/hooks.json" "$here/plugins/ergana/agents/check.md" "$here/plugins/ergana/agents/simulate.md" <<'PY'
 import json, re, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]
 tools = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent", "subagent_stop",
          "report_step", "next_step", "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages",
          "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks",
+         "begin_simulation", "record_simulation", "begin_simulation_x",
          "session_process"]
 entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
 bad = []
@@ -170,7 +172,7 @@ copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__
 prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
             "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process",
-            "report_repo_checks", "report_repo_setup", "answer_repo_checks"]
+            "report_repo_checks", "report_repo_setup", "answer_repo_checks", "begin_simulation", "record_simulation"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
 else:
@@ -187,8 +189,9 @@ else:
             bad.append(f"{name} reaches ergana-tools.sh: {hit}")
     entries = [g for g in entries if g is not copies[0]]
 checks = [g for g in entries if re.search(g["matcher"], "mcp__plugin_ergana_ergana__begin_check")]
-if len(checks) != 1 or not re.search(checks[0]["matcher"], "mcp__plugin_ergana_ergana__record_check"):
-    bad.append("begin_check and record_check do not share one entry")
+if len(checks) != 1 or not all(re.search(checks[0]["matcher"], "mcp__plugin_ergana_ergana__" + t)
+                               for t in ("record_check", "begin_simulation", "record_simulation")):
+    bad.append("the check tools and the simulation tools do not share one entry")
 else:
     hook = checks[0]["hooks"][0]
     if hook.get("timeout") != 60 or hook.get("onFailure") != "block" or hook.get("type") != "command":
@@ -208,10 +211,13 @@ agent = open(sys.argv[2]).read()
 tools_line = re.search(r"^tools: (.*)$", agent, re.M).group(1)
 if tools_line != "Read, mcp__plugin_ergana_ergana__begin_check, mcp__plugin_ergana_ergana__record_check":
     bad.append(f"the check agent's tools are not Read and the two check tools: {tools_line}")
+simulate = re.search(r"^tools: (.*)$", open(sys.argv[3]).read(), re.M).group(1)
+if simulate != "mcp__plugin_ergana_ergana__begin_simulation, mcp__plugin_ergana_ergana__record_simulation":
+    bad.append(f"the simulation agent has more than its two tools: {simulate}")
 if bad:
     print("FAIL check hooks:", *bad, sep="\n  ")
     sys.exit(1)
-print("ok   one ergana-tools.sh entry per tool; the check tools' own is a 60-second blocking hook; check-work.py on begin_check; the check agent has Read and the two check tools only; a connector's copy of a prepared tool has its own entry")
+print("ok   one ergana-tools.sh entry per tool; the check tools' own is a 60-second blocking hook; check-work.py on begin_check; the check agent has Read and the two check tools only, the simulation agent its two tools only; a connector's copy of a prepared tool has its own entry")
 PY
 [ $? -eq 0 ] || exit 1
 # check-read.sh: the check agent reads only the prepared code of this session's check folders
