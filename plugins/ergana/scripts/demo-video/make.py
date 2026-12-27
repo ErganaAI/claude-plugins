@@ -1,4 +1,4 @@
-"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0503.D1, DR-0504.D1).
+"""`demo-video.py make <script.json> <out.mp4>`, run by the tool's own Python (DR-0486.D1, DR-0503.D1, DR-0506.D1).
 
 Order, so that nothing is spoken for a video that cannot be made: the script was checked (board.py) and the programs
 were (demo-video.py); the screens are opened and photographed (screens.py); the whole film is drawn once at one moment
@@ -10,6 +10,7 @@ refused, 3 made silent although a voice was asked, 4 the voice's link is refused
 """
 import base64
 import collections
+import glob
 import json
 import os
 import re
@@ -30,7 +31,8 @@ PHRASE_GAP, SCENE_GAP, FIRST_LEAD = 0.12, 0.25, 0.2
 #: A voice may be a little faster than the estimate: only a film over its limit by this much is refused unspoken.
 CLEARLY = 1.1
 TAIL = 15
-MAX_BYTES = 4000000
+#: A contact sheet holds at most this many stills, three a row: more would be too small to read.
+SHEET = 24
 #: The film's stage: what a screen may take of it (film/film.js).
 STAGE_W, STAGE_H = 604, 262
 #: How much of the stage a zoom gives its target.
@@ -45,6 +47,9 @@ def load(name):
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), scope)  # no __pycache__ in the plugin's folder
     return scope
+
+
+BOARD = load("board.py")
 
 
 def say(message, stream=1):
@@ -265,7 +270,7 @@ def check_film(render, data, film, spans, browser, work, limit):
         if opened.problems:
             return opened.problems[0], 2
         if lasts(film) > limit:
-            return too_long(data, film, {"release": 60.0, "tour": 120.0}[data["kind"]]), 2
+            return too_long(data, film, BOARD["MAX_SECONDS"][data["kind"]]), 2
         for first, last in spans:
             failure = opened.draw((first + last) // 2, os.path.join(work, "check.jpg"))
             if failure:
@@ -304,23 +309,22 @@ def run_ffmpeg(ffmpeg, args):
 
 
 def encode(ffmpeg, frames, audio, out):
-    """The lowest quality loss that fits in 4 MB: None, or why not."""
+    """At the best quality, once: None, or why not."""
     inputs = ["-framerate", str(FPS), "-i", os.path.join(frames, "%06d.jpg")]
     sound_args = ["-map", "0:v:0", "-an"]
     if audio:
         inputs += ["-i", audio]
         sound_args = ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "96k", "-ar", str(RATE), "-ac", "1",
                       "-shortest"]
-    for crf in (24, 26, 30, 34):
-        why = run_ffmpeg(ffmpeg, inputs + ["-vf", "scale=in_range=pc:out_range=tv,format=yuv420p", "-c:v", "libx264",
-                                           "-profile:v", "high", "-tune", "animation", "-pix_fmt", "yuv420p", "-r",
-                                           str(FPS), "-g", "60", "-preset", "medium", "-crf", str(crf)]
-                         + sound_args + ["-movflags", "+faststart", out])
-        if why:
-            return "the video cannot be encoded: " + why
-        if os.path.getsize(out) <= MAX_BYTES:
-            return None
-    return "the video is over 4 MB at the lowest quality: shorten the scenes"
+    why = run_ffmpeg(ffmpeg, inputs + ["-vf", "scale=in_range=pc:out_range=tv,format=yuv420p", "-c:v", "libx264",
+                                       "-profile:v", "high", "-tune", "animation", "-pix_fmt", "yuv420p", "-r",
+                                       str(FPS), "-g", "60", "-preset", "medium", "-crf", "24"]
+                     + sound_args + ["-movflags", "+faststart", out])
+    if why:
+        return "the video cannot be encoded: " + why
+    if os.path.getsize(out) > BOARD["MAX_BYTES"]:
+        return "the video is over %d MB: shorten the scenes" % (BOARD["MAX_BYTES"] // 1000000)
+    return None
 
 
 def moments(film):
@@ -334,15 +338,34 @@ def moments(film):
     return [0] + found + [film["total"] - ending(film) + 80] + last
 
 
-def sheet(ffmpeg, frames, picked, work, out):
-    """The contact sheet: the frames of `picked`, three a row."""
-    folder = os.path.join(work, "sheet")
-    os.mkdir(folder)
-    for n, at in enumerate(picked):
-        shutil.copy(os.path.join(frames, "%06d.jpg" % (at + 1)), os.path.join(folder, "%04d.jpg" % (n + 1)))
-    rows = (len(picked) + 2) // 3
-    return run_ffmpeg(ffmpeg, ["-framerate", "1", "-i", os.path.join(folder, "%04d.jpg"), "-vf",
-                               "scale=426:240,tile=3x%d:padding=6:margin=6:color=white" % rows, "-frames:v", "1", out])
+def sheet(ffmpeg, frames, picked, work):
+    """The contact sheets of the frames of `picked`, three a row: (their files in `work`, None), or (None, why not)."""
+    made = []
+    for first in range(0, len(picked), SHEET):
+        stills = picked[first:first + SHEET]
+        folder = os.path.join(work, "sheet-%d" % (len(made) + 1))
+        os.mkdir(folder)
+        for n, at in enumerate(stills):
+            shutil.copy(os.path.join(frames, "%06d.jpg" % (at + 1)), os.path.join(folder, "%04d.jpg" % (n + 1)))
+        made.append(folder + ".png")
+        why = run_ffmpeg(ffmpeg, ["-framerate", "1", "-i", os.path.join(folder, "%04d.jpg"), "-vf",
+                                  "scale=426:240,tile=3x%d:padding=6:margin=6:color=white" % ((len(stills) + 2) // 3),
+                                  "-frames:v", "1", made[-1]])
+        if why:
+            return None, "the sheet cannot be made: " + why
+    return made, None
+
+
+def sheet_name(out, n):
+    return out + (".sheet.png" if n == 1 else ".sheet-%d.png" % n)
+
+
+def drop_sheets(out, kept):
+    """The sheets an earlier, longer run left at the same path would be read as this video's."""
+    for path in glob.glob(glob.escape(out) + ".sheet-*.png"):
+        number = path[len(out) + len(".sheet-"):-len(".png")]
+        if number.isdigit() and int(number) > kept:
+            os.remove(path)
 
 
 # ---- the run ----
@@ -359,7 +382,7 @@ def make(data, out, given, work, look):
     if failure:
         return fail(failure.message, 2)
 
-    limit = {"release": 60.0, "tour": 120.0}[data["kind"]]
+    limit = BOARD["MAX_SECONDS"][data["kind"]]
     durations = [[len(p) / ESTIMATE_CHARS_A_SECOND for p in scene["say"]] for scene in data["scenes"]]
     film, spans = film_of(data, shots, durations, look)
     found = check_film(render, data, film, spans, browser, work, limit * CLEARLY if spoken else limit)
@@ -407,24 +430,29 @@ def make(data, out, given, work, look):
         audio = os.path.join(work, "audio.wav")
         sound(audio, wavs, spans, film["total"])
     video = os.path.join(work, "video.mp4")
-    why = encode(ffmpeg, frames, audio, video) or sheet(ffmpeg, frames, moments(film), work, os.path.join(work, "sheet.png"))
+    why = encode(ffmpeg, frames, audio, video)
+    if why:
+        return fail(why, 1)
+    sheets, why = sheet(ffmpeg, frames, moments(film), work)
     if why:
         return fail(why, 1)
     with open(os.path.join(work, "video.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(" ".join(scene["say"]) for scene in data["scenes"]) + "\n")
     size = os.path.getsize(video)
-    for source, suffix in (("video.txt", ".txt"), ("title.png", ".png"), ("sheet.png", ".sheet.png"),
-                           ("video.mp4", "")):
-        shutil.move(os.path.join(work, source), out + suffix)
-    say("%s: %d bytes, %d frames, %.1f s and an ending of %.1f s, which does not count; transcript %s.txt; title frame %s.png; sheet %s.sheet.png" % (
-        out, size, film["total"], lasts(film), ending(film) / FPS, out, out, out))
+    names = [sheet_name(out, n) for n in range(1, len(sheets) + 1)]
+    drop_sheets(out, len(names))
+    for source, target in zip(["video.txt", "title.png"] + sheets + ["video.mp4"],
+                              [out + ".txt", out + ".png"] + names + [out]):
+        shutil.move(os.path.join(work, source), target)
+    say("%s: %d bytes, %d frames, %.1f s and an ending of %.1f s, which does not count; transcript %s.txt; title frame %s.png; sheet %s" % (
+        out, size, film["total"], lasts(film), ending(film) / FPS, out, out, ", ".join(names)))
     return fail("made silent: " + silent, 3) if silent else 0
 
 
 def main(argv):
     path, out = argv[0], os.path.abspath(argv[1])
     given = json.loads(sys.stdin.read())
-    programs, board, launch = load("programs.py"), load("board.py"), load("launch.py")
+    programs, board, launch = load("programs.py"), BOARD, load("launch.py")
     loaded = board["load"](path, os.getcwd())
     if isinstance(loaded, board["Refused"]):
         return fail(loaded.message, 2)

@@ -22,8 +22,10 @@ import re
 import urllib.parse
 import xml.etree.ElementTree
 
-MAX_SECONDS = {"release": 60.0, "tour": 120.0}
-MAX_CHARS, MAX_PHRASE_BYTES, MAX_TYPED, MAX_PICTURE_BYTES = 6000, 4800, 200, 8000000
+#: The limits of a video (DR-0506.D1), here only: its length without the ending, its script, its file.
+MAX_SECONDS = {"release": 60.0, "tour": 600.0}
+MAX_CHARS, MAX_BYTES = 12000, 100000000
+MAX_PHRASE_BYTES, MAX_TYPED, MAX_PICTURE_BYTES = 4800, 200, 8000000
 #: Each drawn piece: its fields, and the fields of the items of those that hold objects (film/film.js draws them).
 PIECES = {
     "steps": ({"steps"}, {"steps": {"title", "note"}}),

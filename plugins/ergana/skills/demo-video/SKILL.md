@@ -8,7 +8,7 @@ allowed-tools:
   - Bash(python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/demo-video.py" hosts)
 ---
 
-Make one subtitled video from a JSON script you write: 30 to 45 s for a release (60 at most), 2 minutes at most for a big feature's tour. Straight to the point, at a sustained pace, with no pause, real motion in every scene, and the app's screens first.
+Make one subtitled video from a JSON script you write: 30 to 45 s for a release (60 at most). A big feature's tour follows what there is to show, 10 minutes at most, and that long for a very complex feature only (60 scenes and 12,000 characters of words at most). Straight to the point, at a sustained pace, with no pause, real motion in every scene, and the app's screens first.
 
 What it shows: $ARGUMENTS
 
@@ -196,26 +196,26 @@ Below, `demo` stands for `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/demo-video/d
 
 ## 5. A silent trial, and a close look
 
-From inside the repository, with the app running (allow the command 10 minutes). Before you start the app, check that its port is free, or you would film an older copy; keep what it writes, such as a sample database file, outside the repository when a setting allows it, else remove it at the end; run it in the background, stop it at the end, and check that the port is free again:
+From inside the repository, with the app running (allow the command 10 minutes). A film over about 2 minutes: run it in the background (your shell tool's background run: its foreground limit is 10 minutes) and wait for it to end. A silent film of 9 to 10 minutes took about 4 minutes on a busy Mac and 1 GB of free disk while it was made; a voice takes about one minute more per 40 phrases. Before you start the app, check that its port is free, or you would film an older copy; keep what it writes, such as a sample database file, outside the repository when a setting allows it, else remove it at the end; run it in the background, stop it at the end, and check that the port is free again:
 
 ```bash
 demo make <folder>/script.json <folder>/demo.mp4
 ```
 
-It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (the first frame, one frame per phrase, the closing, and the logo when there is one). **Read the sheet image** before anything is spoken or sent:
+It writes `demo.mp4`, `demo.mp4.txt` (the words), `demo.mp4.png` (first frame) and `demo.mp4.sheet.png` (the first frame, one frame per phrase, the closing, and the logo when there is one). **Read every sheet image** (24 stills each at most: a long film also has `demo.mp4.sheet-2.png` and so on, named in the line it prints) before anything is spoken or sent:
 
 - the first frame: covering the title, can one tell the feature from the picture alone? Nothing touches the title. Else draw it again;
 - no real name, email or street address, no key, token or password, nothing of a customer. One found: the data is not sample data, so use drawings and delete the video;
 - no unreadable text, nothing that matters cut off, no error page, spinner or empty screen;
 - each still shows what its sentence says, and stills of one scene differ (except `closing`);
 - it shows at least one edge case or limit, and nothing in it would suit another feature's video;
-- the length printed is 30 to 45 s, or up to 60 when the details need it: else add or cut words. The ending, about 4 s, does not count: neither here nor in the limits above.
+- the length printed is 30 to 45 s, or up to 60 when the details need it (a tour: what there is to show, 10 minutes at most): else add or cut words. The ending, about 4 s, does not count: neither here nor in the limits above.
 
 Fix the script and make it again.
 
 | Exit | Meaning | Do |
 | --- | --- | --- |
-| 0 | made | look at the sheet |
+| 0 | made | look at every sheet |
 | 2 | script refused, or a screen or text failed; one line says where | fix it, run again |
 | 3 | a voice was asked, the video is silent | use it, and say why in one line |
 | 4 | the voice's link is refused | get a new command once and write it to the file again (section 6); a second time, stay silent |
@@ -235,8 +235,8 @@ Otherwise:
    demo make <folder>/script.json <folder>/demo.mp4 --voice <folder>/voice
    ```
 
-   Only the words are sent. The file is read once and deleted: before each other run, write it again, with the same command while its link is valid. A run after a fix speaks only what changed. Exit 4: call `record_demo` with `narration: true` once more and write the new command. Read the sheet again.
-3. The person watches it and agrees before it is uploaded, unless the landing instructions say to post without asking. Then call `record_demo` with `gif: "new"` and run the upload command it answers on the MP4's full path.
+   Only the words are sent. The file is read once and deleted: before each other run, write it again, with the same command while its link is valid. A run after a fix speaks only what changed. Exit 4: call `record_demo` with `narration: true` once more and write the new command. Read every sheet again.
+3. The person watches it and agrees before it is uploaded, unless the landing instructions say to post without asking. Then call `record_demo` with `gif: "new"` and run the upload command it answers, with the MP4's full path in place of its placeholder, inside the quotes. It sends a large file in parts and prints the HTTP status: only 204 means the video is uploaded.
 
 ### No video
 

@@ -12,7 +12,7 @@
 The command holds a secret link: it comes by that file only, which is read once and deleted at once, never by an
 argument or a variable. Without it, or when it is "off", the video is silent. `make` writes <out.mp4>,
 <out.mp4>.txt (the transcript), <out.mp4>.png (its title frame) and <out.mp4>.sheet.png (one frame per phrase, to look
-at before it is sent). Exit 0: made; 2: usage, or the script is refused; 3: made silent although a voice was asked,
+at before it is sent; a long film has .sheet-2.png and so on). Exit 0: made; 2: usage, or the script is refused; 3: made silent although a voice was asked,
 with why; 4: the voice's link is refused; 5: a program is missing; 1: anything else. Each failure is one line on
 stderr. programs.py beside it holds the install, make.py the making. `video_offer` is the session start's offer of the
 download, which repo-checks.py loads. Python 3.9, standard library only.

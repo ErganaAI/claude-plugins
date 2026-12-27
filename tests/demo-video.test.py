@@ -1373,7 +1373,7 @@ def test_13_voice_failures():
 
     v = Voice([[200, "a", "audio"]], cache=False)
     v.speak(*["Phrase %d." % n for n in range(45)])
-    check("13 at most 20 calls a minute", v.clock.now >= 120 and len(v.calls()) == 45, v.clock.now)
+    check("13 at most 40 calls a minute", 60 <= v.clock.now < 120 and len(v.calls()) == 45, v.clock.now)
 
     m = Make(voice="401")
     r = m.run(a_board({"say": ["One."], "draw": {"piece": "closing", "title": "Bye"}}))
@@ -1400,8 +1400,7 @@ def test_14_refusals():
         ("a move keyed to a missing phrase", a_board(screen(on("wide", phrase=1))), "scene 1", "counted from 0"),
         ("an unknown screen field", a_board(screen(zoom=2)), "scene 1", "moves"),
         ("a phrase too long", a_board({"say": ["\u00e9" * 2500], "draw": good["draw"]}), "scene 1", "4800"),
-        ("a text too long", a_board({"say": ["a" * 3500], "draw": good["draw"]},
-                                    {"say": ["a" * 3000], "draw": good["draw"]}), "6000", "6000"),
+        ("a text too long", a_board(*[{"say": ["a" * 4500], "draw": good["draw"]}] * 3), "12000", "12000"),
         ("an unknown kind", a_board(good, kind="trailer"), "kind", "release"),
     ]
     for name, board, where, accepted in bad:
@@ -1425,6 +1424,8 @@ def test_14_refusals():
             ("a text that overflows", a_board(drawn(piece="steps", steps=[{"title": "A very long title " * 8}])),
              "scene 1"),
             ("a film too long", a_board(*long), "60 s"),
+            ("a tour over 10 minutes", a_board(*[{"say": ["word " * 195] * 4, "draw": good["draw"]}] * 3, kind="tour"),
+             "600 s"),
             ("nothing answering", a_board(a_screen(url="http://localhost:1/")), "scene 1")):
         r = m.run(board)
         check("14 %s: exit 2, one line, nothing spoken" % name, r.returncode == 2 and one_line(r)
@@ -1463,7 +1464,8 @@ def checked_video(name, m, r, ffmpeg):
     said, frames = about(ffmpeg, m.out)
     check("15 %s: 1280 by 720, H.264 High, yuv420p, 30 a second" % name,
           "1280x720" in said and "h264 (High)" in said and "yuv420p" in said and " 30 fps" in said, said)
-    check("15 %s: under 4 MB" % name, os.path.getsize(m.out) <= 4000000, os.path.getsize(m.out))
+    with open(m.out, "rb") as f:
+        check("15 %s: encoded at the best quality" % name, b"crf=24.0" in f.read())
     told = re.search(r"(\d+) frames", r.stdout)
     check("15 %s: its length is the timeline's, under 60 s" % name,
           told and int(told[1]) == frames and frames <= 1800, (told and told[1], frames))
@@ -1525,6 +1527,41 @@ def test_15_videos():
     if os.path.exists(m.out):
         said, _ = checked_video("drawings", m, r, ffmpeg)
         check("15 no sound", "Audio:" not in said, said)
+
+
+@group
+def test_26_long_tour():
+    """A tour over 2 minutes is made at full quality, with its stills on several sheets; over 100 MB is refused."""
+    said = "This sentence is one of many that a long tour of a large feature says, one by one."
+    scene = {"say": [said] * 4, "draw": {"piece": "steps", "steps": [{"title": "One"}, {"title": "Two"}]}}
+    m = Make()
+    for stale in (".sheet-3.png", ".sheet-12.png", ".sheet-notes.png"):
+        write(m.out + stale, "from an earlier run")
+    r = m.run(a_board(*[scene] * 7, kind="tour"))
+    lasted = re.search(r"([0-9.]+) s and an ending", r.stdout)
+    check("26 a tour of more than 2 minutes is made", r.returncode == 0 and lasted and float(lasted[1]) > 120,
+          (r.returncode, r.all))
+    if r.returncode == 0:
+        with open(m.out, "rb") as f:
+            check("26 at the best quality", b"crf=24.0" in f.read())
+        ffmpeg = ffmpeg_of(m.folder)
+        sizes = [re.search(r" (\d+x\d+)", about(ffmpeg, m.out + suffix)[0])[1]
+                 for suffix in (".sheet.png", ".sheet-2.png") if os.path.exists(m.out + suffix)]
+        # The first frame and 28 phrases: 24 stills, then 5 on two rows.
+        check("26 at most 24 stills a sheet", sizes == ["1302x1974", "1302x498"], sizes)
+        check("26 the line names every sheet", "sheet %s.sheet.png, %s.sheet-2.png" % (m.out, m.out) in r.stdout,
+              r.stdout)
+        left = sorted(os.path.basename(p) for p in glob.glob(m.out + ".sheet-*"))
+        check("26 the earlier run's higher sheets are gone, and nothing else",
+              left == ["out.mp4.sheet-2.png", "out.mp4.sheet-notes.png"], left)
+
+    make = load_module("make.py")
+    runs = []
+    make["run_ffmpeg"] = lambda ffmpeg, args: runs.append(args) or write(args[-1], "x" * 11) or ""
+    make["BOARD"]["MAX_BYTES"] = 10
+    why = make["encode"]("ffmpeg", TMP, None, TMP + "/large.mp4")
+    check("26 over the limit: one line, and no lower quality is tried",
+          why and "shorten" in why and "\n" not in why and len(runs) == 1, (why, len(runs)))
 
 
 def processes_of(word):
