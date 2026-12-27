@@ -1035,6 +1035,10 @@ for label, text in (("a quoted alias with parentheses", 'CREATE VIEW v AS SELECT
                     ("a lone quote in a line comment", """SELECT 1 -- 5"\n FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"')):
     got = pushed({"db/f.sql": plpgsql_fn("t text", "EXECUTE format('" + text + "', t);")}, USERS)
     check("engine 12, EXECUTE: nothing between two names is lost: " + label, got == ("failed", [("db/f.sql", 4)], False, 1), got)
+for label, text in (("a dollar string", 'SELECT $$5"$$ FROM %s AS a' + JOINED + 'NATURAL JOIN "z"'),
+                    ("a nested comment", 'SELECT /* a /* b */ 5" */ 1 FROM %s AS a' + JOINED + 'NATURAL JOIN "z"')):
+    got = pushed({"db/f.sql": plpgsql_fn("t text", "EXECUTE format('" + text + "', t);").replace("$$", "$b$").replace("$b$5\"$b$", "$$5\"$$")}, USERS)
+    check("engine 12, EXECUTE: a lone quote in " + label + " never passes unread SQL", got == ("passed", [], True, 0) or got[0] == "failed", got)
 UNREAD_LACKS = dict(sql(N("CreateStmt", unless=[{"match": N("CreateFunctionStmt", lacks=[{"match": NEXTVAL["report"]["node"]}]), "scope": "folder",
                                                  "same": [[["relation", "relname"], ["funcname", "String", "sval"]]]}])), engine=12)
 got = pushed({"db/a.sql": "CREATE TABLE f (a int);\n"}, UNREAD_LACKS,

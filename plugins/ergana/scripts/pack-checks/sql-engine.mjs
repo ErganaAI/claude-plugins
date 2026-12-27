@@ -624,6 +624,7 @@ const uncut = (text) => text.replace(TOKENS, (written) => {
   if (!name.includes(HOLE) || Buffer.byteLength(name) <= 63) return written;
   const start = name.slice(0, name.indexOf(HOLE));
   if (Buffer.byteLength(start) >= 63) return written; // all PostgreSQL keeps is known
+  if (/\s/.test(name)) textUnread = true; // or SQL, between the lone quotes of a dollar string or a nested comment
   const end = name.slice(name.lastIndexOf(HOLE) + HOLE.length + 6);
   const ascii = Buffer.byteLength(name) === name.length; // else 8 characters, 24 bytes at most, on each side
   const last = end.slice(ascii ? -16 : -8);
