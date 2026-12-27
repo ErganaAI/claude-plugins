@@ -25,9 +25,10 @@
 // or plpgsql, stmts are the body's SQL statements, or libpg_query's PLpgSQL_function tree, each of whose PLpgSQL_expr
 // gets `stmts`, its SQL parsed; `parsed` is false when a part of the body could not be parsed or bodies nest deeper
 // than MAX_BODY_DEPTH. In any other language the body is opaque text: parsed false, no stmts.
-// For a rule of engine 12, a PLpgSQL_stmt_dynexecute whose text is a string, format('...', ...) or pieces joined by ||
-// gets `executed`, that text parsed: each piece only known at run time is a name of its own (HOLE), the same for the same
-// expression. A text that does not parse stays opaque and its file does not count as checked; a variable's is opaque.
+// For a rule of engine 12, a statement that runs a text (EXECUTE, FOR ... IN EXECUTE, RETURN QUERY EXECUTE, OPEN ... FOR
+// EXECUTE) gets `executed`, that text parsed, when it is a string, format('...', ...) or pieces joined by || or concat():
+// each piece only known at run time is a name of its own (HOLE), the same for the same expression. A text that does not
+// parse, or holds SQL written inside another expression (a CASE), counts as a body not read whole; a variable's is opaque.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9|12, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
@@ -49,11 +50,11 @@
 //                                         of the other's is one of this node's (differs: in has only)
 //   J     {match: Q, scope: "file"|"folder", same: [[K, K]], differs?: [[K, K]]}   another node of the file, or of
 //                                         any .sql file of the folder, the same way (also: one at least; unless:
-//                                         none; differs: in also only). A name known at run time only equals, in
-//                                         an unless, any name; in an also, the same expression's. In a rule of
-//                                         engine 12, a string literal ('s."I"', as ::regclass takes it) also equals
-//                                         the last name it writes (I)
-//         scope "earlier" (engine 12): of an earlier statement of the file; "transaction" (engine 12, also only): of
+//                                         none; differs: in also only). In a rule of engine 12, a name known at run
+//                                         time only equals, in an unless, any name; in an also, the same
+//                                         expression's; and a string literal ('s."I"', as ::regclass takes it) also equals
+//                                         the last name it writes (I), known at run time only or not
+//         scope "earlier" (engine 12): of an earlier statement of the file, or of the same DO block; "transaction" (engine 12, also only): of
 //         the file, run in the same transaction (places())
 //   K     [step...]: a field name or node type walked into, a list on the way walked item by item; or an integer i,
 //         the item at position i of a list there (0 the first, -1 the last; none when the list is shorter, nothing
@@ -78,7 +79,7 @@
 // the answer's stderr then says "skipped: N file(s) the parser cannot read", N counting both, and those of the folder's
 // .sql files a join over the folder met. An extension is matched whatever its case (INIT.SQL).
 import { createRequire } from "node:module";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,8 +196,8 @@ const isSql = (p) => hasExtension(p, [".sql"]);
 const readable = (p) => isSql(p) || CODE_FILE.test(p);
 
 let parsed = new Map();
-// Whether the file being read holds SQL the parser refuses: a string that starts like a statement (it may be prose) or the
-// text of an EXECUTE, or, in `bodyUnread`, a function body.
+// Whether the file being read holds SQL the parser refuses: a string that starts like a statement (it may be prose), or,
+// in `bodyUnread`, a function body or the text of an EXECUTE in one.
 let partial = false;
 let bodyUnread = false;
 let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
@@ -596,38 +597,58 @@ function plpgsql(func, first, lines, depth) {
       continue;
     }
     for (const item of Object.values(obj)) stack.push([item, at]);
-    if (executes && type === "PLpgSQL_stmt_dynexecute") {
-      const text = executed(obj.query && obj.query.PLpgSQL_expr);
-      const stmts = text === null ? null : parseSql(text);
+    const run = executes ? obj.dynquery || (RUNS_TEXT.has(type) && obj.query) : null;
+    const text = run ? executed(run.PLpgSQL_expr) : null;
+    if (text !== null) {
+      const stmts = parseSql(text);
       if (stmts) obj.executed = embed(stmts, text, at);
-      else if (text !== null) partial = true;
+      else bodyUnread = true;
     }
   }
   return ok;
 }
 
-const HOLE = "ergana_hole_";
-// A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written.
-const hole = (node) => HOLE + createHash("sha256")
-  .update(JSON.stringify(node, (k, v) => (k === "location" ? undefined : v)) || "").digest("hex").slice(0, 8);
+const RUNS_TEXT = new Set(["PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors"]);
+// Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it.
+const HOLE = "ergana_hole_" + randomBytes(4).toString("hex") + "_";
+const HOLES = new RegExp(HOLE + "[0-9a-f]{8}", "g");
+let holes = new WeakMap();
+// A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written. SQL written
+// inside that expression is not read.
+function hole(node) {
+  if (!node || typeof node !== "object") return HOLE + "00000000";
+  if (!holes.has(node)) {
+    const text = JSON.stringify(node, (k, v) => (k === "location" ? undefined : v));
+    holes.set(node, HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 8));
+    for (const [type, o] of nodes(node)) if (type === "A_Const" && o.sval && STATEMENT.test(o.sval.sval || "")) bodyUnread = true;
+  }
+  return holes.get(node);
+}
 
-// The SQL an EXECUTE's text writes, or null when it cannot be told.
+// The SQL an EXECUTE's text writes, or null when all of it is known at run time only.
 function executed(expr) {
   const stmts = expr && typeof expr.query === "string" ? expression(expr.query, expr.parseMode) : null;
   const target = stmts && stmts.length === 1 && at(stmts[0], ["stmt", "SelectStmt", "targetList", 0, "ResTarget", "val"])[0];
-  const text = target ? sqlText(target) : null;
-  return text === null || !/\s/.test(text.trim()) ? null : text;
+  const text = target ? sqlText(target) : "";
+  return text.replace(HOLES, "").trim() ? text : null;
 }
 
+const joined = (node) => own(node, "A_Expr") && scalars(at(node, ["A_Expr", "name", "String", "sval"])).join() === "||";
 function sqlText(node) {
   const w = wrapper(node);
   if (!w) return "";
   const [type, obj] = w;
   if (type === "A_Const") return obj.sval ? obj.sval.sval || "" : "";
   if (type === "TypeCast") return sqlText(obj.arg);
-  if (type === "A_Expr" && scalars(at(obj, ["name", "String", "sval"])).join() === "||") return sqlText(obj.lexpr) + sqlText(obj.rexpr);
+  if (joined(node)) {
+    const pieces = [];
+    let left = node;
+    for (; joined(left); left = left.A_Expr.lexpr) pieces.push(sqlText(left.A_Expr.rexpr)); // a loop: a chain may be long
+    return sqlText(left) + pieces.reverse().join("");
+  }
   const name = type === "FuncCall" ? scalars(at(obj, ["funcname", -1, "String", "sval"]))[0] : "";
   if (name === "quote_literal" || name === "quote_nullable") return "''";
+  if (name === "concat") return (obj.args || []).map(sqlText).join("");
   const [format, ...args] = obj.args || [];
   if (name !== "format" || !at(format, ["A_Const", "sval"]).length) return hole(node);
   let next = 0;
@@ -708,45 +729,71 @@ function field(f) {
   };
 }
 
-// True when, for each pair of paths, the other node holds at its path a value this one holds at its own; with `loose`, a
-// name known at run time only is any name.
-const written = (v) => (typeof v === "string" ? /^(?:"[^"]+"\.|[\w$]+\.)?(?:"([^"]+)"|([\w$]+))$/.exec(v) : null);
+// The relation a string literal names as ::regclass takes it ('s."I"'), or null. Longer than two names, it is none.
+function written(v) {
+  const m = typeof v === "string" && v.length < 135 ? /^(?:(?:"([^"]+)"|([\w$]+))\.)?(?:"([^"]+)"|([\w$]+))$/.exec(v) : null;
+  return m && { schemaname: m[1] || m[2], relname: m[3] || m[4] };
+}
 const unknown = (v) => typeof v === "string" && v.includes(HOLE);
+// True when, for each pair of paths, the other node holds at its path a value this one holds at its own; in a rule of
+// engine 12 with `loose`, a name known at run time only is any name, but a literal's: it may be any text.
 function shares(pairs, mine, other, loose = false) {
   return pairs.every(([a, b]) => {
     const left = new Set(scalars(at(mine, a)));
     const values = scalars(at(other, b));
-    if (executes && b.slice(-2).join() === "sval,sval") {
-      for (const name of values.map(written)) if (name) values.push(name[1] || name[2]);
+    const literal = b.slice(-2).join() === "sval,sval";
+    if (executes && literal) {
+      for (const name of values.map(written)) if (name) values.push(name.relname);
     }
+    const any = executes && loose && left.size > 0;
+    const mineUnknown = any && [...left].some(unknown);
     return values.some((v) => {
       spend();
-      return left.has(v) || (loose && left.size > 0 && (unknown(v) || [...left].some(unknown)));
+      return left.has(v) || mineUnknown || (any && !literal && unknown(v));
     });
   });
 }
 
-// Where each node of a file runs: its statement's position (at) and its transaction (run), as numbers; the transaction
-// is null for a block that commits by itself. A file is one
-// transaction, as most migration tools run it, but for its own BEGIN and COMMIT; one that holds a statement PostgreSQL
-// refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside them.
-const APART = [["IndexStmt", "concurrent"], ["DropStmt", "concurrent"], ["VacuumStmt", "is_vacuumcmd"]];
-const NO_TRANSACTION = /^\s*--.*\b(?:(?:no|disable)[ _-]?transaction|transaction\s*[:=]\s*(?:false|off|none)|txmode\s+none)\b/im;
+// Where each node of a file runs: its statement's position (at), those of a PL/pgSQL body counted too, and its
+// transaction (run), as numbers; the transaction is null for a block that commits by itself. A file is one transaction,
+// as most migration tools run it, but for its own BEGIN and COMMIT and Liquibase's changesets; one that holds a statement
+// PostgreSQL refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside them.
+const APART = new Set(["CreatedbStmt", "DropdbStmt", "AlterSystemStmt", "CreateTableSpaceStmt", "DropTableSpaceStmt"]);
+const COMMITS = new Set(["PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback"]);
+const NO_TRANSACTION = /^[ \t]*--.*\b(?:(?:no|disable)[ _-]?(?:transaction|tx)|(?:(?:run|execute)in)?transaction[ \t]*[:=][ \t]*["']?(?:false|off|none)|txmode[ \t]+none)\b/im;
+const CHANGESET = /^[ \t]*--[ \t]*changeset[ \t]+[^\s:]+:\S/i;
+function runsApart(stmt) {
+  const [type, s] = Object.entries(stmt)[0] || [];
+  return APART.has(type) || Boolean(s && (s.concurrent || s.is_vacuumcmd)) && ["IndexStmt", "DropStmt", "VacuumStmt"].includes(type)
+    || (type === "ReindexStmt" && scalars(at(s, ["params", "DefElem", "defname"])).includes("concurrently"))
+    || (type === "AlterTableStmt" && at(s, ["cmds", "AlterTableCmd", "def", "PartitionCmd", "concurrent"]).includes(true))
+    || (type === "DoStmt" && [...nodes(s)].some(([t]) => COMMITS.has(t)));
+}
 function places(f) {
   if (f.places) return f.places;
-  const kind = (raw) => (raw.stmt.TransactionStmt ? raw.stmt.TransactionStmt.kind || "TRANS_STMT_BEGIN" : "");
-  const alone = NO_TRANSACTION.test(f.text) || f.roots.some(({ stmt }) => APART.some(([t, flag]) => stmt[t] && stmt[t][flag]));
+  const alone = NO_TRANSACTION.test(f.text) || f.roots.some(({ stmt }) => runsApart(stmt));
+  const changesets = f.text.split("\n").flatMap((text, i) => (CHANGESET.test(text) ? [i + 1] : []));
   f.places = new Map();
   let n = 0;
+  let position = 0;
+  let begun = 0; // how many of the changesets began
   let open = false;
-  for (const [at, raw] of f.roots.entries()) {
-    const k = kind(raw);
-    const edge = /_(BEGIN|START|COMMIT|ROLLBACK|PREPARE)$/.test(k);
-    if (edge || (alone && !open)) n++;
-    if (edge) open = /_(BEGIN|START)$/.test(k);
+  for (const raw of f.roots) {
+    const kind = raw.stmt.TransactionStmt ? raw.stmt.TransactionStmt.kind || "TRANS_STMT_BEGIN" : "";
+    const begins = /_(BEGIN|START)$/.test(kind);
+    const edge = begins ? !open : /_(COMMIT|ROLLBACK|PREPARE)$/.test(kind); // PostgreSQL ignores a BEGIN in a transaction
+    const before = begun;
+    while (changesets[begun] < f.lines.get(raw)) begun++;
+    if (begun > before) open = false;
+    if (edge || begun > before || (alone && !open)) n++;
+    if (edge) open = begins;
+    position++;
     const inside = [...nodes(raw.stmt)];
     const run = inside.some(([t]) => t === "PLpgSQL_stmt_commit") ? null : n;
-    for (const [, o] of inside) f.places.set(o, { at, run });
+    for (const [t, o] of inside) {
+      if (t.startsWith("PLpgSQL_stmt_")) position++;
+      f.places.set(o, { at: position, run });
+    }
   }
   return f.places;
 }
@@ -799,14 +846,16 @@ function joins(list, want) {
       return cache.get(f);
     };
     return (obj, f) => {
-      const reaches = (o) => {
-        if (j.scope === "file" || j.scope === "folder") return true;
-        const [mine, its] = [places(f).get(obj), places(f).get(o)];
-        return j.scope === "earlier" ? its.at < mine.at : mine.run !== null && its.run === mine.run;
-      };
+      const mine = j.scope === "earlier" || j.scope === "transaction" ? places(f).get(obj) : null;
       for (const other of j.scope === "folder" ? folderFiles() : [f]) {
         for (const o of hits(other)) {
-          if (o !== obj && reaches(o) && shares(j.same, obj, o, !want) && differs(diff, obj, o)) return want;
+          if (mine) {
+            spend();
+            const its = places(f).get(o);
+            if (j.scope === "earlier" && its.at >= mine.at) break; // hits come in source order
+            if (j.scope === "transaction" && (mine.run === null || its.run !== mine.run)) continue;
+          }
+          if (o !== obj && shares(j.same, obj, o, !want) && differs(diff, obj, o)) return want;
         }
       }
       // none found: unknown for `unless` when a .sql file of the folder could not be read
@@ -988,6 +1037,7 @@ function check(input, files) {
   unread = new Set();
   unreadBodies = new Set();
   pushedCode = [];
+  holes = new WeakMap();
   executes = Boolean(input && input.rule && input.rule.engine === 12);
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
     return { code: 2, out: "", err: "no file given" };
@@ -1064,10 +1114,10 @@ function provesEmpty(s) {
 // true), pack-checks.py's MAY_EXIST_RULES, and as old for the others.
 // A third element "index" marks the span of a CREATE INDEX that PostgreSQL cannot build CONCURRENTLY, whatever the table
 // holds: ON ONLY, or on a table of `parents` (partitionedTables). Only require-concurrent-index-creation is false there.
-// A third element "attach" marks an ALTER TABLE whose every constraint added without NOT VALID is a foreign key the
+// A third element "attach" marks an ALTER TABLE, on a table of `keyed` (partitionedTables), whose every constraint added without NOT VALID is a foreign key the
 // project validates under that name on other tables (validatedOn), as PostgreSQL 17 and older want it: each partition
 // first, then the partitioned table, which scans nothing. Only constraint-missing-not-valid is false there.
-function newTableSpans(f, parents, validated = new Map()) {
+function newTableSpans(f, { parents, keyed }, validated) {
   const made = new Map(); // table: "created", "exists" (perhaps before the file) or "proven" empty
   const key = tableKey;
   const of = (rel) => (rel && rel.relname ? key(rel.schemaname, rel.relname) : null);
@@ -1117,7 +1167,7 @@ function newTableSpans(f, parents, validated = new Map()) {
       for (const o of s.objects || []) {
         end(((o.List && o.List.items) || []).map((i) => i.String && i.String.sval).pop());
       }
-    } else if (type === "RenameStmt" && s.renameType === "OBJECT_TABLE") {
+    } else if (type === "RenameStmt" && ["OBJECT_TABLE", "OBJECT_MATVIEW"].includes(s.renameType)) {
       const how = made.get(of(s.relation));
       end(s.relation.relname);
       end(s.newname);
@@ -1143,13 +1193,13 @@ function newTableSpans(f, parents, validated = new Map()) {
         for (const before of seen.slice(since)) if (before.table === table) before.empty = true;
       }
       const index = type === "IndexStmt";
-      const added = (s.cmds || []).flatMap(({ AlterTableCmd: c }) => (c && c.subtype === "AT_AddConstraint" && c.def.Constraint
-        && !c.def.Constraint.skip_validation ? [c.def.Constraint] : []));
-      const attach = added.length > 0 && added.every((c) => {
+      const proves = (tables) => tables.has(table) && !(setsPath(f) && !s.relation.schemaname);
+      const added = scanning(s);
+      const attach = added.length > 0 && proves(keyed) && added.every((c) => {
         const on = c.contype === "CONSTR_FOREIGN" && validated.get(c.conname);
         return Boolean(on) && !on.has(s.relation.relname);
       });
-      const parent = index && (!s.relation.inh || (parents.has(table) && !(setsPath(f) && !s.relation.schemaname)));
+      const parent = index && (!s.relation.inh || proves(parents));
       seen.push({ table, span: [f.lines.get(raw), f.ends.get(raw)], empty: made.has(table), exists: made.get(table) === "exists", index, parent, attach });
     }
   }
@@ -1167,13 +1217,18 @@ function newTableSpans(f, parents, validated = new Map()) {
   ];
 }
 
+// The constraints an ALTER TABLE adds without NOT VALID.
+const scanning = (s) => (s.cmds || []).flatMap(({ AlterTableCmd: c }) => (c && c.subtype === "AT_AddConstraint" && c.def.Constraint
+  && !c.def.Constraint.skip_validation ? [c.def.Constraint] : []));
+// The foreign keys with a name a file adds without NOT VALID, each with its table.
+const foreignKeys = (f) => f.roots.flatMap(({ stmt: { AlterTableStmt: s } }) => (s ? scanning(s) : [])
+  .filter((c) => c.contype === "CONSTR_FOREIGN" && c.conname).map((c) => ({ name: c.conname, table: s.relation })));
+
 // The constraints of the project's .sql files a VALIDATE CONSTRAINT names, each with the tables it is on (a table known at
-// run time only is a name of its own), read only when a pushed file adds a named foreign key without NOT VALID.
-function validatedOn(pushed, ends) {
+// run time only is a name of its own), read only when a pushed file adds a named foreign key without NOT VALID to a table of `keyed`.
+function validatedOn(pushed, keyed, ends) {
   const found = new Map();
-  const names = pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => ((stmt.AlterTableStmt && stmt.AlterTableStmt.cmds) || [])
-    .map(({ AlterTableCmd: c }) => c && c.def && c.def.Constraint).filter((c) => c && c.contype === "CONSTR_FOREIGN" && c.conname)
-    .map((c) => c.conname)));
+  const names = pushed.flatMap(foreignKeys).filter(({ table }) => keyed.has(tableKey(table.schemaname, table.relname))).map((k) => k.name);
   for (const real of names.length ? sqlPaths() : []) {
     if (Date.now() >= ends) return new Map();
     if (segments(real).some((d) => TEST_FOLDERS.has(d.toLowerCase()))) continue;
@@ -1198,13 +1253,15 @@ function configsPath(stmt) {
   return tree.includes('"set_config"') && /"search_path"/i.test(tree);
 }
 
-// Which tables the project's .sql files prove partitioned, among those `pushed` files index: created PARTITION BY, given
+// Which tables the project's .sql files prove partitioned, among those `pushed` files index or add a foreign key to: created PARTITION BY, given
 // a partition (PARTITION OF, ATTACH PARTITION) or losing one (DETACH PARTITION). The order of the files is not known, so
 // a name that another relation also takes (CREATE, AS SELECT, SELECT INTO, RENAME, SET SCHEMA) proves nothing, nor one a
 // file the parser cannot read holds, nor one in a schema that another is renamed to (an unqualified name after any such
 // rename). A test folder's file (TEST_FOLDERS) proves nothing but may take a name. A DROP is no such sign: a down migration has one. Names match as in newTableSpans; an
 // unqualified one proves nothing in a file that sets search_path. Only a file that holds an indexed name is parsed; past
-// `ends` (Date.now()) nothing is proven.
+// `ends` (Date.now()) nothing is proven. The answer's `keyed` are those a foreign key is added to: a query of pg_inherits
+// that names the table proves these too, as a migration loops on the partitions; not `parents`, a table others inherit from
+// being indexed CONCURRENTLY like any.
 // ponytail: files sqlPaths leaves out (dot and build folders) are not seen, so a plain table made there denies nothing.
 // ponytail: a table migrations replaced by a partitioned one of the same name keeps its alerts, and a plain table made
 // inside a DO block or outside .sql files is not seen; both would need the migrations run in order.
@@ -1212,34 +1269,41 @@ const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "e2
 const RELATIONS = new Set(["OBJECT_TABLE", "OBJECT_MATVIEW", "OBJECT_VIEW", "OBJECT_FOREIGN_TABLE", "OBJECT_INDEX", "OBJECT_SEQUENCE"]);
 // Whether a text may rename a schema; the parser then tells. Two words anywhere: linear, and no comment hides them.
 const mayRenameSchema = (text) => /\bschema\b/i.test(text) && /\brename\b/i.test(text);
+const NONE = { parents: new Set(), keyed: new Set() };
 function partitionedTables(pushed, ends) {
-  const names = new Set(pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => (stmt.IndexStmt ? [stmt.IndexStmt.relation.relname] : []))));
+  const names = new Set(pushed.flatMap((f) => f.roots.flatMap(({ stmt }) => (stmt.IndexStmt ? [stmt.IndexStmt.relation.relname] : []))
+    .concat(foreignKeys(f).map((k) => k.table.relname))));
   const holds = [...names].map((n) => [n, new RegExp("(?<![\\w$])" + n.replaceAll('"', '""').replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w$])", "i")]);
   const proven = new Set();
+  const inherited = new Set(); // as a query of pg_inherits names them
   const plain = new Map(); // a bare name: the schemas ("" when not said) of the plain tables that have it
   const renamed = new Set(); // the names schemas were renamed to
   const deny = (schema, name) => plain.set(name, (plain.get(name) || new Set()).add(schema || ""));
   for (const real of sqlPaths()) {
-    if (Date.now() >= ends) return new Set();
+    if (Date.now() >= ends) return NONE;
     const text = reads.read(real, readable);
-    if (text === null) return new Set();
+    if (text === null) return NONE;
     const held = holds.filter(([, re]) => re.test(text));
     const schemas = mayRenameSchema(text);
     if (!held.length && !schemas) continue;
     const f = info(real);
     if (!f) {
-      if (schemas) return new Set();
+      if (schemas) return NONE;
       for (const [n] of held) deny("", n);
       continue;
     }
     const moved = setsPath(f);
     const tested = segments(real).some((d) => TEST_FOLDERS.has(d.toLowerCase()));
-    const prove = (rel) => {
-      if (rel && !tested && (rel.schemaname || !moved)) proven.add(tableKey(rel.schemaname, rel.relname));
+    const prove = (rel, into = proven) => {
+      if (rel && !tested && (rel.schemaname || !moved)) into.add(tableKey(rel.schemaname, rel.relname));
     };
     // CREATE SCHEMA app CREATE TABLE t: the tables it makes are statements of their own, in that schema
     const statements = f.roots.flatMap(({ stmt }) => [stmt, ...((stmt && stmt.CreateSchemaStmt && stmt.CreateSchemaStmt.schemaElts) || [])
       .map((e) => (e.CreateStmt ? { CreateStmt: { ...e.CreateStmt, relation: { schemaname: stmt.CreateSchemaStmt.schemaname, ...e.CreateStmt.relation } } } : e))]);
+    for (const [type, s] of /\bpg_inherits\b/i.test(text) ? f.roots.flatMap(({ stmt }) => [...nodes(stmt)]) : []) {
+      if (type !== "SelectStmt" || !at(s, ["fromClause", "RangeVar", "relname"]).includes("pg_inherits")) continue;
+      for (const [t, o] of nodes(s.whereClause)) if (t === "A_Const" && o.sval) prove(written(o.sval.sval), inherited);
+    }
     for (const stmt of statements) {
       const [type, s] = Object.entries(stmt || {})[0] || [];
       const made = type === "CreateTableAsStmt" ? s.into && s.into.rel : type === "SelectStmt" ? s.intoClause && s.intoClause.rel : null;
@@ -1257,12 +1321,14 @@ function partitionedTables(pushed, ends) {
       }
     }
   }
-  return new Set([...proven].filter((k) => {
+  const free = (k) => {
     const [schema, name] = JSON.parse(k);
     if (schema ? renamed.has(schema) : renamed.size) return false;
     const taken = plain.get(name);
     return !taken || (schema && !taken.has(schema) && !taken.has(""));
-  }));
+  };
+  const parents = new Set([...proven].filter(free));
+  return { parents, keyed: new Set([...parents, ...[...inherited].filter(free)]) };
 }
 
 let input;
@@ -1274,13 +1340,13 @@ try {
 if (input && Array.isArray(input.new_tables) && typeof input.folder === "string") {
   // stdin {"new_tables": [file...], "folder": <absolute>, "project": <absolute, in it>, "seconds": n}: stdout
   // {file: [[first line, last line]...]} for each .sql file of the folder that parses and has statements newTableSpans
-  // names. With a project, a second line answers again with the parents its .sql files prove partitioned and the constraints they validate, read for at most
-  // `seconds`; the first stands when that fails or runs out of time. Exit 0.
+  // names. With a project, a second line answers again with the parents its .sql files prove partitioned, and a third with
+  // the constraints they validate, read for at most `seconds`; the line before stands when one fails or runs out of time. Exit 0.
   const read = new Map();
-  const answer = (parents, validated) => {
+  const answer = (tables, validated = new Map()) => {
     const spans = {};
     for (const [file, f] of read) {
-      const found = newTableSpans(f, parents, validated);
+      const found = newTableSpans(f, tables, validated);
       if (found.length) spans[file] = found;
     }
     fs.writeSync(1, JSON.stringify(spans) + "\n");
@@ -1294,12 +1360,15 @@ if (input && Array.isArray(input.new_tables) && typeof input.folder === "string"
       const f = info(real);
       if (f) read.set(file, f);
     }
-    answer(new Set());
+    answer(NONE);
     if (typeof input.project === "string") {
       enter(input.project);
       const ends = Date.now() + 1000 * (Number(input.seconds) || 0);
       const pushed = [...read.values()];
-      answer(partitionedTables(pushed, ends), validatedOn(pushed, ends));
+      const tables = partitionedTables(pushed, ends);
+      answer(tables);
+      const validated = validatedOn(pushed, tables.keyed, ends);
+      if (validated.size) answer(tables, validated);
     }
   } catch {
     // a limit or a parser failure: the line written stands, and with none every finding stays

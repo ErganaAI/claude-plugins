@@ -5,7 +5,7 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.47.0 (2026-12-27)
 
 - SQL checks can now follow the order of a migration's statements, what runs in one transaction, and SQL run by EXECUTE. Two false alarms are gone, on materialized views and partitions' foreign keys.
-- A file ending in .SQL, or in capitals in any other language, is now checked too. SQL function code a check cannot read is always reported as unread, never as passed.
+- A file ending in .SQL, or in capitals in any other language, is now checked too. A file with a SQL function the parser cannot read is now reported as not fully read.
 - Long sessions answer sooner: naming the session no longer reads its whole history at each message.
 
 ## 0.46.0 (2026-12-27)
