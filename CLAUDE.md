@@ -6,7 +6,7 @@ Claude sessions merge their own pull requests here (Fabien, 18 Dec 2026), as the
 
 ## The Mac preflight
 
-Run it by asking the session "Mac preflight test runner" with SendMessage and the pull request's number, as soon as the branch is pushed: it runs `scripts/preflight.sh <n>` on Fabien's Mac and posts the `preflight` status. The dev container is Linux and must never post it. The session goes on meanwhile and uses the answer when it comes, red included (fix, push, ask again).
+It runs on the Mac of the developer you work for, as soon as the pull request is open. On that Mac: run `sh scripts/preflight.sh <n>` yourself, in the background; it posts the `preflight` status (README, Tests). In the dev container (Linux): never run it; ask a session that runs on that developer's Mac (Fabien's is named "Mac preflight test runner") with SendMessage and the pull request's number. The session goes on meanwhile and uses the answer when it comes, red included (fix, push, then run it, or ask for it, again).
 
 ## A release
 
