@@ -37,6 +37,9 @@
 #   prepared, the check's id and (begin_check) the agent's id, whatever the agent typed; a
 #   record_check with verdicts must carry the nonce of the code the judge was handed
 #   (check-work.py); an input past 240,000 bytes is denied.
+# - begin_simulation and record_simulation (0.46.0) are for the ergana:simulate subagent only; simulation-input.py
+#   builds their whole input: the subagent's own id and type and, for record_simulation, what it used, whatever the
+#   agent typed. They come back approved for the same reason as the three below;
 # - check_done, begin_check and record_check also come back approved (permissionDecision "allow", 0.25.1),
 #   once every refusal above has passed: Claude Code's auto mode refuses a call whose input a hook changed
 #   after its review, so the done gate could never be passed there. Only these three, as an approval skips the
@@ -90,6 +93,13 @@ case $tool in
   begin_check | record_check)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"ergana:check"' ||
       deny "Ergana's $tool is for the ergana:check subagent only: when Ergana refuses the stop, run that subagent as its instructions say." ;;
+  begin_simulation | record_simulation)
+    printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"ergana:simulate"' ||
+      deny "Ergana's $tool is for the ergana:simulate subagent only: when Ergana says a simulation waits, launch that subagent as its message says."
+    command -v python3 >/dev/null 2>&1 || deny "Ergana's simulation needs python3 on this machine."
+    printf '%s' "$input" | python3 -I "$(dirname "$0")/simulation-input.py" "$tool" ||
+      deny "Ergana's plugin could not build this simulation call. Try again."
+    exit 0 ;;
 esac
 # A check tool is never sent with the agent's own values.
 fail() {
