@@ -143,10 +143,16 @@ check p-time "$([ $(($(date +%s) - from)) -lt 5 ] && echo fast)" fast
 reset; ai 'Auto'; prompt >/dev/null; custom 'Auto'; custom 'My work'; far; ai 'Auto 2'
 check p-person "$(prompt)$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|My work|'
 # the generated title is far from the end, the title set is not
-reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Auto'; far; custom 'Auto'
-check p-generated "$(title "$(prompt)")" 'F3 · Auto'
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Auto'; prompt >/dev/null; ai 'Auto 2'; far; custom 'F3 · Auto'
+check p-generated "$(title "$(prompt)")" 'F3 · Auto 2'
 # a title still being written is not read
 reset; ai 'Whole'; printf '{"type":"ai-title","aiTitle":"Cut' >>"$tr"
 check p-cut "$(title "$(prompt)")" 'Whole'
+
+# (q) the search fails: nothing is named, the person's name is not written over
+reset; ai 'Auto'; prompt >/dev/null; custom 'Auto'; custom 'My work'
+mkdir -p "$tmp/bin"; printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/python3"; chmod +x "$tmp/bin/python3"
+check q "$(PATH="$tmp/bin:$PATH" prompt)" ''
+check q-after "$(prompt)$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|My work|'
 
 exit $failed

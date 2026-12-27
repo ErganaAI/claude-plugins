@@ -44,7 +44,8 @@ suf=$(parts suffix; printf x); suf=${suf%x}
 now=$(wc -c <"$transcript" | tr -d ' ')
 # The latest generated title, then the latest title set (JSON-escaped), one per line, empty when none. Searched from the
 # end of the file: a long session's transcript is hundreds of MB, and grep on all of it takes longer than the hook's
-# timeout. The hook's own session_title is only the title set, never the generated one.
+# timeout. The hook's own session_title is only the title set, never the generated one. A failed search names nothing:
+# read as "no title set", it would write over the person's name.
 titles=$(python3 -I -c '
 import mmap, re, sys
 def latest(m, field):
@@ -57,7 +58,7 @@ def latest(m, field):
     return b""
 with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
     sys.stdout.buffer.write(latest(m, b"aiTitle") + b"\n" + latest(m, b"customTitle") + b"\n")
-' "$transcript" 2>/dev/null)
+' "$transcript" 2>/dev/null) || exit 0
 ai=$(printf '%s\n' "$titles" | sed -n 1p)
 cur=$(printf '%s\n' "$titles" | sed -n 2p)
 
