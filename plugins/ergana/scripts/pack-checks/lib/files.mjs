@@ -35,6 +35,8 @@ export const enter = (dir) => {
 };
 export const within = (p) => p === folder || p.startsWith(folder + path.sep);
 export const dotted = (p) => path.relative(folder, p).split(path.sep).some((part) => part.startsWith("."));
+// Whether a file has one of the extensions, whatever their case (INIT.SQL), as pack-checks.py selects a push's files.
+export const hasExtension = (file, extensions) => extensions.some((e) => file.toLowerCase().endsWith(e));
 export const realOrNull = (file) => {
   try {
     const real = fs.realpathSync(file);
