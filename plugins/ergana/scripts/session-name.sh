@@ -20,11 +20,6 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 transcript=$(printf '%s' "$input" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' | head -n 1)
 [ -n "$id" ] && [ -f "$transcript" ] || exit 0
 
-# The latest value of a title field (JSON-escaped) among the titles read, empty when none.
-latest() {
-  printf '%s\n' "$titles" | sed -n "s/^\"$1\":\"\(.*\)\"\$/\1/p" | tail -n 1
-}
-
 # The declared parts of one kind (prefix or suffix), concatenated in file-name order. A part is the
 # file's bytes minus one trailing newline, used only when valid UTF-8, at most 32 bytes, with no
 # double quote, backslash or control character.
@@ -47,14 +42,24 @@ pre=$(parts prefix; printf x); pre=${pre%x}
 suf=$(parts suffix; printf x); suf=${suf%x}
 
 now=$(wc -c <"$transcript" | tr -d ' ')
-# Both titles in one read, from the end of the file: a long session's transcript is hundreds of MB, and reading it all
-# takes longer than the hook's timeout. More is read only while one of them is missing.
-for end in 4000000 64000000 "$now"; do
-  titles=$(tail -c "$end" "$transcript" 2>/dev/null | grep -o '"\(aiTitle\|customTitle\)":"\([^"\\]\|\\.\)*"')
-  ai=$(latest aiTitle)
-  cur=$(latest customTitle)
-  if { [ -n "$ai" ] && [ -n "$cur" ]; } || [ "$end" -ge "$now" ]; then break; fi
-done
+# The latest generated title, then the latest title set (JSON-escaped), one per line, empty when none. Searched from the
+# end of the file: a long session's transcript is hundreds of MB, and grep on all of it takes longer than the hook's
+# timeout. The hook's own session_title is only the title set, never the generated one.
+titles=$(python3 -I -c '
+import mmap, re, sys
+def latest(m, field):
+    key = b"\"" + field + b"\":\""
+    end = len(m)
+    while (at := m.rfind(key, 0, end)) >= 0:
+        if value := re.compile(rb"((?:[^\"\\\n]|\\.)*)\"").match(m, at + len(key)):
+            return value[1]
+        end = at
+    return b""
+with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+    sys.stdout.buffer.write(latest(m, b"aiTitle") + b"\n" + latest(m, b"customTitle") + b"\n")
+' "$transcript" 2>/dev/null)
+ai=$(printf '%s\n' "$titles" | sed -n 1p)
+cur=$(printf '%s\n' "$titles" | sed -n 2p)
 
 dir="$CLAUDE_PLUGIN_DATA/session-names"
 file="$dir/$id"

@@ -133,16 +133,20 @@ reset; mkdir -p "$CLAUDE_PLUGIN_DATA/session-names"; printf 'ergana\nNew\nNew\nO
 ai 'New'; custom 'New'; custom 'Old'
 check o "$(title "$(prompt)")" 'New'
 
-# (p) a long session: the title is found at the end of the file, and still found when it is far from the end
-reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Old name'; head -c 5000000 /dev/zero | tr '\0' 'x' >>"$tr"; echo >>"$tr"
-check p-far "$(title "$(prompt)")" 'F3 · Old name'
-custom 'F3 · Old name'; ai 'New name'
+# (p) a long session: 2 GB (a hole, no disk used) between two titles, answered well within the hook's 10 s
+far() { python3 -c 'import os,sys; os.truncate(sys.argv[1], os.path.getsize(sys.argv[1]) + 2_000_000_000)' "$tr"; echo >>"$tr"; }
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Old name'; prompt >/dev/null; far; custom 'F3 · Old name'; ai 'New name'
+from=$(date +%s)
 check p-end "$(title "$(prompt)")" 'F3 · New name'
-# the end alone is read when the title is there: each read of the file is a tail, recorded here
-mkdir -p "$tmp/bin"; real=$(command -v tail)
-printf '#!/bin/sh\ncase "$*" in *"%s"*) echo "$2" >>"%s" ;; esac\nexec "%s" "$@"\n' "$tr" "$tmp/reads" "$real" >"$tmp/bin/tail"
-chmod +x "$tmp/bin/tail"; custom 'F3 · New name'
-PATH="$tmp/bin:$PATH" prompt >/dev/null
-check p-reads "$(sort -u "$tmp/reads" | tr '\n' '|')" '4000000|'
+check p-time "$([ $(($(date +%s) - from)) -lt 5 ] && echo fast)" fast
+# the person's name is far from the end, a later generated title is not: the name stays
+reset; ai 'Auto'; prompt >/dev/null; custom 'Auto'; custom 'My work'; far; ai 'Auto 2'
+check p-person "$(prompt)$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|My work|'
+# the generated title is far from the end, the title set is not
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Auto'; far; custom 'Auto'
+check p-generated "$(title "$(prompt)")" 'F3 · Auto'
+# a title still being written is not read
+reset; ai 'Whole'; printf '{"type":"ai-title","aiTitle":"Cut' >>"$tr"
+check p-cut "$(title "$(prompt)")" 'Whole'
 
 exit $failed
