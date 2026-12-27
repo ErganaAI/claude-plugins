@@ -612,10 +612,20 @@ function plpgsql(func, first, lines, depth) {
   return ok;
 }
 
-// PostgreSQL cuts a name at 63 bytes: a longer one with a run-time piece becomes one such piece, the same for the same name.
-const NAMES = /"[^"\s(),;]*"|[\w$\u0080-\uffff]+/g;
+// PostgreSQL cuts a name at 63 bytes: a longer one with a run-time piece becomes one such piece between the first and
+// last bytes it is known by, the same for the same name.
+const NAMES = /"[^"\n(),;]*"|[\w\u0080-\uffff]+/g;
 const digest = (text) => HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 6);
-const uncut = (text) => text.replace(NAMES, (name) => (name.includes(HOLE) && Buffer.byteLength(name.replaceAll('"', "")) > 63 ? digest(name.replaceAll('"', "")) : name));
+const uncut = (text) => text.replace(NAMES, (written) => {
+  const quote = written[0] === '"' ? '"' : "";
+  const name = quote ? written.slice(1, -1) : written.toLowerCase();
+  if (!name.includes(HOLE) || Buffer.byteLength(name) <= 63) return written;
+  const start = name.slice(0, name.indexOf(HOLE));
+  if (Buffer.byteLength(start) >= 63) return written; // all PostgreSQL keeps is known
+  const end = name.slice(name.lastIndexOf(HOLE) + HOLE.length + 6);
+  const keep = Buffer.byteLength(name) === name.length ? 25 : 8; // characters: 25 bytes at most
+  return quote + start.slice(0, keep) + digest(name) + end.slice(-keep) + quote;
+});
 const RUNS_TEXT = new Set(["PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors"]);
 // Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it.
 const HOLE = "e" + randomBytes(3).toString("hex");
@@ -623,6 +633,7 @@ const HOLES = new RegExp(HOLE + "[0-9a-f]{6}", "g");
 // A string that may write SQL: it starts with a comment or a statement's first word, or holds a call.
 const WRITES_SQL = /^[\s(]*(?:--|\/\*|(?:select|insert|update|delete|merge|with|values|table|explain|create|alter|drop|truncate|grant|revoke|do|begin|set|call|reindex|comment|vacuum|refresh|analyze|cluster|lock|copy|execute|perform)\b)|\w\(/i;
 const COMPARES = new Set(["=", "<>", "!=", "<", ">", "<=", ">=", "~~", "!~~", "~~*", "!~~*"]);
+const KEYS = new Set(["->", "->>"]); // their right side names a JSON key
 let holes = new WeakMap();
 // A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written. SQL written
 // inside that expression is not read.
@@ -634,8 +645,12 @@ function hole(node) {
     const compared = new Set(); // the constants only compared with something: no part of the text
     for (const [type, o] of nodes(node)) {
       if (type === "CaseWhen") compared.add(o.expr && o.expr.A_Const);
-      if (type === "A_Expr" && COMPARES.has(at(o, ["name", "String", "sval"]).join())) {
-        for (const side of at(o, ["lexpr"]).concat(at(o, ["rexpr"]))) compared.add(uncast(side).A_Const);
+      const operator = type === "A_Expr" && o.kind !== "AEXPR_NULLIF" && at(o, ["name", "String", "sval"]).join(); // NULLIF returns its side
+      if (operator && (COMPARES.has(operator) || KEYS.has(operator))) {
+        for (const side of KEYS.has(operator) ? [o.rexpr] : [o.lexpr, o.rexpr].flat()) {
+          const { A_Const, List, A_ArrayExpr } = uncast(side);
+          for (const c of [{ A_Const }, ...((List && List.items) || (A_ArrayExpr && A_ArrayExpr.elements) || [])]) compared.add(uncast(c).A_Const);
+        }
       }
       if (type === "A_Const" && o.sval && !compared.has(o) && WRITES_SQL.test(o.sval.sval || "")) textUnread = true;
     }
@@ -1354,7 +1369,7 @@ function partitionedTables(pushed, ends) {
       if (!names.length) continue;
       const terms = [s.whereClause, ...from.flatMap(([t, o]) => (t === "JoinExpr" ? [o.quals] : []))]; // those that all hold
       for (const term of terms) { // it grows as an AND is met
-        if (own(term, "BoolExpr") && term.BoolExpr.boolop === "AND_EXPR") terms.push(...term.BoolExpr.args);
+        if (own(term, "BoolExpr") && term.BoolExpr.boolop === "AND_EXPR") for (const t of term.BoolExpr.args) terms.push(t);
         if (!own(term, "A_Expr") || term.A_Expr.kind !== "AEXPR_OP" || at(term, ["A_Expr", "name", "String", "sval"]).join() !== "=") continue;
         const sides = [term.A_Expr.lexpr, term.A_Expr.rexpr].map(uncast);
         const column = sides.map((side) => scalars(at(side, ["ColumnRef", "fields", "String", "sval"])))
