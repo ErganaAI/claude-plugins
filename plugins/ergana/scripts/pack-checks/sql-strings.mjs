@@ -5,7 +5,7 @@
 // A literal is a list of parts: { text, line } (the file line of the part's first character) and { hole: true } for an
 // interpolation. A file is parsed only when a quote, backtick or parenthesis is followed, after any blanks and
 // newlines, by an SQL keyword in any case.
-import { Limit } from "./lib/files.mjs";
+import { Limit, hasExtension } from "./lib/files.mjs";
 import { babel, children, parse as parseJs } from "./js.mjs";
 import * as python from "./python.mjs";
 import { KEYWORDS, LEXED, hole, lexedLiterals, lineAt, lineStarts, startsSql } from "./sql-lexers.mjs";
@@ -16,8 +16,8 @@ import { vueProgram } from "./vue.mjs";
 const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b", "i");
 // a lexed language may also open SQL in a heredoc or (Ruby) a %-literal of any delimiter: %Q{SELECT ...}
 const LEXED_OPENS = new RegExp("<<[~-]?\\s*[\"']?[A-Za-z_]|%[qQ]?[^\\w\\s]\\s*(?:" + KEYWORDS + ")\\b", "i");
-const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
-const PY_FILE = /\.(py|pyi)$/;
+const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/i;
+const PY_FILE = /\.(py|pyi)$/i;
 
 const JS_TAGS = /^(sql|\$queryRaw\w*|\$executeRaw\w*)$/;
 const JS_CALLS = /^(sql|raw|query|unsafe|\$queryRaw\w*|\$executeRaw\w*|none|one|oneOrNone|many|manyOrNone|any|result|multi|multiResult|stream|func|proc)$/;
@@ -232,8 +232,8 @@ function pyLiterals(root, text, tick) {
 // TS, Vue or Python cannot be parsed, or a lexed language's file has a string or comment never closed. `tick` counts the nodes visited (it throws the run's Limit).
 export function sqlStrings(text, file, tick = () => {}) {
   const js = JS_FILE.test(file);
-  const vue = file.endsWith(".vue");
-  const lexed = LEXED.get(file.slice(file.lastIndexOf(".")));
+  const vue = hasExtension(file, [".vue"]);
+  const lexed = LEXED.get(file.slice(file.lastIndexOf(".")).toLowerCase());
   if ((!js && !vue && !lexed && !PY_FILE.test(file)) || !(OPENS_SQL.test(text) || (lexed && LEXED_OPENS.test(text)))) {
     return { literals: [] };
   }

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 export const babel = createRequire(import.meta.url)("./vendor/babel-parser.cjs");
 
-const NO_JSX = /\.(ts|mjs|cjs)$/;
+const NO_JSX = /\.(ts|mjs|cjs)$/i;
 const NOT_CHILDREN = new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments",
   "innerComments", "range", "comments", "tokens", "errors"]);
 

@@ -27,7 +27,7 @@
 // than MAX_BODY_DEPTH. In any other language the body is opaque text: parsed false, no stmts.
 // For a rule of engine 12, a PLpgSQL_stmt_dynexecute whose text is a string, format('...', ...) or pieces joined by ||
 // gets `executed`, that text parsed: each piece only known at run time is a name of its own (HOLE), the same for the same
-// expression. A text that does not parse stays opaque, and so does a variable's.
+// expression. A text that does not parse stays opaque and its file does not count as checked; a variable's is opaque.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9|12, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
@@ -74,15 +74,16 @@
 // next line of its statement holding a node, else the statement's last line, blank and comment lines left out. Exit 1
 // with findings (ESLint's JSON shape), 0 with none, 2 on an error (a limit hit, the parser failing, or pushed files it
 // cannot read and none it can). A pushed file the parser cannot read (another dialect, psql's :VAR) is skipped and never
-// counts as checked; the answer's stderr then says "skipped: N file(s) the parser cannot read", N counting too the
-// folder's .sql files a join over the folder could not read.
+// counts as checked, nor does a file with a SQL or PL/pgSQL body it could not read whole, whose other findings stand;
+// the answer's stderr then says "skipped: N file(s) the parser cannot read", N counting both, and those of the folder's
+// .sql files a join over the folder met. An extension is matched whatever its case (INIT.SQL).
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { str } from "./lib/strings.mjs";
-import { Limit, MAX_NODES, SKIP, dotted, enter, fail, finish, folder, realOrNull, reader } from "./lib/files.mjs";
+import { Limit, MAX_NODES, SKIP, dotted, enter, fail, finish, folder, hasExtension, realOrNull, reader } from "./lib/files.mjs";
 import { sqlStrings } from "./sql-strings.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -189,12 +190,15 @@ function* nodes(value, inline = false) {
   }
 }
 
-const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|vue|py|go|java|kt|kts|rb|php|cs)$/;
-const readable = (p) => p.endsWith(".sql") || CODE_FILE.test(p);
+const CODE_FILE = /\.(tsx|ts|jsx|js|mjs|cjs|vue|py|go|java|kt|kts|rb|php|cs)$/i;
+const isSql = (p) => hasExtension(p, [".sql"]);
+const readable = (p) => isSql(p) || CODE_FILE.test(p);
 
 let parsed = new Map();
-// Whether the file being read holds SQL the parser refuses: a function body, or a string that starts like a statement.
+// Whether the file being read holds SQL the parser refuses: a string that starts like a statement (it may be prose) or the
+// text of an EXECUTE, or, in `bodyUnread`, a function body.
 let partial = false;
+let bodyUnread = false;
 let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
 const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
@@ -204,9 +208,10 @@ function info(real) {
   if (parsed.has(real)) return parsed.get(real);
   let found = null;
   partial = false;
+  bodyUnread = false;
   const text = reads.read(real, readable);
   if (text !== null) {
-    if (real.endsWith(".sql")) {
+    if (isSql(real)) {
       const stmts = parseSql(text, false);
       if (stmts) found = facts(Buffer.from(text, "utf8"), stmts, fileLines(Buffer.from(text, "utf8")));
     } else {
@@ -215,7 +220,8 @@ function info(real) {
   }
   if (found) {
     found.text = text;
-    found.partial = partial;
+    found.partial = partial || bodyUnread;
+    found.bodyUnread = bodyUnread;
   }
   parsed.set(real, found);
   return found;
@@ -464,8 +470,14 @@ function sourceOffsets(unit, start, escapes, value) {
 const BODY_LANGUAGES = new Set(["sql", "plpgsql"]);
 
 // When `raw` (a statement of the text `unit`, whose byte offsets `toFile` turns into the file's) is a CREATE FUNCTION or
-// DO statement with a one-string body, gives it its `body` field: parsed in SQL or PL/pgSQL, opaque in any other.
-function attachBody(raw, unit, toFile, lines, lineAt, depth) {
+// DO statement with a one-string body, gives it its `body` field: parsed in SQL or PL/pgSQL, opaque in any other. A SQL
+// or PL/pgSQL body not read whole marks the file (`bodyUnread`).
+function attachBody(...args) {
+  if (readBody(...args) === false) bodyUnread = true;
+}
+
+// attachBody()'s work: false when the body is SQL or PL/pgSQL and was not read whole.
+function readBody(raw, unit, toFile, lines, lineAt, depth) {
   const w = wrapper(raw.stmt);
   if (!w || (w[0] !== "CreateFunctionStmt" && w[0] !== "DoStmt")) return;
   const [type, obj] = w;
@@ -479,19 +491,16 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
   if (items.length !== 1 || !items[0].String || language === "c" || language === "internal") return;
   const source = items[0].String.sval || "";
   const at = typeof as.arg_location === "number" ? as.arg_location : -1;
-  if (at < 0 || at >= unit.length) return;
+  if (at < 0 || at >= unit.length) return !BODY_LANGUAGES.has(language);
   const quote = unit[at] === 36 ? "dollar" : "single";
   const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
   const body = { language, quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
   if (!BODY_LANGUAGES.has(language)) return;
-  const refused = partial;
-  partial = true; // until the body is parsed
-  if (depth >= MAX_BODY_DEPTH) return;
+  if (depth >= MAX_BODY_DEPTH) return false;
   if (language === "sql") {
     const inner = source.trim() ? parseSql(source) : [];
-    if (!inner) return;
-    partial = refused;
+    if (!inner) return false;
     const text = Buffer.from(source, "utf8");
     // A dollar-quoted body is the source as is; a quoted one maps each of its value's bytes back to the source, or
     // (escapes it cannot follow) to its opening quote.
@@ -504,20 +513,65 @@ function attachBody(raw, unit, toFile, lines, lineAt, depth) {
     }
     body.stmts = inner;
     body.parsed = true;
-    return;
+    return true;
   }
   const from = raw.stmt_location || 0;
-  const funcs = parsePlpgsql(unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length).toString("utf8"));
-  if (!funcs || funcs.length !== 1) return;
+  const text = unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length).toString("utf8");
+  const funcs = parsePlpgsql(text) || parseRows(text);
+  if (!funcs || funcs.length !== 1) return false;
   body.stmts = funcs;
-  body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines);
-  if (body.parsed) partial = refused;
+  body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines, depth);
+  return body.parsed;
+}
+
+// libpg_query has no catalogue: it takes a table%ROWTYPE variable for a scalar and refuses the body at `v.column := ...`.
+// Under a type name it does not know, the variable takes any field. So each table%ROWTYPE of the text, in a string or a
+// comment too, is parsed as a mark no part of the text holds, its newlines kept for the lines, and the tree gets the
+// text back, with the nodes libpg_query gives such a variable: a PLpgSQL_var, and a row of one field where a statement
+// writes to it. Null when there is none or the body is still refused.
+const NAME = String.raw`(?:"[^"'\\]{1,63}"|[\w$\u0080-\uffff]{1,63})`; // bounded, so the search stays linear
+const ROWTYPE = new RegExp(String.raw`(?<![\w$"\u0080-\uffff])${NAME}(?:\s{0,9}\.\s{0,9}${NAME}){0,2}\s{0,9}%\s{0,9}rowtype\b`, "gi");
+function parseRows(text) {
+  let mark = "ergana_row_";
+  while (text.toLowerCase().includes(mark)) mark += "_";
+  const types = [];
+  const newlines = (type) => type.replace(/[^\n]/g, "");
+  const marked = text.replace(ROWTYPE, (type) => mark + (types.push(type) - 1) + "x" + newlines(type));
+  const funcs = types.length ? parsePlpgsql(marked) : null;
+  const marks = new RegExp(mark + "(\\d+)x(\\n*)", "g");
+  const isMark = new RegExp("^" + mark + "\\d+x$");
+  // `line`: the line of the statement `v` is in, undefined among the declarations
+  const restore = (v, line) => {
+    if (typeof v === "string") return v.replace(marks, (_, i, after) => types[i] + after.slice(newlines(types[i]).length));
+    if (!v || typeof v !== "object") return v;
+    if (Array.isArray(v)) return v.map((item) => restore(item, line));
+    return Object.fromEntries(Object.entries(v).map(([key, x]) => {
+      if (key === "PLpgSQL_rec" && isMark.test(x.datatype?.PLpgSQL_type?.typname)) {
+        const { dno, ...variable } = x;
+        if (line === undefined) return ["PLpgSQL_var", restore(variable)];
+        return ["PLpgSQL_row", { refname: "(unnamed row)", lineno: line, fields: [{ name: x.refname, varno: dno }] }];
+      }
+      return [key, restore(x, key.startsWith("PLpgSQL_stmt_") ? x.lineno : line)];
+    }));
+  };
+  return restore(funcs);
 }
 
 // Places the PL/pgSQL tree's lines (the body's first line plus a statement's lineno minus one) and parses each of its
-// SQL expressions into the expression's `stmts`; false when one cannot be parsed.
-function plpgsql(func, first, lines) {
+// SQL expressions into the expression's `stmts`, the body of a function it creates included; false when one cannot be
+// parsed.
+function plpgsql(func, first, lines, depth) {
   let ok = true;
+  // places the statements of a text on the line `at` and reads the bodies of the functions it creates
+  const embed = (stmts, query, at) => {
+    const text = Buffer.from(query, "utf8");
+    const lineIn = fileLines(text);
+    for (const r of stmts) {
+      place(r.stmt, 0, at, lines, null);
+      attachBody(r, text, (o) => o, lines, (o) => at + lineIn(o) - 1, depth + 1);
+    }
+    return stmts;
+  };
   const stack = [[func, first]];
   while (stack.length) {
     const [v, line] = stack.pop();
@@ -535,23 +589,19 @@ function plpgsql(func, first, lines) {
     const [type, obj] = w;
     const at = typeof obj.lineno === "number" && obj.lineno > 0 ? first + obj.lineno - 1 : line;
     lines.set(obj, at);
-    if (executes && type === "PLpgSQL_stmt_dynexecute") {
-      const stmts = executed(obj.query && obj.query.PLpgSQL_expr);
-      if (stmts) {
-        obj.executed = stmts;
-        for (const r of stmts) place(r.stmt, 0, at, lines, null);
-      }
-    }
     if (type === "PLpgSQL_expr" && typeof obj.query === "string") {
       const stmts = expression(obj.query, obj.parseMode);
       if (!stmts) ok = false;
-      else {
-        obj.stmts = stmts;
-        for (const r of stmts) place(r.stmt, 0, at, lines, null);
-      }
+      else obj.stmts = embed(stmts, obj.query, at);
       continue;
     }
     for (const item of Object.values(obj)) stack.push([item, at]);
+    if (executes && type === "PLpgSQL_stmt_dynexecute") {
+      const text = executed(obj.query && obj.query.PLpgSQL_expr);
+      const stmts = text === null ? null : parseSql(text);
+      if (stmts) obj.executed = embed(stmts, text, at);
+      else if (text !== null) partial = true;
+    }
   }
   return ok;
 }
@@ -561,12 +611,12 @@ const HOLE = "ergana_hole_";
 const hole = (node) => HOLE + createHash("sha256")
   .update(JSON.stringify(node, (k, v) => (k === "location" ? undefined : v)) || "").digest("hex").slice(0, 8);
 
-// The statements an EXECUTE's text holds, or null when the text cannot be told or parsed.
+// The SQL an EXECUTE's text writes, or null when it cannot be told.
 function executed(expr) {
   const stmts = expr && typeof expr.query === "string" ? expression(expr.query, expr.parseMode) : null;
   const target = stmts && stmts.length === 1 && at(stmts[0], ["stmt", "SelectStmt", "targetList", 0, "ResTarget", "val"])[0];
   const text = target ? sqlText(target) : null;
-  return text === null || !/\s/.test(text.trim()) ? null : parseSql(text);
+  return text === null || !/\s/.test(text.trim()) ? null : text;
 }
 
 function sqlText(node) {
@@ -597,8 +647,16 @@ function sqlText(node) {
 function expression(query, mode) {
   if (!mode) return parseSql(query);
   if (mode === 2) return parseSql("SELECT " + query);
-  const assign = /^[^:=]*?(:=|=)/.exec(query);
-  return assign ? parseSql("SELECT " + query.slice(assign[0].length)) : null;
+  // The operator is the first one with SQL on both sides: a[t::int] and a[1:2] hold others. The target's subscripts are
+  // read too.
+  for (const { 0: operator, index } of query.matchAll(/:=|=/g)) {
+    const target = parseSql("SELECT " + query.slice(0, index));
+    const value = target && parseSql("SELECT " + query.slice(index + operator.length));
+    if (!value) continue;
+    const subscripts = target[0].stmt.SelectStmt.targetList?.[0].ResTarget.val.A_Indirection?.indirection || [];
+    return [...value, ...subscripts.filter((s) => s.A_Indices).map((stmt) => ({ stmt }))];
+  }
+  return null;
 }
 
 // ---- matchers ----
@@ -759,6 +817,7 @@ function joins(list, want) {
 
 let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
+let unreadBodies = new Set(); // the files read but for a function body, pushed or of the folder
 let pushedCode = [];
 // The real path of every .sql file of the folder (no dot folder, no build folder), in name order.
 function* sqlPaths(dir = folder) {
@@ -774,7 +833,7 @@ function* sqlPaths(dir = folder) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (!SKIP.has(e.name)) yield* sqlPaths(full);
-    } else if (e.name.endsWith(".sql")) {
+    } else if (isSql(e.name)) {
       const real = realOrNull(full);
       if (real) yield real;
     }
@@ -785,15 +844,11 @@ function* sqlPaths(dir = folder) {
 function folderFiles() {
   if (all) return all;
   all = [];
-  for (const real of sqlPaths()) {
+  for (const real of [...sqlPaths(), ...pushedCode]) {
     const f = info(real);
     if (f) all.push(f);
     else unread.add(real);
-  }
-  for (const real of pushedCode) {
-    const f = info(real);
-    if (f) all.push(f);
-    else unread.add(real);
+    if (f && f.bodyUnread) unreadBodies.add(real);
   }
   return all;
 }
@@ -892,10 +947,10 @@ function run(rule, files) {
   const chosen = [];
   for (const file of files) {
     const real = realOrNull(path.resolve(folder, file));
-    if (!real || dotted(real) || !rule.files.extensions.some((e) => real.endsWith(e)) || !name(path.basename(real))) continue;
+    if (!real || dotted(real) || !hasExtension(real, rule.files.extensions) || !name(path.basename(real))) continue;
     chosen.push(real);
   }
-  pushedCode = chosen.filter((real) => !real.endsWith(".sql"));
+  pushedCode = chosen.filter((real) => !isSql(real));
   for (const real of chosen) {
     const f = info(real);
     if (!f) {
@@ -905,6 +960,7 @@ function run(rule, files) {
     }
     checked += 1;
     if (!f.partial) judged.add(real);
+    if (f.bodyUnread) unreadBodies.add(real);
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
@@ -919,7 +975,7 @@ function run(rule, files) {
     }
   }
   // a folder file a join could not read may hide a finding of any pushed file
-  if (unread.size > unparsed) judged.clear();
+  if (all && unread.size + unreadBodies.size) judged.clear();
   return { results, unparsed, checked, judged };
 }
 
@@ -930,6 +986,7 @@ function check(input, files) {
   parsed = new Map();
   all = null;
   unread = new Set();
+  unreadBodies = new Set();
   pushedCode = [];
   executes = Boolean(input && input.rule && input.rule.engine === 12);
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
@@ -950,7 +1007,8 @@ function check(input, files) {
   // A folder file a join could not read is skipped too: its note says the check did not see everything.
   const said = " file(s) the parser cannot read";
   if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + outcome.unparsed + said };
-  const err = unread.size ? "skipped: " + unread.size + said : "";
+  const skipped = unread.size + unreadBodies.size;
+  const err = skipped ? "skipped: " + skipped + said : "";
   const checked = files.flatMap((f, i) => (outcome.judged.has(realOrNull(path.resolve(folder, f))) ? [i] : []));
   return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err, checked };
 }
@@ -1147,7 +1205,7 @@ function configsPath(stmt) {
 // rename). A test folder's file (TEST_FOLDERS) proves nothing but may take a name. A DROP is no such sign: a down migration has one. Names match as in newTableSpans; an
 // unqualified one proves nothing in a file that sets search_path. Only a file that holds an indexed name is parsed; past
 // `ends` (Date.now()) nothing is proven.
-// ponytail: files sqlPaths leaves out (.SQL, dot and build folders) are not seen, so a plain table made there denies nothing.
+// ponytail: files sqlPaths leaves out (dot and build folders) are not seen, so a plain table made there denies nothing.
 // ponytail: a table migrations replaced by a partitioned one of the same name keeps its alerts, and a plain table made
 // inside a DO block or outside .sql files is not seen; both would need the migrations run in order.
 const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "e2e", "fixtures", "__fixtures__", "testdata"]);
@@ -1232,7 +1290,7 @@ if (input && Array.isArray(input.new_tables) && typeof input.folder === "string"
     enter(input.folder);
     for (const file of input.new_tables) {
       const real = typeof file === "string" ? realOrNull(path.resolve(input.folder, file)) : null;
-      if (!real || dotted(real) || !real.endsWith(".sql")) continue;
+      if (!real || dotted(real) || !isSql(real)) continue;
       const f = info(real);
       if (f) read.set(file, f);
     }

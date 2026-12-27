@@ -387,6 +387,8 @@ r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.tsx"), "mess
 check("every file unconfigured: tool_missing", r.get("outcome") == "tool_missing", r)
 r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "a.css"), "messages": [NOCONF]}]))
 check("an unconfigured .css file alone (the project lints no CSS): passed, never tool_missing", r.get("outcome") == "passed", r)
+r = eslint(1, json.dumps([{"filePath": os.path.join(top3, "web", "A.CSS"), "messages": [NOCONF]}]))
+check("an unconfigured .CSS file alone, its extension in capitals: passed too", r.get("outcome") == "passed", r)
 r = eslint(1, eslint_output([msg("no-restricted-syntax", 3)], path=os.path.join(top3, "web", "a.css")))
 check("a finding in a .css file the project lints: failed", r.get("outcome") == "failed" and r["findings"][0]["rule_id"] == "no-restricted-syntax", r)
 for label, path in (("outside the checkout", "/elsewhere/web/a.tsx"), ("a relative path out of it", "../../../etc/passwd")):
