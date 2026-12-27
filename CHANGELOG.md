@@ -6,6 +6,7 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 - Getting ready for patterns, single rules that replace several decisions: a session can now try one on invented code, to see that it asks the same as those decisions. Nothing starts a trial yet.
 - A trial runs in helper agents that only read what Ergana gives them and answer: they open no file, run no command and never see your code.
+- Those helper agents' calls to Ergana ask no permission, like the rules check's. Your own deny rules still hold.
 
 ## 0.45.0 (2026-12-26)
 

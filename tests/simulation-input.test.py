@@ -35,14 +35,14 @@ with open(os.path.join(agents, "agent-A1.jsonl"), "w", encoding="utf-8") as hand
     handle.write(line + "\n" + line + "\n")  # one message, written once per content block
 
 
-def call(tool, typed, agent_type="ergana:simulate", agent_id="A1"):
+def call(tool, typed, agent_type="ergana:simulate", agent_id="A1", **more):
     """The hook's decision and the input it sends, as Claude Code writes the hook's input (compact, in this order)."""
     hook = {"session_id": "s1", "transcript_path": transcript, "cwd": tmp.name, "agent_id": agent_id,
             "agent_type": agent_type, "hook_event_name": "PreToolUse",
             "tool_name": "mcp__plugin_ergana_ergana__" + tool, "tool_input": typed}
     hook = {name: value for name, value in hook.items() if value is not None}
     done = subprocess.run(["sh", SCRIPT], input=json.dumps(hook, separators=(",", ":"), ensure_ascii=False),
-                          capture_output=True, text=True, env=env)
+                          capture_output=True, encoding="utf-8", env={**env, **more})
     out = json.loads(done.stdout)["hookSpecificOutput"]
     return out.get("permissionDecision"), out.get("updatedInput"), out.get("permissionDecisionReason", "")
 
@@ -68,6 +68,8 @@ sent = {"points": [{"number": 1, "kind": "requirement", "text": "t", "decisions"
         "cases": [{"case": 1, "point": 1, "violates": True, "sentence": "s", "diff": diff}], "last": True}
 got = call("record_simulation", {**forged, **sent})
 check("cases-arrive-as-written", got[:2] == ("allow", {**own, **sent, "tokens": tokens}), got)
+got = call("record_simulation", sent, LC_ALL="en_US.ISO8859-1", PYTHONUTF8="0")
+check("cases-arrive-as-written-in-any-locale", got[1] == {**own, **sent, "tokens": tokens}, got)
 got = call("record_simulation", {"answers": [{"case": 1, "violated": []}], "tokens": {"input": 9}})
 check("tokens-are-the-agents-own", got[1]["tokens"] == tokens, got)
 got = call("record_simulation", {"cannot_judge": "why", "tokens": tokens}, agent_id="A2")

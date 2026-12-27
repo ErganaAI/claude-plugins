@@ -46,7 +46,7 @@ def judge_tokens(path, session, agent):
 
 def main(tool):
     try:
-        hook = json.loads(sys.stdin.read())
+        hook = json.loads(sys.stdin.buffer.read())  # UTF-8, whatever the machine's locale
     except ValueError:
         hook = None
     typed = hook.get("tool_input") if isinstance(hook, dict) else None
