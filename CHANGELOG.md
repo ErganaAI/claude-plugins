@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.45.0 (2026-12-26)
+
+- A demo video is now always made at full quality: it is no longer squeezed to fit 4 MB, and only a video over 100 MB is refused.
+- A tour of a very complex feature can now last up to 10 minutes, instead of 2. A long one is made in the background, and takes a few minutes.
+- A long video comes with several sheets of still pictures, so that each still stays readable.
+
 ## 0.44.2 (2026-12-26)
 
 - The end of a demo video no longer jumps to a dark screen: the last scene darkens slowly, then the first picture comes back and stays. This does not count in the video's length.

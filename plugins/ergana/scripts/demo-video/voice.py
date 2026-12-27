@@ -1,5 +1,5 @@
-"""The words spoken by the person's narration command (DR-0479.D1, DR-0504.D1), as the server's scripts/demo_video.py
-does it: one call per phrase, at most 20 a minute, retries, a cache by voice, language and text, silence trimmed and
+"""The words spoken by the person's narration command (DR-0479.D1, DR-0506.D1), as the server's scripts/demo_video.py
+does it: one call per phrase, at most 40 a minute, retries, a cache by voice, language and text, silence trimmed and
 the pace raised. Only {"text": phrase} is given to the command; the command itself goes to bash on its standard input,
 never as an argument, and is written to no file.
 
@@ -16,7 +16,7 @@ import subprocess
 import time
 
 RATE = 48000
-CALLS_A_MINUTE = 20
+CALLS_A_MINUTE = 40
 PACE = 1.1
 # silenceremove keeps its stop_duration, its stop_silence and about 0.06 s more: these give 0.15 s.
 PAUSE_PART = 0.045
