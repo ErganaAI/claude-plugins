@@ -127,11 +127,9 @@ def transcript_of(path, session, agent_id):
     return os.path.join(os.path.dirname(path), session, "subagents", f"agent-{agent_id}.jsonl")
 
 
-def judge_tokens(path, session, agent_id):
-    """The four sums of the usage of the judge's assistant messages so far, or None when its transcript cannot be read.
-    Claude Code writes a message once per content block, each line with the message's usage: one usage per message id,
-    the last. Opened without following a link, a regular file only, of a size it can hold; numbers outside 0 to 10^9 are
-    refused. Nothing but these four whole numbers leaves the machine."""
+def entries_of(path, session, agent_id):
+    """The entries of the judge's own transcript so far, or None when it cannot be read. Opened without following a
+    link, a regular file only, of a size it can hold."""
     path = transcript_of(path, session, agent_id)
     if path is None:
         return None
@@ -149,14 +147,25 @@ def judge_tokens(path, session, agent_id):
         return None
     finally:
         os.close(fd)
-    usages = {}
-    for number, line in enumerate(raw.decode("utf-8", "replace").split("\n")):
+    entries = []
+    for line in raw.decode("utf-8", "replace").split("\n"):
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        usage = message.get("usage") if isinstance(message, dict) else None
+        if isinstance(entry, dict) and isinstance(entry.get("message"), dict):
+            entries.append(entry)
+    return entries
+
+
+def summed(entries):
+    """The four sums of the usage of the assistant messages, or None. Claude Code writes a message once per content
+    block, each line with the message's usage: one usage per message id, the last. Numbers outside 0 to 10^9 are
+    refused. Nothing but these four whole numbers leaves the machine."""
+    usages = {}
+    for number, entry in enumerate(entries or ()):
+        message = entry["message"]
+        usage = message.get("usage")
         if entry.get("type") != "assistant" or not isinstance(usage, dict):
             continue
         key = message.get("id") if isinstance(message.get("id"), str) else f"line-{number}"
@@ -173,6 +182,46 @@ def judge_tokens(path, session, agent_id):
                 return None
             total[field] += value
     return total
+
+
+def judge_tokens(path, session, agent_id):
+    """The four sums of the judge's own transcript so far, or None when it cannot be read."""
+    return summed(entries_of(path, session, agent_id))
+
+
+def check_recorded(entries):
+    """Whether this judge's record_check completed a check: Ergana's answer then holds an outcome. A call the hook or
+    Ergana refused, and a batch with pairs left, complete none."""
+    calls = set()
+    for entry in entries or ():
+        content = entry["message"].get("content")
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and str(block.get("name")).endswith("__record_check"):
+                calls.add(str(block.get("id")))
+            if block.get("type") != "tool_result" or str(block.get("tool_use_id")) not in calls or block.get("is_error"):
+                continue
+            answer = block.get("content")
+            texts = [answer] if isinstance(answer, str) else [
+                part.get("text") for part in answer if isinstance(part, dict)] if isinstance(answer, list) else []
+            for text in texts:
+                try:
+                    told = json.loads(text) if isinstance(text, str) else None
+                except ValueError:
+                    continue
+                if isinstance(told, dict) and "outcome" in told:
+                    return True
+    return False
+
+
+def final_tokens(path, session, agent_id, agent_type):
+    """What a stopped judge or simulation agent used, to its last reply, or None. A judge that recorded no check has
+    none to send: Ergana would write them on the session's last check, another judge's."""
+    entries = entries_of(path, session, agent_id)
+    if agent_type == "ergana:check" and not check_recorded(entries):
+        return None
+    return summed(entries)
 
 
 def existing_units(folder, cwd, seconds):

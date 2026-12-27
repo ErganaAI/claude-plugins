@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.48.0 (2026-12-27)
+
+- The tokens Ergana shows for a rules check and for a pattern's trial now count the helper agent's last replies, which were left out.
+
 ## 0.47.0 (2026-12-27)
 
 - SQL checks can now follow the order of a migration's statements, what runs in one transaction, and SQL run by EXECUTE. Two false alarms are gone, on materialized views and partitions' foreign keys.
