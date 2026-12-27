@@ -613,18 +613,21 @@ function plpgsql(func, first, lines, depth) {
 }
 
 // PostgreSQL cuts a name at 63 bytes: a longer one with a run-time piece becomes one such piece between the first and
-// last bytes it is known by, the same for the same name.
-const NAMES = /"[^"\n(),;]*"|[\w\u0080-\uffff]+/g;
+// last bytes it is known by, the same for the same name. Strings and comments are met whole, so that a quote inside one
+// opens no name; none of these can fail once begun, which keeps it linear.
+const TOKENS = /[eE]'[^'\\]*(?:\\[^][^'\\]*)*(?:'|$)|'[^']*(?:'|$)|--[^\n]*|\/\*[^]*?(?:\*\/|$)|"[^"]*(?:"|$)|[\w\u0080-\uffff]+/g;
 const digest = (text) => HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 6);
-const uncut = (text) => text.replace(NAMES, (written) => {
+const uncut = (text) => text.replace(TOKENS, (written) => {
+  if (/^(?:[eE]?'|--|\/\*)/.test(written)) return written;
   const quote = written[0] === '"' ? '"' : "";
   const name = quote ? written.slice(1, -1) : written.toLowerCase();
   if (!name.includes(HOLE) || Buffer.byteLength(name) <= 63) return written;
   const start = name.slice(0, name.indexOf(HOLE));
   if (Buffer.byteLength(start) >= 63) return written; // all PostgreSQL keeps is known
   const end = name.slice(name.lastIndexOf(HOLE) + HOLE.length + 6);
-  const keep = Buffer.byteLength(name) === name.length ? 25 : 8; // characters: 25 bytes at most
-  return quote + start.slice(0, keep) + digest(name) + end.slice(-keep) + quote;
+  const ascii = Buffer.byteLength(name) === name.length; // else 8 characters, 24 bytes at most, on each side
+  const last = end.slice(ascii ? -16 : -8);
+  return quote + start.slice(0, ascii ? 50 - last.length : 8) + digest(name) + last + quote;
 });
 const RUNS_TEXT = new Set(["PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors"]);
 // Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it.

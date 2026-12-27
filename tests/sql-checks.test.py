@@ -1021,10 +1021,20 @@ check("engine 12, EXECUTE: a refused text a join over the folder meets is noted,
 got = pushed({"db/1.sql": ADD, "db/2.sql": VAL}, NEVER, dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT 1 ORDER BY 1 ' || t;")}))
 check("engine 12, EXECUTE: a refused text of the folder hides nothing from an unless: the push is checked", got == ("passed", [], False, 2), got)
 NAMED = "EXECUTE format('CREATE INDEX idx_order_items_%s_%s_customer_id_created_at_key ON t (a)', t, t);"
-for test in ({"prefix": "idx_order_items_"}, {"suffix": "_created_at_key"}):
+NAMED_LONG = NAMED.replace("idx_order_items_", "idx_customer_order_items_archive_")
+for test, NAMED in (({"prefix": "idx_order_items_"}, NAMED), ({"suffix": "_created_at_key"}, NAMED), ({"prefix": "idx_customer_order_items_archive_"}, NAMED_LONG)):
     for name, want in ((test, "failed"), ({"not": test}, "passed")):
         got = pushed({"db/f.sql": plpgsql_fn("t text", NAMED)}, dict(sql(N("IndexStmt", fields=[F(["idxname"], name=name)])), engine=12))
         check("engine 12, EXECUTE: a long name keeps its known start and end: %s" % name, got[0] == want, got)
+USERS = dict(sql(N("RangeVar", fields=[F(["relname"], **{"in": ["users"]})])), engine=12)
+JOINED = " NATURAL JOIN users NATURAL JOIN customer_addresses NATURAL JOIN audit_log_ab "
+for label, text in (("a quoted alias with parentheses", 'CREATE VIEW v AS SELECT a AS "Total (EUR)" FROM orders_%s' + JOINED + 'WHERE "Region" = 1'),
+                    ("a lone quote in a string", """SELECT ''5" pipe'' FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in an escape string", """SELECT E''5\\''" pipe'' FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in a comment", """SELECT /* 5" */ 1 FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"'),
+                    ("a lone quote in a line comment", """SELECT 1 -- 5"\n FROM %s AS a""" + JOINED + 'NATURAL JOIN "z"')):
+    got = pushed({"db/f.sql": plpgsql_fn("t text", "EXECUTE format('" + text + "', t);")}, USERS)
+    check("engine 12, EXECUTE: nothing between two names is lost: " + label, got == ("failed", [("db/f.sql", 4)], False, 1), got)
 UNREAD_LACKS = dict(sql(N("CreateStmt", unless=[{"match": N("CreateFunctionStmt", lacks=[{"match": NEXTVAL["report"]["node"]}]), "scope": "folder",
                                                  "same": [[["relation", "relname"], ["funcname", "String", "sval"]]]}])), engine=12)
 got = pushed({"db/a.sql": "CREATE TABLE f (a int);\n"}, UNREAD_LACKS,
