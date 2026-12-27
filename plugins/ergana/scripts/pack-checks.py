@@ -1474,7 +1474,7 @@ def eslint_entries(data):
         messages = [m for m in entry["messages"] if isinstance(m, dict)]
         if len(messages) == 1 and isinstance(messages[0].get("message"), str) and UNCONFIGURED in messages[0]["message"]:
             # linting CSS is the project's choice (@eslint/css): an unconfigured .css file is left out, never a missing tool
-            unconfigured += not str(entry.get("filePath", "")).endswith(".css")
+            unconfigured += not str(entry.get("filePath", "")).lower().endswith(".css")
             continue
         linted += 1
         for m in messages:

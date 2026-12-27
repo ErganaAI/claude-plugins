@@ -780,6 +780,26 @@ for label, body, rule in (
         ("a field of a quoted %ROWTYPE", plpgsql_fn('v app . "Us ers" %rowtype; t text', "v.name := 'a'; EXECUTE t;"), DYNAMIC)):
     got = pushed({"db/f.sql": body}, rule)
     check("body: PL/pgSQL with %s is read" % label, got == ("failed", [("db/f.sql", 4)], False, 1), got)
+ROW_FIELD = plpgsql_fn("v users%ROWTYPE", "v.name := 'a'; SELECT * INTO v FROM users;")
+got = pushed({"db/f.sql": ROW_FIELD}, sql(N("PLpgSQL_rec")))
+check("body: a %ROWTYPE variable whose field is set is not reported as a record", got == ("passed", [], False, 1), got)
+for label, test in (("its type", {"name": {"suffix": "%ROWTYPE"}}), ("no type the file does not hold", {"in": ["record"]})):
+    got = pushed({"db/f.sql": ROW_FIELD}, sql(N("PLpgSQL_type", fields=[F(["typname"], **test)])))
+    check("body: a rule sees of a %%ROWTYPE variable whose field is set %s" % label,
+          got == (("failed", [("db/f.sql", 2)], False, 1) if "name" in test else ("passed", [], False, 1)), got)
+# a string or a comment holding t%ROWTYPE keeps its text and its lines; the engine alone, as the runner refuses a rule on
+# a literal's text
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "f.sql"), plpgsql_fn("v users%ROWTYPE", "v.name := /* t\n%ROWTYPE */ 'use t%ROWTYPE';\n  "
+                                                "RAISE NOTICE 'my t%ROWTYPE';\n  PERFORM 'a t\n%ROWTYPE\n', nextval('s');"))
+for label, node, want in (
+        ("an expression's string", N("A_Const", fields=[F(["sval", "sval"], **{"in": ["use t%ROWTYPE"]})]), [4]),
+        ("a message", N("PLpgSQL_stmt_raise", fields=[F(["message"], **{"in": ["my t%ROWTYPE"]})]), [6]),
+        ("a string over several lines", N("A_Const", fields=[F(["sval", "sval"], **{"in": ["a t\n%ROWTYPE\n"]})]), [7]),
+        ("the call after it", NEXTVAL["report"]["node"], [7])):
+    p = engine(folder, sql(node), ["f.sql"])
+    got = [m["line"] for r in json.loads(p.stdout or "[]") for m in r["messages"]]
+    check("body: t%%ROWTYPE in text, read with a %%ROWTYPE field: %s is the file's" % label, got == want, (got, p.stderr))
 got = pushed({"db/f.sql": "DO $$\nBEGIN\n  CREATE FUNCTION g() RETURNS bigint LANGUAGE sql AS $f$\n    SELECT nextval('s')\n  $f$;\nEND $$;\n"}, NEXTVAL)
 check("body: a function created inside a DO block is read, on its own line", got == ("failed", [("db/f.sql", 4)], False, 1), got)
 

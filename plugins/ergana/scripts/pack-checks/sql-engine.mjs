@@ -507,7 +507,7 @@ function readBody(raw, unit, toFile, lines, lineAt, depth) {
   }
   const from = raw.stmt_location || 0;
   const text = unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length).toString("utf8");
-  const funcs = parsePlpgsql(text) || parsePlpgsql(rowsAsRecords(text));
+  const funcs = parsePlpgsql(text) || parseRows(text);
   if (!funcs || funcs.length !== 1) return false;
   body.stmts = funcs;
   body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines, depth);
@@ -515,10 +515,37 @@ function readBody(raw, unit, toFile, lines, lineAt, depth) {
 }
 
 // libpg_query has no catalogue: it takes a table%ROWTYPE variable for a scalar and refuses the body at `v.column := ...`.
-// Declared as a record, the variable takes any field. Every newline stays, for the lines.
-const NAME = String.raw`(?:"[^"]{1,63}"|[\w$\u0080-\uffff]{1,63})`; // bounded, so the search stays linear
+// Under a type name it does not know, the variable takes any field. So each table%ROWTYPE of the text, in a string or a
+// comment too, is parsed as a mark no part of the text holds, its newlines kept for the lines, and the tree gets the
+// text back, with the nodes libpg_query gives such a variable: a PLpgSQL_var, and a row of one field where a statement
+// writes to it. Null when there is none or the body is still refused.
+const NAME = String.raw`(?:"[^"'\\]{1,63}"|[\w$\u0080-\uffff]{1,63})`; // bounded, so the search stays linear
 const ROWTYPE = new RegExp(String.raw`(?<![\w$"\u0080-\uffff])${NAME}(?:\s{0,9}\.\s{0,9}${NAME}){0,2}\s{0,9}%\s{0,9}rowtype\b`, "gi");
-const rowsAsRecords = (text) => text.replace(ROWTYPE, (type) => "record" + type.replace(/[^\n]/g, ""));
+function parseRows(text) {
+  let mark = "ergana_row_";
+  while (text.toLowerCase().includes(mark)) mark += "_";
+  const types = [];
+  const newlines = (type) => type.replace(/[^\n]/g, "");
+  const marked = text.replace(ROWTYPE, (type) => mark + (types.push(type) - 1) + "x" + newlines(type));
+  const funcs = types.length ? parsePlpgsql(marked) : null;
+  const marks = new RegExp(mark + "(\\d+)x(\\n*)", "g");
+  const isMark = new RegExp("^" + mark + "\\d+x$");
+  // `line`: the line of the statement `v` is in, undefined among the declarations
+  const restore = (v, line) => {
+    if (typeof v === "string") return v.replace(marks, (_, i, after) => types[i] + after.slice(newlines(types[i]).length));
+    if (!v || typeof v !== "object") return v;
+    if (Array.isArray(v)) return v.map((item) => restore(item, line));
+    return Object.fromEntries(Object.entries(v).map(([key, x]) => {
+      if (key === "PLpgSQL_rec" && isMark.test(x.datatype?.PLpgSQL_type?.typname)) {
+        const { dno, ...variable } = x;
+        if (line === undefined) return ["PLpgSQL_var", restore(variable)];
+        return ["PLpgSQL_row", { refname: "(unnamed row)", lineno: line, fields: [{ name: x.refname, varno: dno }] }];
+      }
+      return [key, restore(x, key.startsWith("PLpgSQL_stmt_") ? x.lineno : line)];
+    }));
+  };
+  return restore(funcs);
+}
 
 // Places the PL/pgSQL tree's lines (the body's first line plus a statement's lineno minus one) and parses each of its
 // SQL expressions into the expression's `stmts`, the body of a function it creates included; false when one cannot be
