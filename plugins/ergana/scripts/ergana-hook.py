@@ -755,7 +755,8 @@ def tokens_to_the_end(arguments, hook):
     try:
         session = arguments["session_id"]
         used = load("check-input.py")["final_tokens"](
-            hook.get("transcript_path"), session, arguments.get("agent_id"), arguments["agent_type"])
+            hook.get("transcript_path"), session, arguments.get("agent_id"), arguments["agent_type"],
+            hook.get("last_assistant_message"))
         if used is None:
             return
         listed = load("server-fields.py")["fields"](

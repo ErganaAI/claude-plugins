@@ -38,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK_SECONDS = 50  # the PreToolUse hook's 60 s, less what ergana-tools.sh itself takes
 TRANSCRIPT_MAX_BYTES = 32_000_000
 USAGE_MAX = 10**9
+REPLY_SECONDS = 2  # how long a stopped agent's last reply may take to reach its transcript
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -190,11 +191,14 @@ def judge_tokens(path, session, agent_id):
 
 
 def check_recorded(entries):
-    """Whether this judge's record_check completed a check: Ergana's answer then holds an outcome. A call the hook or
-    Ergana refused, and a batch with pairs left, complete none."""
-    calls = set()
+    """Whether this judge's record_check completed a check since it was last asked something: Ergana's answer then holds
+    an outcome. A call the hook or Ergana refused, and a batch with pairs left, complete none. A judge written to again
+    answers without recording, and another may have recorded the session's last check meanwhile."""
+    calls, recorded = set(), False
     for entry in entries or ():
         content = entry["message"].get("content")
+        if entry.get("type") == "user" and isinstance(content, str) and not entry.get("isMeta"):
+            recorded = False
         for block in content if isinstance(content, list) else ():
             if not isinstance(block, dict):
                 continue
@@ -211,14 +215,33 @@ def check_recorded(entries):
                 except ValueError:
                     continue
                 if isinstance(told, dict) and "outcome" in told:
-                    return True
+                    recorded = True
+    return recorded
+
+
+def has_said(entries, reply):
+    """Whether the last text of the transcript is the end of the agent's last reply."""
+    for entry in reversed(entries or ()):
+        content = entry["message"].get("content")
+        if entry.get("type") != "assistant" or not isinstance(content, list):
+            continue
+        texts = [b["text"].strip() for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
+        if texts and texts[-1]:
+            return reply.strip().endswith(texts[-1])
     return False
 
 
-def final_tokens(path, session, agent_id, agent_type):
-    """What a stopped judge or simulation agent used, to its last reply, or None. A judge that recorded no check has
-    none to send: Ergana would write them on the session's last check, another judge's."""
+def final_tokens(path, session, agent_id, agent_type, reply=None):
+    """What a stopped judge or simulation agent used, to its last reply, or None. Claude Code writes the transcript a
+    little after the conversation, so it is read again until it holds `reply`, the last message the hook was given
+    (compared here, never sent), REPLY_SECONDS at most; then what is there counts. A judge that recorded no check has none
+    to send: Ergana would write them on the session's last check, another judge's."""
     entries = entries_of(path, session, agent_id)
+    until = time.monotonic() + REPLY_SECONDS
+    while entries is not None and isinstance(reply, str) and reply.strip() and not has_said(entries, reply) \
+            and time.monotonic() < until:
+        time.sleep(0.1)
+        entries = entries_of(path, session, agent_id)
     if agent_type == "ergana:check" and not check_recorded(entries):
         return None
     return summed(entries)
