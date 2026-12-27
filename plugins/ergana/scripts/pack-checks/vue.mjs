@@ -17,6 +17,7 @@
 // Nothing is read but the text given: a block's src is never followed. A .vue file whose script Babel cannot parse
 // is unparsable (an exception), as a JavaScript file is.
 import { parse as parseTemplate } from "./vendor/vue-compiler-dom.mjs";
+import { hasExtension } from "./lib/files.mjs";
 import { parseCss } from "./lib/tailwind4.mjs";
 
 const ELEMENT = 1;
@@ -51,7 +52,7 @@ function decode(text) {
 }
 
 export function vueProgram(text, file, babel) {
-  const html = file.endsWith(".html");
+  const html = hasExtension(file, [".html"]);
   let partial = false; // whether some of the file was not read: a syntax error, a block in another language or file
   const root = parseTemplate(text, { parseMode: html ? "html" : "sfc", decodeEntities: (s) => s, comments: false,
     onError: () => (partial = true), onWarn: () => {} });

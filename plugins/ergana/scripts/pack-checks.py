@@ -17,7 +17,8 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
          "unchecked": [{"file", "reason"}...], only when ESLint could not lint a pushed file}
         A passed or failed result carries "checked_files": the sha256 of the repo-relative path of each pushed file that
         every rule of the check read (add_checked), left out when none is proven.
-        (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's)
+        (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's, or a
+        function body in one)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
@@ -125,7 +126,8 @@ in an integer step, a list position (0 the first, -1 the last). `name` reads onl
 conname... and `newname`, the new name of a RENAME) and the qualified-name lists of functions, types and domains, never a
 literal. A function or DO body in sql or plpgsql is parsed and its statements are searched too; a body in another
 language is opaque text (parsed false, no statements). A pushed file the SQL engine cannot parse (another dialect,
-psql's :VAR) is skipped with the note `unparsed`; the check is an error only when none of its files parsed. A
+psql's :VAR) is skipped with the note `unparsed`, which a SQL or PL/pgSQL body it cannot read gives too, the file's other findings
+kept; the check is an error only when none of its files parsed. A
 join over the folder that meets a .sql file it cannot read gives the same note, and is refused under a negation. A finding carries the
 check's id, the file and
 the line, nothing of what matched, but an engine 3 finding does confirm that the file holds one of the rule's listed
@@ -803,7 +805,7 @@ class _Run:
         if real not in self.trees:
             self.trees[real] = None
             rel = os.path.relpath(real, self.folder)
-            if inside(real, self.folder) and real.endswith(LANGUAGES["python"]) and not any(
+            if inside(real, self.folder) and real.lower().endswith(LANGUAGES["python"]) and not any(
                     p.startswith(".") for p in rel.split(os.sep)) and os.path.isfile(real) \
                     and os.path.getsize(real) <= PATTERN_FILE_BYTES:
                 self.read_files += 1
@@ -870,7 +872,7 @@ def run_pattern_py(envelope, files):
             real = os.path.realpath(os.path.join(folder, f))
             rel = os.path.relpath(real, folder)
             if not inside(real, folder) or any(p.startswith(".") for p in rel.split(os.sep)) \
-                    or not real.endswith(tuple(rule["files"]["extensions"])) or not name(os.path.basename(real)):
+                    or not real.lower().endswith(tuple(rule["files"]["extensions"])) or not name(os.path.basename(real)):
                 continue
             tree = run.tree(real)
             if tree is None:
@@ -1472,7 +1474,7 @@ def eslint_entries(data):
         messages = [m for m in entry["messages"] if isinstance(m, dict)]
         if len(messages) == 1 and isinstance(messages[0].get("message"), str) and UNCONFIGURED in messages[0]["message"]:
             # linting CSS is the project's choice (@eslint/css): an unconfigured .css file is left out, never a missing tool
-            unconfigured += not str(entry.get("filePath", "")).endswith(".css")
+            unconfigured += not str(entry.get("filePath", "")).lower().endswith(".css")
             continue
         linted += 1
         for m in messages:

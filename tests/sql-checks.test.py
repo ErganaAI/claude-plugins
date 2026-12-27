@@ -731,6 +731,94 @@ for order in (["acct.sql", "z.ts"], ["z.ts", "acct.sql"]):
     check("unless over the folder: a pushed code file it cannot read makes it unknown, whatever the order (%s first)"
           % order[0], got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 
+# -- 9 code the checks did not read is never passed (#356): an extension's case, a function body the parser refuses ------
+NEXTVAL = sql(N("FuncCall", fields=[F(["funcname", "String", "sval"], **{"in": ["nextval"]})]))
+DYNAMIC = sql(N("PLpgSQL_stmt_dynexecute"))
+
+
+def plpgsql_fn(declared, statement, name="f"):
+    """A PL/pgSQL function whose statement is on its line 4."""
+    return "CREATE FUNCTION %s() RETURNS void LANGUAGE plpgsql AS $$\nDECLARE %s;\nBEGIN\n  %s\nEND $$;\n" \
+        % (name, declared, statement)
+
+
+def pushed(files, rule, base=DB):
+    """(outcome, findings, whether the note `unparsed` is there, files checked) of a rule on a push."""
+    out, by = results(repo(base, files), [pattern(rule, "r")])
+    r = by.get("r", {})
+    return r.get("outcome"), lines(r), "unparsed" in out.get("notes", []), len(r.get("checked_files", []))
+
+
+got = pushed({"db/INIT.SQL": "CREATE TABLE t (a int);\n", "db/more.Sql": "\nCREATE TABLE u (a int);\n"}, TABLES)
+check("extension: .SQL and .Sql files are read as .sql", got == ("failed", [("db/INIT.SQL", 1), ("db/more.Sql", 2)], False, 2), got)
+got = pushed({"db/acct.sql": "CREATE TABLE acct (a int);\n"}, NO_RLS,
+             dict(DB, **{"db/RLS.SQL": "ALTER TABLE acct ENABLE ROW LEVEL SECURITY;\n"}))
+check("extension: a join over the folder reads a .SQL file", got == ("passed", [], False, 1), got)
+CALL = {"call": {"callee": {"equals": "bad"}}}
+THEME = {"at": {"name": ["theme"]}}
+for language, number, ext, node, text in (
+        ("js", 1, ".ts", CALL, "const x = <any>y; bad();\n"), ("js", 1, ".jsx", CALL, "const x = <a>{bad()}</a>;\n"),
+        ("python", 1, ".py", CALL, "bad()\n"), ("python", 10, ".py", CALL, "bad()\n"),
+        ("css", 6, ".scss", THEME, "@theme { } // c\n"), ("css", 6, ".vue", THEME, "<style>@theme { }</style>\n"),
+        ("vue", 8, ".vue", CALL, "<script>bad()</script>\n"), ("vue", 8, ".html", CALL, "<p @click=\"bad()\"></p>\n"),
+        ("sql", 9, ".ts", TABLES["report"]["node"], "const x = <any>y; sql`CREATE TABLE t (a int)`;\n"),
+        ("sql", 9, ".vue", TABLES["report"]["node"], "<script>sql`CREATE TABLE t (a int)`</script>\n"),
+        ("sql", 9, ".py", TABLES["report"]["node"], 'cursor.execute("CREATE TABLE t (a int)")\n'),
+        ("sql", 9, ".go", TABLES["report"]["node"], 'package a\nfunc f() { db.Exec("CREATE TABLE t (a int)") }\n')):
+    rule = {"engine": number, "language": language, "files": {"extensions": [ext]}, "report": {"node": node}}
+    out, by = results(repo(DB, {"db/a" + ext.upper(): text}), [pattern(rule, "r", engine=number)])
+    check("extension: engine %d (%s) reads a %s file" % (number, language, ext.upper()),
+          [f["file"] for f in by.get("r", {}).get("findings", [])] == ["db/a" + ext.upper()], out)
+
+for label, body, rule in (
+        ("a cast in a subscript", plpgsql_fn("a int[]; t text", "a[t::int] := nextval('s');"), NEXTVAL),
+        ("a slice", plpgsql_fn("n int[]", "n[1:2] := nextval('s');"), NEXTVAL),
+        ("a plain subscript", plpgsql_fn("a int[]", "a[1] := nextval('s');"), NEXTVAL),
+        ("a comparison in the value", plpgsql_fn("b bool", "b = 1 = nextval('s');"), NEXTVAL),
+        ("a call in the subscript itself", plpgsql_fn("a int[]", "a[nextval('s')] := 1;"), NEXTVAL),
+        ("a field of a %ROWTYPE variable", plpgsql_fn("v users%ROWTYPE; t text", "v.name := 'a'; EXECUTE 'DELETE FROM ' || t;"), DYNAMIC),
+        ("a field of a quoted %ROWTYPE", plpgsql_fn('v app . "Us ers" %rowtype; t text', "v.name := 'a'; EXECUTE t;"), DYNAMIC)):
+    got = pushed({"db/f.sql": body}, rule)
+    check("body: PL/pgSQL with %s is read" % label, got == ("failed", [("db/f.sql", 4)], False, 1), got)
+ROW_FIELD = plpgsql_fn("v users%ROWTYPE", "v.name := 'a'; SELECT * INTO v FROM users;")
+got = pushed({"db/f.sql": ROW_FIELD}, sql(N("PLpgSQL_rec")))
+check("body: a %ROWTYPE variable whose field is set is not reported as a record", got == ("passed", [], False, 1), got)
+for label, test in (("its type", {"name": {"suffix": "%ROWTYPE"}}), ("no type the file does not hold", {"in": ["record"]})):
+    got = pushed({"db/f.sql": ROW_FIELD}, sql(N("PLpgSQL_type", fields=[F(["typname"], **test)])))
+    check("body: a rule sees of a %%ROWTYPE variable whose field is set %s" % label,
+          got == (("failed", [("db/f.sql", 2)], False, 1) if "name" in test else ("passed", [], False, 1)), got)
+# a string or a comment holding t%ROWTYPE keeps its text and its lines; the engine alone, as the runner refuses a rule on
+# a literal's text
+folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+write(os.path.join(folder, "f.sql"), plpgsql_fn("v users%ROWTYPE", "v.name := /* t\n%ROWTYPE */ 'use t%ROWTYPE';\n  "
+                                                "RAISE NOTICE 'my t%ROWTYPE';\n  PERFORM 'a t\n%ROWTYPE\n', nextval('s');"))
+for label, node, want in (
+        ("an expression's string", N("A_Const", fields=[F(["sval", "sval"], **{"in": ["use t%ROWTYPE"]})]), [4]),
+        ("a message", N("PLpgSQL_stmt_raise", fields=[F(["message"], **{"in": ["my t%ROWTYPE"]})]), [6]),
+        ("a string over several lines", N("A_Const", fields=[F(["sval", "sval"], **{"in": ["a t\n%ROWTYPE\n"]})]), [7]),
+        ("the call after it", NEXTVAL["report"]["node"], [7])):
+    p = engine(folder, sql(node), ["f.sql"])
+    got = [m["line"] for r in json.loads(p.stdout or "[]") for m in r["messages"]]
+    check("body: t%%ROWTYPE in text, read with a %%ROWTYPE field: %s is the file's" % label, got == want, (got, p.stderr))
+got = pushed({"db/f.sql": "DO $$\nBEGIN\n  CREATE FUNCTION g() RETURNS bigint LANGUAGE sql AS $f$\n    SELECT nextval('s')\n  $f$;\nEND $$;\n"}, NEXTVAL)
+check("body: a function created inside a DO block is read, on its own line", got == ("failed", [("db/f.sql", 4)], False, 1), got)
+
+BAD_PLPGSQL = plpgsql_fn("v int", "missing := 1; EXECUTE 'x';", "bad")
+BAD_SQL = "CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$ SELEC 1 $$;\n"
+for label, bad in (("PL/pgSQL", BAD_PLPGSQL), ("SQL", BAD_SQL), ("nested", "DO $$ BEGIN\n%s\nEND $$;\n" % BAD_SQL.replace("$$", "$f$"))):
+    got = pushed({"db/bad.sql": bad, "db/ok.sql": "SELECT 1;\n"}, DYNAMIC)
+    check("body: a %s body the parser refuses is noted unparsed, its file not checked" % label, got == ("passed", [], True, 1), got)
+    got = pushed({"db/bad.sql": "CREATE TABLE t (a int);\n" + bad}, TABLES)
+    check("body: a finding beside a refused %s body stands, noted unparsed" % label,
+          got == ("failed", [("db/bad.sql", 1)], True, 0), got)
+got = pushed({"db/two.sql": plpgsql_fn("a int[]", "a[1] := nextval('s');") + BAD_PLPGSQL}, NEXTVAL)
+check("body: a readable body beside a refused one keeps its finding, noted unparsed", got == ("failed", [("db/two.sql", 4)], True, 0), got)
+got = pushed({"db/acct.sql": "CREATE TABLE acct (a int);\n"}, NO_RLS, dict(DB, **{"db/bad.sql": BAD_SQL}))
+check("body: a refused body a join over the folder meets is noted, the finding stands", got == ("failed", [("db/acct.sql", 1)], True, 0), got)
+OPAQUE = "CREATE FUNCTION p() RETURNS int LANGUAGE plpython3u AS $$ return ]] $$;\nCREATE FUNCTION c() RETURNS int LANGUAGE c AS 'lib', 'c';\n"
+got = pushed({"db/o.sql": OPAQUE}, TABLES)
+check("body: one in another language is opaque: no note, its file checked", got == ("passed", [], False, 1), got)
+
 # DR-0484.D1: the shared SQL process's findings are split on the push's changed lines, before the cap, SQL inside
 # another language's strings included (lines are the host file's)
 OLD_PY = 'def f(cursor):\n    cursor.execute("select * from users")\n'

@@ -83,7 +83,7 @@ import * as classTokens from "./class-tokens.mjs";
 import * as stylesheets from "./stylesheets.mjs";
 import * as python from "./python.mjs";
 import { capitalized, str } from "./lib/strings.mjs";
-import { Limit, MAX_NODES, SKIP, checkedLine, dotted, fail, finish, folder, realOrNull, reader, within } from "./lib/files.mjs";
+import { Limit, MAX_NODES, SKIP, checkedLine, dotted, fail, finish, folder, hasExtension, realOrNull, reader, within } from "./lib/files.mjs";
 
 import { vueProgram } from "./vue.mjs";
 import { babel, children, parse } from "./js.mjs";
@@ -94,11 +94,11 @@ const tally = values.tally();
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_READ_FILES = 20000;
 const MAX_READ_BYTES = 200 * 1024 * 1024;
-const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/;
-const PY = /\.(py|pyi)$/;
-const VUE = /\.(vue|html)$/;
+const CODE = /\.(tsx|ts|jsx|js|mjs|cjs)$/i;
+const PY = /\.(py|pyi)$/i;
+const VUE = /\.(vue|html)$/i;
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
-const SCAN = /\.(tsx|ts|jsx|js|mjs)$/;
+const SCAN = /\.(tsx|ts|jsx|js|mjs)$/i;
 // Import and re-export specifiers, read without parsing for the importers index (an import in a comment counts too).
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*)["'](\.[^"']+|[^"'./][^"']*)["']/g;
 // The imports SPECIFIER leaves out: the folder itself, and a call (`import('./a')`, `require('./a')`), read by parsing.
@@ -969,7 +969,7 @@ function importersIndex() {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (!SKIP.has(e.name)) scan(full);
-      } else if (e.isFile() && SCAN.test(e.name) && !e.name.endsWith(".d.ts")) {
+      } else if (e.isFile() && SCAN.test(e.name) && !hasExtension(e.name, [".d.ts"])) {
         const text = readCode(full, SCAN);
         if (text === null) {
           unfollowed = true;
@@ -1172,7 +1172,7 @@ function chosen(rule, files) {
   const reals = [];
   for (const file of files) {
     const real = realOrNull(path.resolve(folder, file));
-    if (real && !dotted(real) && extensions.some((e) => real.endsWith(e)) && name(path.basename(real))) reals.push(real);
+    if (real && !dotted(real) && hasExtension(real, extensions) && name(path.basename(real))) reals.push(real);
   }
   return reals;
 }

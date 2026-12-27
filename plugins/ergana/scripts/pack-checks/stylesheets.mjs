@@ -34,7 +34,7 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 let parsers = null;
 const PARSER = { css: "css", postcss: "css", pcss: "css", scss: "scss", less: "less" };
-export const READ = /\.(css|scss|less|vue)$/;
+export const READ = /\.(css|scss|less|vue)$/i;
 const MODULE_RULES = new Set(["import", "use", "reference"]);
 // postcss-scss 4.0.9 is quadratic on unclosed parentheses (128 KB of them parse in about 2 s, 5 MB in half an hour):
 // a larger scss stylesheet counts as unparsed. css and less parse in linear time up to the 5 MB file limit.
@@ -110,7 +110,7 @@ function langOf(attrs) {
 // style block was not read: another language, a src, no closing tag), or null when one the
 // engine reads cannot be parsed (the parser's error, which quotes the stylesheet, is dropped here).
 export function sheets(file, text, tick) {
-  const ext = path.extname(file).slice(1);
+  const ext = path.extname(file).slice(1).toLowerCase();
   const blocks = ext === "vue" ? styleBlocks(text, tick) : [{ text, line: 1, lang: ext }];
   const out = [];
   out.partial = Boolean(blocks.partial);
