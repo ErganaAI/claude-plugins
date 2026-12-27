@@ -29,7 +29,7 @@
 // EXECUTE) gets `executed`, that text parsed, when it is a string, format('...', ...) or pieces joined by || or concat():
 // each piece only known at run time is a name of its own (HOLE), the same for the same expression. A text that does not
 // parse, or holds SQL written inside another expression (a CASE), counts as a body not read whole, but for a file of the
-// folder an `unless` only met, which it cannot make pass; a variable's is opaque.
+// folder whose unread text can turn no finding into a pass (`seeks`); a variable's is opaque.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9|12, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
@@ -612,13 +612,17 @@ function plpgsql(func, first, lines, depth) {
   return ok;
 }
 
+// PostgreSQL cuts a name at 63 bytes: a longer one with a run-time piece becomes one such piece, the same for the same name.
+const NAMES = /"[^"\s(),;]*"|[\w$\u0080-\uffff]+/g;
+const digest = (text) => HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 6);
+const uncut = (text) => text.replace(NAMES, (name) => (name.includes(HOLE) && Buffer.byteLength(name.replaceAll('"', "")) > 63 ? digest(name.replaceAll('"', "")) : name));
 const RUNS_TEXT = new Set(["PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors"]);
-// Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it; short, as PostgreSQL
-// cuts a name at 63 bytes.
+// Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it.
 const HOLE = "e" + randomBytes(3).toString("hex");
 const HOLES = new RegExp(HOLE + "[0-9a-f]{6}", "g");
-// A string that writes SQL: a statement's first word with something after it, comments before it left out.
-const WRITES_SQL = /^(?:\s|--[^\n]*\n)*(?:select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke|do|begin|set|call|reindex|comment|vacuum|refresh|analyze|cluster|lock|copy|execute|perform)\b\s*\S/i;
+// A string that may write SQL: it starts with a comment or a statement's first word, or holds a call.
+const WRITES_SQL = /^[\s(]*(?:--|\/\*|(?:select|insert|update|delete|merge|with|values|table|explain|create|alter|drop|truncate|grant|revoke|do|begin|set|call|reindex|comment|vacuum|refresh|analyze|cluster|lock|copy|execute|perform)\b)|\w\(/i;
+const COMPARES = new Set(["=", "<>", "!=", "<", ">", "<=", ">=", "~~", "!~~", "~~*", "!~~*"]);
 let holes = new WeakMap();
 // A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written. SQL written
 // inside that expression is not read.
@@ -626,8 +630,15 @@ function hole(node) {
   if (!node || typeof node !== "object") return HOLE + "000000";
   if (!holes.has(node)) {
     const text = JSON.stringify(node, (k, v) => (k === "location" ? undefined : v));
-    holes.set(node, HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 6));
-    for (const [type, o] of nodes(node)) if (type === "A_Const" && o.sval && WRITES_SQL.test(o.sval.sval || "")) textUnread = true;
+    holes.set(node, digest(text));
+    const compared = new Set(); // the constants only compared with something: no part of the text
+    for (const [type, o] of nodes(node)) {
+      if (type === "CaseWhen") compared.add(o.expr && o.expr.A_Const);
+      if (type === "A_Expr" && COMPARES.has(at(o, ["name", "String", "sval"]).join())) {
+        for (const side of at(o, ["lexpr"]).concat(at(o, ["rexpr"]))) compared.add(uncast(side).A_Const);
+      }
+      if (type === "A_Const" && o.sval && !compared.has(o) && WRITES_SQL.test(o.sval.sval || "")) textUnread = true;
+    }
   }
   return holes.get(node);
 }
@@ -637,9 +648,13 @@ function executed(expr) {
   const stmts = expr && typeof expr.query === "string" ? expression(expr.query, expr.parseMode) : null;
   const target = stmts && stmts.length === 1 && at(stmts[0], ["stmt", "SelectStmt", "targetList", 0, "ResTarget", "val"])[0];
   const text = target ? sqlText(target) : "";
-  return /[^\s;]/.test(text.replace(HOLES, "")) ? text : null;
+  return /[^\s;]/.test(text.replace(HOLES, "")) ? uncut(text) : null;
 }
 
+const uncast = (node) => {
+  while (own(node, "TypeCast")) node = node.TypeCast.arg;
+  return node || {};
+};
 const constant = (c) => (c.sval ? c.sval.sval || "" : c.ival ? String(c.ival.ival || 0) : c.fval ? c.fval.fval : c.boolval ? String(Boolean(c.boolval.boolval)) : "");
 const joined = (node) => own(node, "A_Expr") && scalars(at(node, ["A_Expr", "name", "String", "sval"])).join() === "||";
 function sqlText(node) {
@@ -743,7 +758,6 @@ function written(v) {
   return m && { schemaname: m[1] || m[2], relname: m[3] || m[4] };
 }
 const unknown = (v) => typeof v === "string" && v.includes(HOLE);
-const cut = (v) => unknown(v) && Buffer.byteLength(v) >= 63; // it lost its end: two such names may differ there
 // True when, for each pair of paths, the other node holds at its path a value this one holds at its own; in a rule of
 // engine 12 with `loose`, a name known at run time only is any name, but a literal's: it may be any text.
 function shares(pairs, mine, other, loose = false) {
@@ -758,7 +772,7 @@ function shares(pairs, mine, other, loose = false) {
     const mineUnknown = any && [...left].some(unknown);
     return values.some((v) => {
       spend();
-      return (left.has(v) && !(executes && cut(v))) || mineUnknown || (any && !literal && unknown(v));
+      return left.has(v) || mineUnknown || (any && !literal && unknown(v));
     });
   });
 }
@@ -771,10 +785,13 @@ function shares(pairs, mine, other, loose = false) {
 const APART = new Set(["CreatedbStmt", "DropdbStmt", "AlterSystemStmt", "CreateTableSpaceStmt", "DropTableSpaceStmt"]);
 const COMMITS = new Set(["PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback"]);
 // a line that says only that, after its tool's name (goose, sqlx, tern), or a setting (dbmate, Liquibase, Flyway, atlas)
-const NO_TRANSACTION = new RegExp(String.raw`^[ \t]*-{2,}!?[ \t]*(?:[+\w][\w+:.-]*[ \t]+)?(?:no|disable)[ _-]?(?:transaction|tx)[ \t\r-]*$`
-  + String.raw`|^[ \t]*--.*\b(?:(?:(?:run|execute)in)?transaction[ \t]*[:=][ \t]*["']?(?:false|off|none)|txmode[ \t]+none)\b`, "im");
+const NO_TRANSACTION = new RegExp([
+  String.raw`^[ \t]*-{2,}!?[ \t]*(?:\+\w+[ \t]+)?(?:[+\w][\w+:.-]*[ \t]+)?(?:no|disable)[ _-]?(?:transaction|tx)[ \t\r-]*$`,
+  String.raw`^[ \t]*--[ \t]*no-transaction\b`,
+  String.raw`^[ \t]*--.*\b(?:transaction[:=]|(?:run|execute)intransaction[ \t]*[:=][ \t]*)["']?(?:false|off|none)\b`,
+  String.raw`^[ \t]*--.*\btxmode[ \t]+none\b`].join("|"), "im");
 const LIQUIBASE = /^[ \t]*--[ \t]*liquibase[ \t]+formatted[ \t]+sql/im;
-const CHANGESET = /^[ \t]*--[ \t]*changeset[ \t]+(?:"[^"]+"|[^:]+):\s*\S/i;
+const CHANGESET = /^[ \t]*--[ \t]*changeset[ \t]+(?:"[^"]+"|[^\s:][^:]*):\s*\S/i;
 function runsApart(stmt) {
   const [type, s] = Object.entries(stmt)[0] || [];
   return APART.has(type) || Boolean(s && (s.concurrent || s.is_vacuumcmd)) && ["IndexStmt", "DropStmt", "VacuumStmt"].includes(type)
@@ -853,9 +870,11 @@ function query(q) {
   return (type, obj, f) => type === n.type && fields.every((t) => t(obj)) && tests.every((t) => t(obj, f));
 }
 
+// What in a match may be true of something missing.
+const ABSENCE = /"(?:lacks|unless|not|count)"|false|""|[[,]0[,\]]/;
 // The nodes of a file or of the folder another node is compared with, matched once per (join, file).
 function joins(list, want) {
-  if (want && (list || []).some((j) => j.scope === "folder")) seeks = true;
+  if ((list || []).some((j) => j.scope === "folder" && (want || ABSENCE.test(JSON.stringify(j.match))))) seeks = true;
   return (list || []).map((j) => {
     const match = query(j.match);
     const diff = j.differs || [];
@@ -891,7 +910,7 @@ let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let unreadBodies = new Set(); // the files read but for a function body, pushed or of the folder
 let unreadTexts = new Set(); // the pushed files read but for the text of an EXECUTE
-let seeks = false; // whether the rule has an `also` over the folder, which an unread text there may answer
+let seeks = false; // whether the rule has a join over the folder that an unread text there may turn into a pass
 let pushedCode = [];
 // The real path of every .sql file of the folder (no dot folder, no build folder), in name order.
 function* sqlPaths(dir = folder) {
@@ -1329,17 +1348,20 @@ function partitionedTables(pushed, ends) {
     const statements = f.roots.flatMap(({ stmt }) => [stmt, ...((stmt && stmt.CreateSchemaStmt && stmt.CreateSchemaStmt.schemaElts) || [])
       .map((e) => (e.CreateStmt ? { CreateStmt: { ...e.CreateStmt, relation: { schemaname: stmt.CreateSchemaStmt.schemaname, ...e.CreateStmt.relation } } } : e))]);
     for (const [type, s] of /\bpg_inherits\b/i.test(text) ? f.roots.flatMap(({ stmt }) => [...nodes(stmt)]) : []) {
-      if (type !== "SelectStmt" || ![...nodes(s.fromClause)].some(([t, o]) => t === "RangeVar" && o.relname === "pg_inherits")) continue;
-      for (const [t, o] of nodes([s.whereClause, s.fromClause])) {
-        if (t !== "A_Expr" || o.kind !== "AEXPR_OP" || at(o, ["name", "String", "sval"]).join() !== "=") continue;
-        const sides = [o.lexpr, o.rexpr].map((side) => {
-          while (own(side, "TypeCast")) side = side.TypeCast.arg;
-          return side;
-        });
-        const named = sides.find((side) => own(side, "A_Const"));
-        if (named && sides.some((side) => at(side, ["ColumnRef", "fields", -1, "String", "sval"]).includes("inhparent"))) {
-          prove(written(constant(named.A_Const)), inherited);
-        }
+      if (type !== "SelectStmt") continue;
+      const from = [...nodes(s.fromClause)];
+      const names = from.flatMap(([t, o]) => (t === "RangeVar" && o.relname === "pg_inherits" ? [o.alias ? o.alias.aliasname : o.relname] : []));
+      if (!names.length) continue;
+      const terms = [s.whereClause, ...from.flatMap(([t, o]) => (t === "JoinExpr" ? [o.quals] : []))]; // those that all hold
+      for (const term of terms) { // it grows as an AND is met
+        if (own(term, "BoolExpr") && term.BoolExpr.boolop === "AND_EXPR") terms.push(...term.BoolExpr.args);
+        if (!own(term, "A_Expr") || term.A_Expr.kind !== "AEXPR_OP" || at(term, ["A_Expr", "name", "String", "sval"]).join() !== "=") continue;
+        const sides = [term.A_Expr.lexpr, term.A_Expr.rexpr].map(uncast);
+        const column = sides.map((side) => scalars(at(side, ["ColumnRef", "fields", "String", "sval"])))
+          .find((c) => c[c.length - 1] === "inhparent" && (c.length === 1 || names.includes(c[c.length - 2])));
+        const call = sides.find((side) => at(side, ["FuncCall", "funcname", -1, "String", "sval"]).includes("to_regclass"));
+        const named = call ? uncast(at(call, ["FuncCall", "args", 0])[0]) : sides.find((side) => own(side, "A_Const"));
+        if (column && own(named, "A_Const")) prove(written(constant(named.A_Const)), inherited);
       }
     }
     for (const stmt of statements) {

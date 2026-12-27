@@ -104,11 +104,11 @@ def results(top, checks, **extra):
     return out, {r["check_id"]: r for r in out.get("results", [])}
 
 
-def engine(folder, rule, files, env=None):
+def engine(folder, rule, files, env=None, timeout=300):
     e = dict(ENV)
     e.update(env or {})
     return subprocess.run(["node", ENGINE, "--"] + files, cwd=folder, input=json.dumps({"check_id": "x", "rule": rule}),
-                          capture_output=True, text=True, env=e, timeout=300)
+                          capture_output=True, text=True, env=e, timeout=timeout)
 
 
 def sql(node, where=None, name=None, **report):
@@ -296,6 +296,18 @@ CASES = {  # file text, line of TOGETHER's finding (or None), line of NEVER's
     "EXECUTE, long names that differ at their end": (DO % (
         "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT a_rather_long_name_%s_%s_%s_new CHECK (a > 0) NOT VALID', p, q, p);\n"
         "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT a_rather_long_name_%s_%s_%s_old', p, q, p);\n"), None, None),
+    "sql-migrate told to open none": ("-- +migrate Up notransaction\n" + ADD + VAL, None, None),
+    "sqlx told to open none, and why": ("-- no-transaction because of an index\n" + ADD + VAL, None, None),
+    "prose with a colon": ("-- each payment has one transaction: none may be lost\n" + ADD + VAL, 2, None),
+    "EXECUTE, a name cut inside its run-time piece": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT " + "n" * 59 + "%s CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT " + "n" * 59 + "%s', q);\n"), None, None),
+    "EXECUTE, a name cut before a wide character": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT %s" + "n" * 49 + "\u00e9_new CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT %s" + "n" * 49 + "\u00e9_old', p);\n"), None, None),
+    "EXECUTE, the same long name": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT %s" + "n" * 70 + " CHECK (a > 0) NOT VALID', p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT %s" + "n" * 70 + "', p);\n"), 4, None),
     "never validated": (ADD, None, 1),
     "validated in a comment": (ADD + "-- " + VAL, None, 1),
     "another constraint validated": (ADD + VAL.replace(" c;", " d;"), None, 1),
@@ -348,7 +360,7 @@ def timed(text, rule):
     write(os.path.join(folder, "f.sql"), text)
     began = time.monotonic()
     try:
-        p = engine(folder, rule, ["f.sql"])
+        p = engine(folder, rule, ["f.sql"], timeout=20)
     except subprocess.TimeoutExpired:
         return None, 0, 99.0
     return p.returncode, sum(len(r["messages"]) for r in json.loads(p.stdout or "[]")), time.monotonic() - began
@@ -360,6 +372,7 @@ DROPPED = ["objects", "List", "items", "String", "sval"]
 TWICE = sql(N("DropStmt", unless=[{"match": N("DropStmt"), "scope": "file", "same": [[DROPPED, DROPPED]]}]))
 SLOW = [
     ("300,000 blank lines", ADD + "\n" * 300000 + VAL, TOGETHER, (1, 1)),
+    ("a changeset of 300,000 blanks", "--liquibase formatted sql\n--changeset" + " " * 300000 + "x\n" + ADD + VAL, TOGETHER, (1, 1)),
     ("a line of 300,000 dashes", ADD + "-" * 300000 + "x\n" + VAL, TOGETHER, (1, 1)),
     ("20,000 statements before 20,000 others", "".join("CREATE INDEX i%d ON t (a);\n" % i for i in range(20000)) + "DROP INDEX j;\n" * 20000,
      UNDROPPED, (1, 20000)),
@@ -966,6 +979,12 @@ for label, statement, want in (
         ("a cursor OPEN FOR EXECUTE is read", "OPEN c FOR EXECUTE 'SELECT nextval(''s'')';", ("failed", [("db/f.sql", 4)], False, 1)),
         ("SQL after a comment in another function is noted unparsed", "EXECUTE replace('-- c\nDO $x$ BEGIN PERFORM nextval(1); END $x$', 'x', t);",
          ("passed", [], True, 0)),
+        ("a first word alone in a CASE is noted unparsed", "EXECUTE CASE WHEN t = '' THEN 'TRUNCATE ' ELSE 'ANALYZE ' END || quote_ident(t);", ("passed", [], True, 0)),
+        ("words joined by another function are noted unparsed", "EXECUTE concat_ws(' ', 'SELECT', 'nextval(1)');", ("passed", [], True, 0)),
+        ("a call in a CASE is noted unparsed", "EXECUTE 'SELECT ' || CASE WHEN t = '' THEN 'nextval(1)' ELSE '1' END;", ("passed", [], True, 0)),
+        ("SQL after a block comment in another function is noted unparsed", "EXECUTE replace('/* c */ SELECT nextval(1)', 'x', t);", ("passed", [], True, 0)),
+        ("a word a CASE compares is no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE t WHEN 'DELETE' THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
         ("a word compared in a CASE is no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE WHEN t = 'DELETE' THEN 'a' ELSE 'b' END;",
          ("failed", [("db/f.sql", 4)], False, 1)),
         ("a number joined is read", "EXECUTE 'SELECT nextval(1) LIMIT ' || 10;", ("failed", [("db/f.sql", 4)], False, 1)),
@@ -984,6 +1003,11 @@ got = pushed({"db/acct.sql": "CREATE TABLE acct (a int);\n"}, SECURED,
 check("engine 12, EXECUTE: a refused text a join over the folder meets is noted, nothing is checked", got == ("passed", [], True, 0), got)
 got = pushed({"db/1.sql": ADD, "db/2.sql": VAL}, NEVER, dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT 1 ORDER BY 1 ' || t;")}))
 check("engine 12, EXECUTE: a refused text of the folder hides nothing from an unless: the push is checked", got == ("passed", [], False, 2), got)
+UNREAD_LACKS = dict(sql(N("CreateStmt", unless=[{"match": N("CreateFunctionStmt", lacks=[{"match": NEXTVAL["report"]["node"]}]), "scope": "folder",
+                                                 "same": [[["relation", "relname"], ["funcname", "String", "sval"]]]}])), engine=12)
+got = pushed({"db/a.sql": "CREATE TABLE f (a int);\n"}, UNREAD_LACKS,
+             dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT nextval(1) ORDER BY 1 ' || t;")}))
+check("engine 12, EXECUTE: a refused text of the folder may hide what an unless lacks: nothing is checked", got == ("passed", [], True, 0), got)
 got = pushed({"db/bad.sql": ADD + VAL + BAD_SQL}, dict(TOGETHER))
 check("engine 12: a finding beside a refused body stands, noted unparsed", got == ("failed", [("db/bad.sql", 1)], True, 0), got)
 got = pushed({"db/f.sql": plpgsql_fn("v users%ROWTYPE", "v.name := 'a'; EXECUTE 'SELECT nextval(''s'')';")}, NEXTVAL_12)
@@ -1351,6 +1375,9 @@ for why, files, want in [
     ("pg_inherits joined, its parent named", {"p/i.sql": FK, "p/a.sql": VALID,
      "p/b.sql": "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 't'::regclass;\n"}, [[1, 1, "attach"]]),
     ("pg_inherits names it as a partition", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhrelid = 't'::regclass;\n"}, []),
+    ("pg_inherits by to_regclass", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent = to_regclass('t');\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits negated", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE NOT (inhparent = 't'::regclass);\n"}, []),
+    ("another relation's inhparent", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits i, x WHERE x.inhparent = 't';\n"}, []),
     ("pg_inherits leaves it out", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent <> 't'::regclass;\n"}, []),
     ("pg_inherits proves no index's table partitioned", {"p/i.sql": IDX, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent = 't'::regclass;\n"}, []),
     ("a foreign key validated under the same name on an unrelated table", {"p/i.sql": FK, "p/a.sql": "CREATE TABLE t (b int);\n" + VALID}, []),
