@@ -133,4 +133,26 @@ reset; mkdir -p "$CLAUDE_PLUGIN_DATA/session-names"; printf 'ergana\nNew\nNew\nO
 ai 'New'; custom 'New'; custom 'Old'
 check o "$(title "$(prompt)")" 'New'
 
+# (p) a long session: 2 GB (a hole, no disk used) between two titles, answered well within the hook's 10 s
+far() { python3 -c 'import os,sys; os.truncate(sys.argv[1], os.path.getsize(sys.argv[1]) + 2_000_000_000)' "$tr"; echo >>"$tr"; }
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Old name'; prompt >/dev/null; far; custom 'F3 · Old name'; ai 'New name'
+from=$(date +%s)
+check p-end "$(title "$(prompt)")" 'F3 · New name'
+check p-time "$([ $(($(date +%s) - from)) -lt 5 ] && echo fast)" fast
+# the person's name is far from the end, a later generated title is not: the name stays
+reset; ai 'Auto'; prompt >/dev/null; custom 'Auto'; custom 'My work'; far; ai 'Auto 2'
+check p-person "$(prompt)$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|My work|'
+# the generated title is far from the end, the title set is not
+reset; printf 'F3 · ' >"$parts/a.prefix"; ai 'Auto'; prompt >/dev/null; ai 'Auto 2'; far; custom 'F3 · Auto'
+check p-generated "$(title "$(prompt)")" 'F3 · Auto 2'
+# a title still being written is not read
+reset; ai 'Whole'; printf '{"type":"ai-title","aiTitle":"Cut' >>"$tr"
+check p-cut "$(title "$(prompt)")" 'Whole'
+
+# (q) the search fails: nothing is named, the person's name is not written over
+reset; ai 'Auto'; prompt >/dev/null; custom 'Auto'; custom 'My work'
+mkdir -p "$tmp/bin"; printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/python3"; chmod +x "$tmp/bin/python3"
+check q "$(PATH="$tmp/bin:$PATH" prompt)" ''
+check q-after "$(prompt)$(sed -n '1p;2p' "$state" | tr '\n' '|')" 'person|My work|'
+
 exit $failed
