@@ -28,7 +28,8 @@
 // For a rule of engine 12, a statement that runs a text (EXECUTE, FOR ... IN EXECUTE, RETURN QUERY EXECUTE, OPEN ... FOR
 // EXECUTE) gets `executed`, that text parsed, when it is a string, format('...', ...) or pieces joined by || or concat():
 // each piece only known at run time is a name of its own (HOLE), the same for the same expression. A text that does not
-// parse, or holds SQL written inside another expression (a CASE), counts as a body not read whole; a variable's is opaque.
+// parse, or holds SQL written inside another expression (a CASE), counts as a body not read whole, but for a file of the
+// folder an `unless` only met, which it cannot make pass; a variable's is opaque.
 //
 // The grammar (pack-checks.py's _sql_node_ok() refuses anything else):
 //   rule  {engine: 9|12, language: "sql", files: {extensions: [E...], name?: S}, where?: [P...], report: R}
@@ -197,9 +198,10 @@ const readable = (p) => isSql(p) || CODE_FILE.test(p);
 
 let parsed = new Map();
 // Whether the file being read holds SQL the parser refuses: a string that starts like a statement (it may be prose), or,
-// in `bodyUnread`, a function body or the text of an EXECUTE in one.
+// in `bodyUnread`, a function body or, in `textUnread`, the text of an EXECUTE in one.
 let partial = false;
 let bodyUnread = false;
+let textUnread = false;
 let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
 const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
@@ -210,6 +212,7 @@ function info(real) {
   let found = null;
   partial = false;
   bodyUnread = false;
+  textUnread = false;
   const text = reads.read(real, readable);
   if (text !== null) {
     if (isSql(real)) {
@@ -221,8 +224,9 @@ function info(real) {
   }
   if (found) {
     found.text = text;
-    found.partial = partial || bodyUnread;
+    found.partial = partial || bodyUnread || textUnread;
     found.bodyUnread = bodyUnread;
+    found.textUnread = textUnread;
   }
   parsed.set(real, found);
   return found;
@@ -602,25 +606,28 @@ function plpgsql(func, first, lines, depth) {
     if (text !== null) {
       const stmts = parseSql(text);
       if (stmts) obj.executed = embed(stmts, text, at);
-      else bodyUnread = true;
+      else textUnread = true;
     }
   }
   return ok;
 }
 
 const RUNS_TEXT = new Set(["PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors"]);
-// Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it.
-const HOLE = "ergana_hole_" + randomBytes(4).toString("hex") + "_";
-const HOLES = new RegExp(HOLE + "[0-9a-f]{8}", "g");
+// Random, so that no name of a file is taken for one, nor a rule tells an expression's text from it; short, as PostgreSQL
+// cuts a name at 63 bytes.
+const HOLE = "e" + randomBytes(3).toString("hex");
+const HOLES = new RegExp(HOLE + "[0-9a-f]{6}", "g");
+// A string that writes SQL: a statement's first word with something after it, comments before it left out.
+const WRITES_SQL = /^(?:\s|--[^\n]*\n)*(?:select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke|do|begin|set|call|reindex|comment|vacuum|refresh|analyze|cluster|lock|copy|execute|perform)\b\s*\S/i;
 let holes = new WeakMap();
 // A name for a piece of SQL known at run time only: the same for the same expression, wherever it is written. SQL written
 // inside that expression is not read.
 function hole(node) {
-  if (!node || typeof node !== "object") return HOLE + "00000000";
+  if (!node || typeof node !== "object") return HOLE + "000000";
   if (!holes.has(node)) {
     const text = JSON.stringify(node, (k, v) => (k === "location" ? undefined : v));
-    holes.set(node, HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 8));
-    for (const [type, o] of nodes(node)) if (type === "A_Const" && o.sval && STATEMENT.test(o.sval.sval || "")) bodyUnread = true;
+    holes.set(node, HOLE + createHash("sha256").update(HOLE + text).digest("hex").slice(0, 6));
+    for (const [type, o] of nodes(node)) if (type === "A_Const" && o.sval && WRITES_SQL.test(o.sval.sval || "")) textUnread = true;
   }
   return holes.get(node);
 }
@@ -630,15 +637,16 @@ function executed(expr) {
   const stmts = expr && typeof expr.query === "string" ? expression(expr.query, expr.parseMode) : null;
   const target = stmts && stmts.length === 1 && at(stmts[0], ["stmt", "SelectStmt", "targetList", 0, "ResTarget", "val"])[0];
   const text = target ? sqlText(target) : "";
-  return text.replace(HOLES, "").trim() ? text : null;
+  return /[^\s;]/.test(text.replace(HOLES, "")) ? text : null;
 }
 
+const constant = (c) => (c.sval ? c.sval.sval || "" : c.ival ? String(c.ival.ival || 0) : c.fval ? c.fval.fval : c.boolval ? String(Boolean(c.boolval.boolval)) : "");
 const joined = (node) => own(node, "A_Expr") && scalars(at(node, ["A_Expr", "name", "String", "sval"])).join() === "||";
 function sqlText(node) {
   const w = wrapper(node);
   if (!w) return "";
   const [type, obj] = w;
-  if (type === "A_Const") return obj.sval ? obj.sval.sval || "" : "";
+  if (type === "A_Const") return constant(obj);
   if (type === "TypeCast") return sqlText(obj.arg);
   if (joined(node)) {
     const pieces = [];
@@ -657,7 +665,7 @@ function sqlText(node) {
     if (position) next = Number(position) - 1;
     const arg = args[next++];
     // a constant argument is its own text, a name quoted
-    const known = arg && at(arg, ["A_Const", "sval", "sval"])[0];
+    const known = own(arg, "A_Const") ? constant(arg.A_Const) : null;
     if (kind === "L") return "''";
     if (typeof known !== "string") return hole(arg);
     return kind === "I" ? '"' + known.replaceAll('"', '""') + '"' : known;
@@ -735,6 +743,7 @@ function written(v) {
   return m && { schemaname: m[1] || m[2], relname: m[3] || m[4] };
 }
 const unknown = (v) => typeof v === "string" && v.includes(HOLE);
+const cut = (v) => unknown(v) && Buffer.byteLength(v) >= 63; // it lost its end: two such names may differ there
 // True when, for each pair of paths, the other node holds at its path a value this one holds at its own; in a rule of
 // engine 12 with `loose`, a name known at run time only is any name, but a literal's: it may be any text.
 function shares(pairs, mine, other, loose = false) {
@@ -749,7 +758,7 @@ function shares(pairs, mine, other, loose = false) {
     const mineUnknown = any && [...left].some(unknown);
     return values.some((v) => {
       spend();
-      return left.has(v) || mineUnknown || (any && !literal && unknown(v));
+      return (left.has(v) && !(executes && cut(v))) || mineUnknown || (any && !literal && unknown(v));
     });
   });
 }
@@ -757,11 +766,15 @@ function shares(pairs, mine, other, loose = false) {
 // Where each node of a file runs: its statement's position (at), those of a PL/pgSQL body counted too, and its
 // transaction (run), as numbers; the transaction is null for a block that commits by itself. A file is one transaction,
 // as most migration tools run it, but for its own BEGIN and COMMIT and Liquibase's changesets; one that holds a statement
-// PostgreSQL refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside them.
+// PostgreSQL refuses in a transaction, or a comment telling its tool to open none, runs statement by statement outside
+// them (a changeset by itself).
 const APART = new Set(["CreatedbStmt", "DropdbStmt", "AlterSystemStmt", "CreateTableSpaceStmt", "DropTableSpaceStmt"]);
 const COMMITS = new Set(["PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback"]);
-const NO_TRANSACTION = /^[ \t]*--.*\b(?:(?:no|disable)[ _-]?(?:transaction|tx)|(?:(?:run|execute)in)?transaction[ \t]*[:=][ \t]*["']?(?:false|off|none)|txmode[ \t]+none)\b/im;
-const CHANGESET = /^[ \t]*--[ \t]*changeset[ \t]+[^\s:]+:\S/i;
+// a line that says only that, after its tool's name (goose, sqlx, tern), or a setting (dbmate, Liquibase, Flyway, atlas)
+const NO_TRANSACTION = new RegExp(String.raw`^[ \t]*-{2,}!?[ \t]*(?:[+\w][\w+:.-]*[ \t]+)?(?:no|disable)[ _-]?(?:transaction|tx)[ \t\r-]*$`
+  + String.raw`|^[ \t]*--.*\b(?:(?:(?:run|execute)in)?transaction[ \t]*[:=][ \t]*["']?(?:false|off|none)|txmode[ \t]+none)\b`, "im");
+const LIQUIBASE = /^[ \t]*--[ \t]*liquibase[ \t]+formatted[ \t]+sql/im;
+const CHANGESET = /^[ \t]*--[ \t]*changeset[ \t]+(?:"[^"]+"|[^:]+):\s*\S/i;
 function runsApart(stmt) {
   const [type, s] = Object.entries(stmt)[0] || [];
   return APART.has(type) || Boolean(s && (s.concurrent || s.is_vacuumcmd)) && ["IndexStmt", "DropStmt", "VacuumStmt"].includes(type)
@@ -771,21 +784,30 @@ function runsApart(stmt) {
 }
 function places(f) {
   if (f.places) return f.places;
-  const alone = NO_TRANSACTION.test(f.text) || f.roots.some(({ stmt }) => runsApart(stmt));
-  const changesets = f.text.split("\n").flatMap((text, i) => (CHANGESET.test(text) ? [i + 1] : []));
+  // the file in parts, a changeset each: its first line, and whether it runs statement by statement
+  const all = f.text.split("\n");
+  const starts = [0, ...(LIQUIBASE.test(f.text) ? all.flatMap((text, i) => (CHANGESET.test(text) ? [i + 1] : [])) : [])];
+  const parts = starts.map((first, i) => ({ first, alone: NO_TRANSACTION.test(all.slice(Math.max(first - 1, 0), i + 1 < starts.length ? starts[i + 1] - 1 : all.length).join("\n")) }));
+  const partOf = new Map();
+  let part = 0;
+  for (const raw of f.roots) {
+    while (part + 1 < parts.length && parts[part + 1].first < f.lines.get(raw)) part++;
+    partOf.set(raw, parts[part]);
+    if (!parts[part].alone) parts[part].alone = runsApart(raw.stmt);
+  }
   f.places = new Map();
   let n = 0;
   let position = 0;
-  let begun = 0; // how many of the changesets began
   let open = false;
+  let current = parts[0];
   for (const raw of f.roots) {
     const kind = raw.stmt.TransactionStmt ? raw.stmt.TransactionStmt.kind || "TRANS_STMT_BEGIN" : "";
     const begins = /_(BEGIN|START)$/.test(kind);
     const edge = begins ? !open : /_(COMMIT|ROLLBACK|PREPARE)$/.test(kind); // PostgreSQL ignores a BEGIN in a transaction
-    const before = begun;
-    while (changesets[begun] < f.lines.get(raw)) begun++;
-    if (begun > before) open = false;
-    if (edge || begun > before || (alone && !open)) n++;
+    const next = partOf.get(raw) !== current;
+    current = partOf.get(raw);
+    if (next) open = false;
+    if (edge || next || (current.alone && !open)) n++;
     if (edge) open = begins;
     position++;
     const inside = [...nodes(raw.stmt)];
@@ -833,6 +855,7 @@ function query(q) {
 
 // The nodes of a file or of the folder another node is compared with, matched once per (join, file).
 function joins(list, want) {
+  if (want && (list || []).some((j) => j.scope === "folder")) seeks = true;
   return (list || []).map((j) => {
     const match = query(j.match);
     const diff = j.differs || [];
@@ -867,6 +890,8 @@ function joins(list, want) {
 let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let unreadBodies = new Set(); // the files read but for a function body, pushed or of the folder
+let unreadTexts = new Set(); // the pushed files read but for the text of an EXECUTE
+let seeks = false; // whether the rule has an `also` over the folder, which an unread text there may answer
 let pushedCode = [];
 // The real path of every .sql file of the folder (no dot folder, no build folder), in name order.
 function* sqlPaths(dir = folder) {
@@ -897,7 +922,7 @@ function folderFiles() {
     const f = info(real);
     if (f) all.push(f);
     else unread.add(real);
-    if (f && f.bodyUnread) unreadBodies.add(real);
+    if (f && (f.bodyUnread || (seeks && f.textUnread))) unreadBodies.add(real);
   }
   return all;
 }
@@ -1010,6 +1035,7 @@ function run(rule, files) {
     checked += 1;
     if (!f.partial) judged.add(real);
     if (f.bodyUnread) unreadBodies.add(real);
+    else if (f.textUnread) unreadTexts.add(real);
     if (!where.every((p) => p(real))) continue;
     let found = matches(f, match, Boolean(rule.report.outermost));
     if (rule.report.once) found = found.slice(0, 1);
@@ -1036,8 +1062,10 @@ function check(input, files) {
   all = null;
   unread = new Set();
   unreadBodies = new Set();
+  unreadTexts = new Set();
   pushedCode = [];
   holes = new WeakMap();
+  seeks = false;
   executes = Boolean(input && input.rule && input.rule.engine === 12);
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === "string")) {
     return { code: 2, out: "", err: "no file given" };
@@ -1057,7 +1085,7 @@ function check(input, files) {
   // A folder file a join could not read is skipped too: its note says the check did not see everything.
   const said = " file(s) the parser cannot read";
   if (outcome.unparsed && !outcome.checked) return { code: 2, out: "", err: "error: " + outcome.unparsed + said };
-  const skipped = unread.size + unreadBodies.size;
+  const skipped = unread.size + new Set([...unreadBodies, ...unreadTexts]).size;
   const err = skipped ? "skipped: " + skipped + said : "";
   const checked = files.flatMap((f, i) => (outcome.judged.has(realOrNull(path.resolve(folder, f))) ? [i] : []));
   return { code: outcome.results.length ? 1 : 0, out: JSON.stringify(outcome.results) + "\n", err, checked };
@@ -1260,7 +1288,7 @@ function configsPath(stmt) {
 // rename). A test folder's file (TEST_FOLDERS) proves nothing but may take a name. A DROP is no such sign: a down migration has one. Names match as in newTableSpans; an
 // unqualified one proves nothing in a file that sets search_path. Only a file that holds an indexed name is parsed; past
 // `ends` (Date.now()) nothing is proven. The answer's `keyed` are those a foreign key is added to: a query of pg_inherits
-// that names the table proves these too, as a migration loops on the partitions; not `parents`, a table others inherit from
+// whose inhparent = the table proves these too, as a migration loops on the partitions; not `parents`, a table others inherit from
 // being indexed CONCURRENTLY like any.
 // ponytail: files sqlPaths leaves out (dot and build folders) are not seen, so a plain table made there denies nothing.
 // ponytail: a table migrations replaced by a partitioned one of the same name keeps its alerts, and a plain table made
@@ -1301,8 +1329,18 @@ function partitionedTables(pushed, ends) {
     const statements = f.roots.flatMap(({ stmt }) => [stmt, ...((stmt && stmt.CreateSchemaStmt && stmt.CreateSchemaStmt.schemaElts) || [])
       .map((e) => (e.CreateStmt ? { CreateStmt: { ...e.CreateStmt, relation: { schemaname: stmt.CreateSchemaStmt.schemaname, ...e.CreateStmt.relation } } } : e))]);
     for (const [type, s] of /\bpg_inherits\b/i.test(text) ? f.roots.flatMap(({ stmt }) => [...nodes(stmt)]) : []) {
-      if (type !== "SelectStmt" || !at(s, ["fromClause", "RangeVar", "relname"]).includes("pg_inherits")) continue;
-      for (const [t, o] of nodes(s.whereClause)) if (t === "A_Const" && o.sval) prove(written(o.sval.sval), inherited);
+      if (type !== "SelectStmt" || ![...nodes(s.fromClause)].some(([t, o]) => t === "RangeVar" && o.relname === "pg_inherits")) continue;
+      for (const [t, o] of nodes([s.whereClause, s.fromClause])) {
+        if (t !== "A_Expr" || o.kind !== "AEXPR_OP" || at(o, ["name", "String", "sval"]).join() !== "=") continue;
+        const sides = [o.lexpr, o.rexpr].map((side) => {
+          while (own(side, "TypeCast")) side = side.TypeCast.arg;
+          return side;
+        });
+        const named = sides.find((side) => own(side, "A_Const"));
+        if (named && sides.some((side) => at(side, ["ColumnRef", "fields", -1, "String", "sval"]).includes("inhparent"))) {
+          prove(written(constant(named.A_Const)), inherited);
+        }
+      }
     }
     for (const stmt of statements) {
       const [type, s] = Object.entries(stmt || {})[0] || [];

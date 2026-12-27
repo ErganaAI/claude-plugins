@@ -286,6 +286,16 @@ CASES = {  # file text, line of TOGETHER's finding (or None), line of NEVER's
     "two Liquibase changesets": ("--liquibase formatted sql\n--changeset me:1\n" + ADD + "--changeset me:2\n" + VAL, None, None),
     "one Liquibase changeset": ("--liquibase formatted sql\n--changeset me:1\n" + ADD + VAL, 3, None),
     "a second BEGIN opens nothing": ("BEGIN;\n" + ADD + "BEGIN;\n" + VAL + "COMMIT;\n", 2, None),
+    "an author with a space": ("--liquibase formatted sql\n--changeset John Doe:1\n" + ADD + "--changeset John Doe:2\n" + VAL, None, None),
+    "another changeset opens none": ("--liquibase formatted sql\n--changeset me:1 runInTransaction:false\nCREATE INDEX CONCURRENTLY i ON t (a);\n"
+                                     "--changeset me:2\n" + ADD + VAL, 5, None),
+    "prose on changesets": (ADD + "-- changeset notes: see the wiki\n" + VAL, 1, None),
+    "prose on transactions": ("-- payments that have no tx hash, orders with no transaction yet\n" + ADD + VAL, 2, None),
+    "sqlx told to open none": ("-- no-transaction\n" + ADD + VAL, None, None),
+    "dbmate told to open none": ("-- migrate:up transaction:false\n" + ADD + VAL, None, None),
+    "EXECUTE, long names that differ at their end": (DO % (
+        "  EXECUTE format('ALTER TABLE t ADD CONSTRAINT a_rather_long_name_%s_%s_%s_new CHECK (a > 0) NOT VALID', p, q, p);\n"
+        "  EXECUTE format('ALTER TABLE t VALIDATE CONSTRAINT a_rather_long_name_%s_%s_%s_old', p, q, p);\n"), None, None),
     "never validated": (ADD, None, 1),
     "validated in a comment": (ADD + "-- " + VAL, None, 1),
     "another constraint validated": (ADD + VAL.replace(" c;", " d;"), None, 1),
@@ -350,6 +360,7 @@ DROPPED = ["objects", "List", "items", "String", "sval"]
 TWICE = sql(N("DropStmt", unless=[{"match": N("DropStmt"), "scope": "file", "same": [[DROPPED, DROPPED]]}]))
 SLOW = [
     ("300,000 blank lines", ADD + "\n" * 300000 + VAL, TOGETHER, (1, 1)),
+    ("a line of 300,000 dashes", ADD + "-" * 300000 + "x\n" + VAL, TOGETHER, (1, 1)),
     ("20,000 statements before 20,000 others", "".join("CREATE INDEX i%d ON t (a);\n" % i for i in range(20000)) + "DROP INDEX j;\n" * 20000,
      UNDROPPED, (1, 20000)),
     ("a long literal beside many tables", "SELECT f('%s');\n" % ("x" * 2000000) + "CREATE TABLE a (b int);\n" * 10000,
@@ -953,6 +964,12 @@ for label, statement, want in (
         ("a text without blanks is read", "EXECUTE 'SELECT/**/nextval(''s'')';", ("failed", [("db/f.sql", 4)], False, 1)),
         ("FOR ... IN EXECUTE is read", "FOR t IN EXECUTE 'SELECT nextval(''s'')' LOOP NULL; END LOOP;", ("failed", [("db/f.sql", 4)], False, 1)),
         ("a cursor OPEN FOR EXECUTE is read", "OPEN c FOR EXECUTE 'SELECT nextval(''s'')';", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("SQL after a comment in another function is noted unparsed", "EXECUTE replace('-- c\nDO $x$ BEGIN PERFORM nextval(1); END $x$', 'x', t);",
+         ("passed", [], True, 0)),
+        ("a word compared in a CASE is no SQL", "EXECUTE 'SELECT nextval(1), ' || CASE WHEN t = 'DELETE' THEN 'a' ELSE 'b' END;",
+         ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a number joined is read", "EXECUTE 'SELECT nextval(1) LIMIT ' || 10;", ("failed", [("db/f.sql", 4)], False, 1)),
+        ("a variable and a semicolon are opaque", "EXECUTE t || ';';", ("passed", [], False, 1)),
         ("two variables joined are opaque", "EXECUTE t || ' ' || t;", ("passed", [], False, 1)),
         ("a variable's text is opaque, its file checked", "EXECUTE t;", ("passed", [], False, 1))):
     got = pushed({"db/f.sql": plpgsql_fn("t text; c refcursor", statement)}, NEXTVAL_12)
@@ -965,6 +982,8 @@ SECURED = dict(sql(N("CreateStmt", also=[{"match": ENABLES["match"], "scope": "f
 got = pushed({"db/acct.sql": "CREATE TABLE acct (a int);\n"}, SECURED,
              dict(DB, **{"db/2.sql": plpgsql_fn("t text", "EXECUTE 'ALTER TABLE acct ENABLE ROW LEVEL SECURITY ' || t;")}))
 check("engine 12, EXECUTE: a refused text a join over the folder meets is noted, nothing is checked", got == ("passed", [], True, 0), got)
+got = pushed({"db/1.sql": ADD, "db/2.sql": VAL}, NEVER, dict(DB, **{"db/old.sql": plpgsql_fn("t text", "EXECUTE 'SELECT 1 ORDER BY 1 ' || t;")}))
+check("engine 12, EXECUTE: a refused text of the folder hides nothing from an unless: the push is checked", got == ("passed", [], False, 2), got)
 got = pushed({"db/bad.sql": ADD + VAL + BAD_SQL}, dict(TOGETHER))
 check("engine 12: a finding beside a refused body stands, noted unparsed", got == ("failed", [("db/bad.sql", 1)], True, 0), got)
 got = pushed({"db/f.sql": plpgsql_fn("v users%ROWTYPE", "v.name := 'a'; EXECUTE 'SELECT nextval(''s'')';")}, NEXTVAL_12)
@@ -1329,6 +1348,10 @@ for why, files, want in [
     ("a foreign key added to each of pg_inherits, validated", {"p/i.sql": FK, "p/a.sql": VALID,
      "p/b.sql": "DO $$ DECLARE p regclass; BEGIN FOR p IN SELECT inhrelid::regclass FROM pg_inherits WHERE inhparent = 't'::regclass LOOP "
      "EXECUTE format('ALTER TABLE %s ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES u (id) NOT VALID', p); END LOOP; END $$;\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits joined, its parent named", {"p/i.sql": FK, "p/a.sql": VALID,
+     "p/b.sql": "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 't'::regclass;\n"}, [[1, 1, "attach"]]),
+    ("pg_inherits names it as a partition", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhrelid = 't'::regclass;\n"}, []),
+    ("pg_inherits leaves it out", {"p/i.sql": FK, "p/a.sql": VALID, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent <> 't'::regclass;\n"}, []),
     ("pg_inherits proves no index's table partitioned", {"p/i.sql": IDX, "p/b.sql": "SELECT 1 FROM pg_inherits WHERE inhparent = 't'::regclass;\n"}, []),
     ("a foreign key validated under the same name on an unrelated table", {"p/i.sql": FK, "p/a.sql": "CREATE TABLE t (b int);\n" + VALID}, []),
     ("a foreign key on a table nothing proves partitioned", {"p/i.sql": FK, "p/a.sql": VALID}, []),
