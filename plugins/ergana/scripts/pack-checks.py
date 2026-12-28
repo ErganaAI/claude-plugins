@@ -464,7 +464,7 @@ def _node_ok(q, lang, d, eng):
     if lang == "css":
         return op == "at" and _at_ok(a)
     if lang == "sql":
-        return op == "node" and _sql_node_ok(a, d + 1, eng)
+        return op == "node" and _sql_node_ok(a, d, eng)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -539,7 +539,8 @@ SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname",
 #: [list, "String", "sval"] reads a name too. A string literal (A_Const) is never one of them.
 SQL_NAME_LISTS = ("funcname", "names", "defnames", "typeName", "domainname")
 #: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
-SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
+SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "name_location", "payload_location",
+              "conninfo_location", "list_start", "list_end", "rexpr_list_start", "rexpr_list_end", "lineno", "cursorpos")
 SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 SQL_MAX_PATH = 8
 SQL_MAX_COUNT = 100000

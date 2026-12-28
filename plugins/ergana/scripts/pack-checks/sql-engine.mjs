@@ -72,7 +72,7 @@
 // file is counted in the answer's "skipped:" line, and a join over the folder (also, unless) is refused under a
 // negation (lacks, unless, a file predicate's lacks or not), which would turn its unknown into a finding.
 // A node's line: its own location (a UTF-8 byte offset); under PL/pgSQL, its statement's line; else the smallest line
-// inside it; else its statement's first line after blanks and comments. Its end line (endLine): the line before the
+// inside it; else its statement's (in a LANGUAGE sql body, the body's statement's) first line after blanks and comments. Its end line (endLine): the line before the
 // next line of its statement holding a node, else the statement's last line, blank and comment lines left out. Exit 1
 // with findings (ESLint's JSON shape), 0 with none, 2 on an error (a limit hit, the parser failing, or pushed files it
 // cannot read and none it can). A pushed file the parser cannot read (another dialect, psql's :VAR) is skipped and never
@@ -127,9 +127,19 @@ function withText(text, call, again = true) {
   }
 }
 
-// The statements of an SQL text, or null when PostgreSQL's grammar refuses it; `again` as in withText().
+// Whether PostgreSQL's lexer would take a time that grows with the square of the text: at each /* it reads again the
+// whole run of operator characters it is in. 1e8 characters read again take about 0.2 s.
+const rescans = (text) => (text.match(/[~!@#^&|`?+\-*/%<>=]{2,}/g) || [])
+  .reduce((cost, run) => cost + run.length * (run.split("/*").length - 1), 0) > 1e8;
+
+// The statements of an SQL text, or null when PostgreSQL's grammar refuses it; `again` as in withText(). A text left
+// unread for its time marks the file, so that it never counts as checked.
 function parseSql(text, again = true) {
   if (text.includes("\0")) return null;
+  if (rescans(text)) {
+    textUnread = true;
+    return null;
+  }
   return withText(text, (ptr) => {
     const result = pg._wasm_parse_query_raw(ptr);
     if (!result) throw new Error("parser memory");
@@ -202,6 +212,7 @@ let parsed = new Map();
 let partial = false;
 let bodyUnread = false;
 let textUnread = false;
+const homes = new WeakMap(); // the first line of the statement of a LANGUAGE sql body each of its nodes is in
 let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
 const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
@@ -390,9 +401,10 @@ function place(value, toFile, fixed, lines, lineAt) {
 
 const hex = (b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
 // The source offset (in `unit`) of each byte of a quoted body's value, from `start` (just after the opening quote) on:
-// '' is one quote; in an E'' string, PostgreSQL's backslash escapes; a string continued on another line ('a'\n'b') goes
-// on after its next quote. The value's bytes are checked against `value`; null when they differ.
-function sourceOffsets(unit, start, escapes, value) {
+// '' is one quote; in an E'' string (`escapes`), PostgreSQL's backslash escapes; in a U&'' one, those of the character
+// `unicode`; a string continued on another line ('a'\n'b') goes on after its next quote. The value's bytes are checked
+// against `value`; null when they differ.
+function sourceOffsets(unit, start, escapes, unicode, value) {
   const out = [];
   const bytes = [];
   const emit = (from, chunk) => {
@@ -410,13 +422,13 @@ function sourceOffsets(unit, start, escapes, value) {
         i += 2;
         continue;
       }
-      // A continuation: white space holding a newline (and -- comments), then a quote.
+      // A continuation: white space and -- comments holding a newline, then a quote.
       let j = i + 1;
       let newline = false;
       for (;;) {
         if (unit[j] === 10 || unit[j] === 13) newline = true;
         if (unit[j] === 32 || (unit[j] >= 9 && unit[j] <= 13)) j++;
-        else if (newline && unit[j] === 45 && unit[j + 1] === 45) while (j < unit.length && unit[j] !== 10) j++;
+        else if (unit[j] === 45 && unit[j + 1] === 45) while (j < unit.length && unit[j] !== 10 && unit[j] !== 13) j++;
         else break;
       }
       if (newline && unit[j] === 39) {
@@ -425,6 +437,17 @@ function sourceOffsets(unit, start, escapes, value) {
       }
       out.push(i);
       break;
+    }
+    if (unicode && b === unicode.charCodeAt(0)) {
+      // the character twice is itself; else 4 hexadecimal digits, or + and 6, two of these for a surrogate pair
+      const code = (j) => (unit[j] === b && /^(?:[0-9a-f]{4}|\+[0-9a-f]{6})/i.exec(unit.toString("latin1", j + 1, j + 8)) || [""])[0];
+      const first = code(i);
+      const second = /^(?:\+00)?d[89ab]/i.test(first) ? code(i + 1 + first.length) : "";
+      const points = [first, second].filter(Boolean).map((digits) => parseInt(digits.replace("+", ""), 16));
+      if (first ? points.some((n) => n > 0x10ffff) : unit[i + 1] !== b) return null;
+      emit(i, first ? Buffer.from(String.fromCodePoint(...points), "utf8") : [b]);
+      i += first ? 1 + first.length + (second ? 1 + second.length : 0) : 2;
+      continue;
     }
     if (escapes && b === 92 && i + 1 < unit.length) {
       const c = unit[i + 1];
@@ -498,34 +521,42 @@ function readBody(raw, unit, toFile, lines, lineAt, depth) {
   const at = typeof as.arg_location === "number" ? as.arg_location : -1;
   if (at < 0 || at >= unit.length) return !BODY_LANGUAGES.has(language);
   const quote = unit[at] === 36 ? "dollar" : "single";
-  const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : at + (unit[at] === 39 ? 1 : 2);
+  const start = quote === "dollar" ? unit.indexOf(36, at + 1) + 1 : unit.indexOf(39, at) + 1;
   const body = { language, quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
   if (!BODY_LANGUAGES.has(language)) return;
   if (depth >= MAX_BODY_DEPTH) return false;
+  const from = raw.stmt_location || 0;
+  const whole = unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length);
+  const text = Buffer.from(source, "utf8");
+  // A dollar-quoted body is the source as is; a quoted one maps each of its value's bytes back to the source, or
+  // (escapes it cannot follow) to its opening quote.
+  const kind = String.fromCharCode(unit[at]).toLowerCase();
+  const unicode = kind === "u" ? (/\buescape\s*'([^'])'/i.exec(whole.toString("latin1", start - from)) || ["", "\\"])[1] : "";
+  const offsets = quote === "dollar" ? null : sourceOffsets(unit, start, kind === "e", unicode, text);
+  const inBody = quote === "dollar" ? (o) => toFile(start + o)
+    : offsets ? (o) => toFile(offsets[Math.min(o, offsets.length - 1)]) : () => toFile(at);
   if (language === "sql") {
     const inner = source.trim() ? parseSql(source) : [];
     if (!inner) return false;
-    const text = Buffer.from(source, "utf8");
-    // A dollar-quoted body is the source as is; a quoted one maps each of its value's bytes back to the source, or
-    // (escapes it cannot follow) to its opening quote.
-    const offsets = quote === "dollar" ? null : sourceOffsets(unit, start, unit[at] !== 39, text);
-    const inBody = quote === "dollar" ? (o) => toFile(start + o)
-      : offsets ? (o) => toFile(offsets[Math.min(o, offsets.length - 1)]) : () => toFile(at);
     for (const r of inner) {
       place(r.stmt, inBody, 0, lines, lineAt);
+      const first = lineAt(inBody(skipBlank(text, r.stmt_location || 0)));
+      for (const [, o] of nodes(r.stmt, true)) homes.set(o, first);
       attachBody(r, text, inBody, lines, lineAt, depth + 1);
     }
     body.stmts = inner;
     body.parsed = true;
     return true;
   }
-  const from = raw.stmt_location || 0;
-  const text = unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length).toString("utf8");
-  const funcs = parsePlpgsql(text) || parseRows(text);
+  const create = whole.toString("utf8");
+  const funcs = parsePlpgsql(create) || parseRows(create);
   if (!funcs || funcs.length !== 1) return false;
   body.stmts = funcs;
-  body.parsed = plpgsql(funcs[0], lineAt(toFile(start)), lines, depth);
+  // the file's line of a line of the body's value, whose newlines an E'' string may write \n
+  const starts = [0];
+  for (let i = text.indexOf(10); i !== -1; i = text.indexOf(10, i + 1)) starts.push(i + 1);
+  body.parsed = plpgsql(funcs[0], (n) => lineAt(inBody(starts[Math.min(n, starts.length) - 1])), lines, depth);
   return body.parsed;
 }
 
@@ -562,22 +593,22 @@ function parseRows(text) {
   return restore(funcs);
 }
 
-// Places the PL/pgSQL tree's lines (the body's first line plus a statement's lineno minus one) and parses each of its
+// Places the PL/pgSQL tree's lines (`lineOf` a statement's lineno, a line of the body's value) and parses each of its
 // SQL expressions into the expression's `stmts`, the body of a function it creates included; false when one cannot be
 // parsed.
-function plpgsql(func, first, lines, depth) {
+function plpgsql(func, lineOf, lines, depth) {
   let ok = true;
-  // places the statements of a text on the line `at` and reads the bodies of the functions it creates
+  // places the statements of a text on the body's line `at` and reads the bodies of the functions it creates
   const embed = (stmts, query, at) => {
     const text = Buffer.from(query, "utf8");
     const lineIn = fileLines(text);
     for (const r of stmts) {
-      place(r.stmt, 0, at, lines, null);
-      attachBody(r, text, (o) => o, lines, (o) => at + lineIn(o) - 1, depth + 1);
+      place(r.stmt, 0, lineOf(at), lines, null);
+      attachBody(r, text, (o) => o, lines, (o) => lineOf(at + lineIn(o) - 1), depth + 1);
     }
     return stmts;
   };
-  const stack = [[func, first]];
+  const stack = [[func, 1]];
   while (stack.length) {
     const [v, line] = stack.pop();
     if (!v || typeof v !== "object") continue;
@@ -592,8 +623,8 @@ function plpgsql(func, first, lines, depth) {
       continue;
     }
     const [type, obj] = w;
-    const at = typeof obj.lineno === "number" && obj.lineno > 0 ? first + obj.lineno - 1 : line;
-    lines.set(obj, at);
+    const at = typeof obj.lineno === "number" && obj.lineno > 0 ? obj.lineno : line;
+    lines.set(obj, lineOf(at));
     if (type === "PLpgSQL_expr" && typeof obj.query === "string") {
       const stmts = expression(obj.query, obj.parseMode);
       if (!stmts) ok = false;
@@ -1025,7 +1056,7 @@ function line(f, obj, raw) {
   if (f.lines.has(obj)) return f.lines.get(obj);
   let first = Infinity;
   for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) first = Math.min(first, f.lines.get(o));
-  return first === Infinity ? f.lines.get(raw) : first;
+  return first === Infinity ? homes.get(obj) || f.lines.get(raw) : first;
 }
 
 // A node's last line: the line before the next line of its statement that holds a located node after its own last one,

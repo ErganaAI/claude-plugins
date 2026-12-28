@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -391,6 +392,9 @@ SLOW = [
      dict(TWICE, engine=12), (1, 2)),
     ("format() with one long argument many times", DO % ("  EXECUTE format('SELECT %s1', f('%s'));\n" % ("%1$s," * 50000, "x" * 500000)),
      NEXTVAL_12, (0, 0)),
+    # what PostgreSQL's lexer reads again at each opening is refused, so said unread
+    ("160,000 comment openings", "/*" * 160000, TOGETHER, (2, 0)),
+    ("80,000 empty comments", "/**/" * 80000 + "SELECT 1;\n", TOGETHER, (2, 0)),
     ("5,000 pieces joined", DO % ("  EXECUTE %s;\n" % " || ".join(["'SELECT nextval(''s'') '"] + ["' '"] * 5000)), NEXTVAL_12, (1, 1))]
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     for (label, _text, _rule, want), got in zip(SLOW, pool.map(lambda c: timed(c[1], c[2]), SLOW)):
@@ -406,6 +410,7 @@ BAD = {
     "name on a literal": sql(N("A_Const", fields=[F(["sval", "sval"], name={"prefix": "sk_"})])),
     "unknown node key": sql(N("CreateStmt", like="x")),
     "location key": sql(N("A_Const", fields=[F(["location"], **{"in": [3]})])),
+    "payload_location key": sql(N("NotifyStmt", fields=[F(["payload_location"], **{"in": [10]})])),
     "stmt_len key": sql(N("CreateStmt", fields=[F(["stmt_len"], present=True)])),
     "__proto__ key": sql(N("CreateStmt", fields=[F(["__proto__", "x"], present=True)])),
     "constructor key": sql(N("CreateStmt", fields=[F(["constructor"], present=True)])),
@@ -544,6 +549,17 @@ for i in range(12):
 spec = importlib.util.spec_from_file_location("pack_checks", CHECKS)
 pack_checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack_checks)
+with open(os.path.join(VENDOR, "libpg-query.wasm"), "rb") as f:
+    positions = {k.decode() for k in re.findall(rb'"(\w*(?:location|list_start|list_end|lineno|stmt_len))":', f.read())}
+check("grammar: no field the parser gives a position in is one a rule reads", len(positions) > 9
+      and positions <= set(pack_checks.SQL_HIDDEN), positions - set(pack_checks.SQL_HIDDEN))
+for link in ("has", "lacks", "also", "unless"):
+    nested = [N("DropStmt")]  # nested[i]: i links deep
+    for _ in range(12):
+        beside = {"scope": "file", "same": [[["a"], ["a"]]]} if link in ("also", "unless") else {}
+        nested.append(N("DropStmt", **{link: [dict(match=nested[-1], **beside)]}))
+    check("grammar: 11 nested %s are 12 levels, the limit; 12 are refused" % link,
+          [pack_checks.pattern_ok(sql(q)) for q in nested] == [True] * 12 + [False])
 leaks, runs, found = [], 0, 0
 while runs < 150:
     rule = sql({"node": random_node()}, outermost=rng.random() < 0.3, once=rng.random() < 0.3)
@@ -598,8 +614,24 @@ write(os.path.join(quoted, "e2.sql"), "-- first\nCREATE FUNCTION f() RETURNS tex
 write(os.path.join(quoted, "s.sql"), "CREATE FUNCTION g() RETURNS text LANGUAGE sql AS 'SELECT ''a'',\nb FROM t';\n")
 write(os.path.join(quoted, "c.sql"), "CREATE FUNCTION h() RETURNS text LANGUAGE sql AS 'SELECT 1;'\n  'SELECT random()';\n")
 write(os.path.join(quoted, "d.sql"), "CREATE FUNCTION k() RETURNS text LANGUAGE sql AS $q$SELECT 'a''b',\n random()$q$;\n")
-for name, rule, want in (("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), ("s.sql", sql(N("ColumnRef")), 2),
-                         ("c.sql", RANDOM_CALL, 2), ("d.sql", RANDOM_CALL, 2)):
+SQL_BODY, PL_BODY = ("CREATE FUNCTION f() RETURNS void LANGUAGE %s AS " % name for name in ("sql", "plpgsql"))
+BODIES = [  # (file, its text, rule, line): a statement without a location, U&'', a comment before a newline, E'' in PL/pgSQL
+    ("drop.sql", SQL_BODY + "$$\nSELECT 1;\n-- old\nDROP TABLE x;\n$$;\n", sql(N("DropStmt")), 4),
+    ("dropped-name.sql", SQL_BODY + "$$\nSELECT 1;\nDROP TABLE x;\n$$;\n", sql(N("String", fields=[F(["sval"], **{"in": ["x"]})])), 3),
+    ("show.sql", SQL_BODY + "'\nSHOW search_path;\n';\n", sql(N("VariableShowStmt")), 2),
+    ("nested-drop.sql", "DO $$\nBEGIN\n  " + SQL_BODY + "$f$\n  DROP TABLE x;\n  $f$;\nEND $$;\n", sql(N("DropStmt")), 4),
+    ("unicode.sql", SQL_BODY + "U&'SELECT 1;\nSELECT random()';\n", RANDOM_CALL, 2),
+    ("unicode-escapes.sql", SQL_BODY + "U&'SELECT ''\\00e9\\+01F600\\d83d\\de00\\\\'';\nSELECT r\\0061ndom()';\n", RANDOM_CALL, 2),
+    ("uescape.sql", SQL_BODY + "U&'SELECT ''!!'';\nSELECT r!0061ndom()' UESCAPE '!';\n", RANDOM_CALL, 2),
+    ("comment.sql", SQL_BODY + "'SELECT 1;' -- it's a note\n -- two\n'SELECT random()';\n", RANDOM_CALL, 3),
+    ("plpgsql-e.sql", PL_BODY + "E'BEGIN\\nPERFORM random();\\nEND';\n", RANDOM_CALL, 1),
+    ("plpgsql-e-lines.sql", PL_BODY + "E'BEGIN\\n\n  PERFORM\\n random();\\nEND';\n", RANDOM_CALL, 2),
+    ("plpgsql-parts.sql", PL_BODY + "'BEGIN\n' -- note\n'PERFORM random();\nEND';\n", RANDOM_CALL, 3),
+    ("plpgsql-quoted.sql", PL_BODY + "'BEGIN\n  PERFORM ''a'', random();\nEND';\n", RANDOM_CALL, 2)]
+for name, text, _rule, _want in BODIES:
+    write(os.path.join(quoted, name), text)
+for name, rule, want in [("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), ("s.sql", sql(N("ColumnRef")), 2),
+                         ("c.sql", RANDOM_CALL, 2), ("d.sql", RANDOM_CALL, 2)] + [(b[0], b[2], b[3]) for b in BODIES]:
     p = engine(quoted, rule, [name])
     got = json.loads(p.stdout) if p.returncode == 1 else None
     check("quoted body lines: %s reports on line %d" % (name, want), got
@@ -771,6 +803,8 @@ got = run_code({"a.ts": 'db.query("SELECT *\\n\\nFROM users");\nx();\n'}, code_r
 check("code strings: a \\n escape in a JS string does not move the finding past its file line", got == (1, [("a.ts", 1)], ""), got)
 got = run_code({"a.ts": 'db.query("SELECT * \\\nFROM users");\n'}, code_rule([".ts"]), ["a.ts"])
 check("code strings: after a JS line continuation the finding is on the next file line", got == (1, [("a.ts", 2)], ""), got)
+got = run_code({"a.ts": "db.query('select 1');\ndb.query(`%s select * from users`);\n" % ("/**/" * 20000)}, code_rule([".ts"]), ["a.ts"])
+check("code strings: a string left unread for the time it would take is said skipped", got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 got = run_code({"a.ts": TS, "b.sql": "select 1;\n"}, code_rule([".sql"]), ["a.ts", "b.sql"])
 check("code strings: a rule listing only .sql reads no code file", got == (0, [], ""), got)
 got = run_code({"a.ts": "const q = sql`select * from users`;\nconst = ;;(\n"}, code_rule([".sql"]), ["a.ts"])
