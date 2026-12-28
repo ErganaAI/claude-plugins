@@ -618,6 +618,9 @@ top = repo(WEB, {"web/big.tsx": big, "web/.hidden/h.tsx": "useX()\n", "web/.env.
 out, by = results(top, [pattern(HOOK, "hook")])
 check("reads: a file over 5 MB is not read (error), a dot folder and a dotfile are never reported",
       by.get("hook", {}).get("outcome") == "error" and not by["hook"]["findings"], out)
+top = repo(WEB, {"web/.hidden/h.tsx": "useX()\n", "web/ok.tsx": "f()\n"})
+out, by = results(top, [pattern(HOOK, "hook")])
+check("reads: a pushed file of a dot folder is said unread", by.get("hook", {}).get("outcome") == "passed" and out.get("notes") == ["unparsed"], out)
 top = repo(WEB, {"web/many.tsx": "useX()\n" * 2000})
 p = engine(os.path.join(top, "web"), HOOK, ["many.tsx"], env={"ERGANA_PATTERN_LIMITS": "100"})
 check("limits: past the node budget the run is an error (exit 2, capped), never a pass", p.returncode == 2
@@ -631,6 +634,9 @@ git(top, "commit", "-q", "-m", "link")
 out, by = results(top, [pattern(SETCOOKIE, "py", folders=("api",))])
 check("python reads: a dot folder, a symlink out of the folder and a file over 5 MB are never read (error, no finding)",
       by.get("py", {}).get("outcome") == "error" and not by["py"]["findings"], out)
+top = repo(PYBASE, {"api/.h.py": "r.set_cookie('a')\n", "api/ok.py": "f()\n"})
+out, by = results(top, [pattern(SETCOOKIE, "py", folders=("api",))])
+check("python reads: a pushed dotfile is said unread", by.get("py", {}).get("outcome") == "passed" and out.get("notes") == ["unparsed"], out)
 top = repo(WEB, {"web/u.tsx": "export const A = () => <div>\n"})
 out, by = results(top, [pattern(HOOK, "hook")])
 check("reads: a pushed file the parser cannot read and no finding is an error", by.get("hook", {}).get("outcome")

@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.51.0 (2026-12-28)
+
+- SQL checks now show a finding inside a SQL function on its own line, and tell the statements your push changes from the older ones around them.
+- A push now says when a check left a hidden file unread, or SQL in an `sql` template that PostgreSQL refuses. Before, both passed without a word.
+- A file full of comment openings no longer slows the push: it is left unread, and the push says so.
+
 ## 0.50.0 (2026-12-28)
 
 - Ergana can now show the tokens a change used. The plugin counts them on your computer as you work, in the background, and never makes you wait.

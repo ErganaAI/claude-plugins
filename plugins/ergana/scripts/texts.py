@@ -414,8 +414,8 @@ MESSAGES = {
         "fr": "Ergana › une vérification d'un pack de règles n'a pas pu lire ce fichier, il n'est donc pas vérifié",
     },
     'hook.pack_files_unparsed': {
-        "en": "Ergana › SQL checks skipped files PostgreSQL's parser cannot read (another dialect, psql variables)",
-        "fr": "Ergana › les vérifications SQL ont ignoré des fichiers que le parseur de PostgreSQL ne sait pas lire (autre dialecte, variables psql)",
+        "en": "Ergana › rule pack checks left some files unread, in full or in part: hidden files (a name or a folder starting with a dot), or code their parser cannot read (another SQL dialect, psql variables)",
+        "fr": "Ergana › les vérifications des packs de règles n'ont pas lu certains fichiers, en tout ou en partie : fichiers cachés (nom ou dossier commençant par un point) ou code que leur parseur ne sait pas lire (autre dialecte SQL, variables psql)",
     },
     'hook.redirected_request_not_followed': {
         "en": 'Ergana › redirected, request not followed',

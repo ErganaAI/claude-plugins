@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -391,6 +392,12 @@ SLOW = [
      dict(TWICE, engine=12), (1, 2)),
     ("format() with one long argument many times", DO % ("  EXECUTE format('SELECT %s1', f('%s'));\n" % ("%1$s," * 50000, "x" * 500000)),
      NEXTVAL_12, (0, 0)),
+    # what PostgreSQL's lexer reads again at each opening is refused, so said unread
+    ("160,000 comment openings", "/*" * 160000, TOGETHER, (2, 0)),
+    ("80,000 empty comments", "/**/" * 80000 + "SELECT 1;\n", TOGETHER, (2, 0)),
+    ("320,000 escaped comment openings in a PL/pgSQL body", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS E'"
+     + "\\057*" * 320000 + "*/BEGIN END';\n", TOGETHER, (0, 0)),
+    ("a run of 4,500,000 plus signs", "SELECT " + "+" * 4500000 + "1;\n", TOGETHER, (2, 0)),
     ("5,000 pieces joined", DO % ("  EXECUTE %s;\n" % " || ".join(["'SELECT nextval(''s'') '"] + ["' '"] * 5000)), NEXTVAL_12, (1, 1))]
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     for (label, _text, _rule, want), got in zip(SLOW, pool.map(lambda c: timed(c[1], c[2]), SLOW)):
@@ -406,6 +413,7 @@ BAD = {
     "name on a literal": sql(N("A_Const", fields=[F(["sval", "sval"], name={"prefix": "sk_"})])),
     "unknown node key": sql(N("CreateStmt", like="x")),
     "location key": sql(N("A_Const", fields=[F(["location"], **{"in": [3]})])),
+    "payload_location key": sql(N("NotifyStmt", fields=[F(["payload_location"], **{"in": [10]})])),
     "stmt_len key": sql(N("CreateStmt", fields=[F(["stmt_len"], present=True)])),
     "__proto__ key": sql(N("CreateStmt", fields=[F(["__proto__", "x"], present=True)])),
     "constructor key": sql(N("CreateStmt", fields=[F(["constructor"], present=True)])),
@@ -544,6 +552,17 @@ for i in range(12):
 spec = importlib.util.spec_from_file_location("pack_checks", CHECKS)
 pack_checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack_checks)
+with open(os.path.join(VENDOR, "libpg-query.wasm"), "rb") as f:
+    positions = {k.decode() for k in re.findall(rb'"(\w*(?:location|list_start|list_end|lineno|stmt_len))":', f.read())}
+check("grammar: no field the parser gives a position in is one a rule reads", len(positions) > 9
+      and positions <= set(pack_checks.SQL_HIDDEN), positions - set(pack_checks.SQL_HIDDEN))
+for link in ("has", "lacks", "also", "unless"):
+    nested = [N("DropStmt")]  # nested[i]: i links deep
+    for _ in range(12):
+        beside = {"scope": "file", "same": [[["a"], ["a"]]]} if link in ("also", "unless") else {}
+        nested.append(N("DropStmt", **{link: [dict(match=nested[-1], **beside)]}))
+    check("grammar: 11 nested %s are 12 levels, the limit; 12 are refused" % link,
+          [pack_checks.pattern_ok(sql(q)) for q in nested] == [True] * 12 + [False])
 leaks, runs, found = [], 0, 0
 while runs < 150:
     rule = sql({"node": random_node()}, outermost=rng.random() < 0.3, once=rng.random() < 0.3)
@@ -598,8 +617,24 @@ write(os.path.join(quoted, "e2.sql"), "-- first\nCREATE FUNCTION f() RETURNS tex
 write(os.path.join(quoted, "s.sql"), "CREATE FUNCTION g() RETURNS text LANGUAGE sql AS 'SELECT ''a'',\nb FROM t';\n")
 write(os.path.join(quoted, "c.sql"), "CREATE FUNCTION h() RETURNS text LANGUAGE sql AS 'SELECT 1;'\n  'SELECT random()';\n")
 write(os.path.join(quoted, "d.sql"), "CREATE FUNCTION k() RETURNS text LANGUAGE sql AS $q$SELECT 'a''b',\n random()$q$;\n")
-for name, rule, want in (("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), ("s.sql", sql(N("ColumnRef")), 2),
-                         ("c.sql", RANDOM_CALL, 2), ("d.sql", RANDOM_CALL, 2)):
+SQL_BODY, PL_BODY = ("CREATE FUNCTION f() RETURNS void LANGUAGE %s AS " % name for name in ("sql", "plpgsql"))
+BODIES = [  # (file, its text, rule, line): a statement without a location, U&'', a comment before a newline, E'' in PL/pgSQL
+    ("drop.sql", SQL_BODY + "$$\nSELECT 1;\n-- old\nDROP TABLE x;\n$$;\n", sql(N("DropStmt")), 4),
+    ("dropped-name.sql", SQL_BODY + "$$\nSELECT 1;\nDROP TABLE x;\n$$;\n", sql(N("String", fields=[F(["sval"], **{"in": ["x"]})])), 3),
+    ("show.sql", SQL_BODY + "'\nSHOW search_path;\n';\n", sql(N("VariableShowStmt")), 2),
+    ("nested-drop.sql", "DO $$\nBEGIN\n  " + SQL_BODY + "$f$\n  DROP TABLE x;\n  $f$;\nEND $$;\n", sql(N("DropStmt")), 4),
+    ("unicode.sql", SQL_BODY + "U&'SELECT 1;\nSELECT random()';\n", RANDOM_CALL, 2),
+    ("unicode-escapes.sql", SQL_BODY + "U&'SELECT ''\\00e9\\+01F600\\d83d\\de00\\\\'';\nSELECT r\\0061ndom()';\n", RANDOM_CALL, 2),
+    ("uescape.sql", SQL_BODY + "U&'SELECT ''!!'';\nSELECT r!0061ndom()' UESCAPE '!';\n", RANDOM_CALL, 2),
+    ("comment.sql", SQL_BODY + "'SELECT 1;' -- it's a note\n -- two\n'SELECT random()';\n", RANDOM_CALL, 3),
+    ("plpgsql-e.sql", PL_BODY + "E'BEGIN\\nPERFORM random();\\nEND';\n", RANDOM_CALL, 1),
+    ("plpgsql-e-lines.sql", PL_BODY + "E'BEGIN\\n\n  PERFORM\\n random();\\nEND';\n", RANDOM_CALL, 2),
+    ("plpgsql-parts.sql", PL_BODY + "'BEGIN\n' -- note\n'PERFORM random();\nEND';\n", RANDOM_CALL, 3),
+    ("plpgsql-quoted.sql", PL_BODY + "'BEGIN\n  PERFORM ''a'', random();\nEND';\n", RANDOM_CALL, 2)]
+for name, text, _rule, _want in BODIES:
+    write(os.path.join(quoted, name), text)
+for name, rule, want in [("e.sql", RANDOM_CALL, 2), ("e2.sql", RANDOM_CALL, 3), ("s.sql", sql(N("ColumnRef")), 2),
+                         ("c.sql", RANDOM_CALL, 2), ("d.sql", RANDOM_CALL, 2)] + [(b[0], b[2], b[3]) for b in BODIES]:
     p = engine(quoted, rule, [name])
     got = json.loads(p.stdout) if p.returncode == 1 else None
     check("quoted body lines: %s reports on line %d" % (name, want), got
@@ -771,6 +806,8 @@ got = run_code({"a.ts": 'db.query("SELECT *\\n\\nFROM users");\nx();\n'}, code_r
 check("code strings: a \\n escape in a JS string does not move the finding past its file line", got == (1, [("a.ts", 1)], ""), got)
 got = run_code({"a.ts": 'db.query("SELECT * \\\nFROM users");\n'}, code_rule([".ts"]), ["a.ts"])
 check("code strings: after a JS line continuation the finding is on the next file line", got == (1, [("a.ts", 2)], ""), got)
+got = run_code({"a.ts": "db.query('select 1');\ndb.query(`%s select * from users`);\n" % ("/**/" * 20000)}, code_rule([".ts"]), ["a.ts"])
+check("code strings: a string left unread for the time it would take is said skipped", got == (0, [], "skipped: 1 file(s) the parser cannot read"), got)
 got = run_code({"a.ts": TS, "b.sql": "select 1;\n"}, code_rule([".sql"]), ["a.ts", "b.sql"])
 check("code strings: a rule listing only .sql reads no code file", got == (0, [], ""), got)
 got = run_code({"a.ts": "const q = sql`select * from users`;\nconst = ;;(\n"}, code_rule([".sql"]), ["a.ts"])
@@ -958,6 +995,61 @@ for label, node, want in (
     check("body: t%%ROWTYPE in text, read with a %%ROWTYPE field: %s is the file's" % label, got == want, (got, p.stderr))
 got = pushed({"db/f.sql": "DO $$\nBEGIN\n  CREATE FUNCTION g() RETURNS bigint LANGUAGE sql AS $f$\n    SELECT nextval('s')\n  $f$;\nEND $$;\n"}, NEXTVAL)
 check("body: a function created inside a DO block is read, on its own line", got == ("failed", [("db/f.sql", 4)], False, 1), got)
+
+# a pushed dot file, which no pattern engine reads, and a tagged template PostgreSQL refuses are said unread
+T_SQL, OK_SQL = "CREATE TABLE t (a int);\n", {"db/ok.sql": "SELECT 1;\n"}
+for label, files, rule, want in (
+        ("a dotfile alone", {"db/.init.sql": T_SQL}, TABLES, ("passed", [], True, 0)),
+        ("a dotfile beside a clean file", dict(OK_SQL, **{"db/.init.sql": T_SQL}), TABLES, ("passed", [], True, 1)),
+        ("a dot folder's file beside a finding", {"db/.old/x.sql": T_SQL, "db/t.sql": T_SQL}, TABLES, ("failed", [("db/t.sql", 1)], True, 1)),
+        ("not a dotfile the rule's name leaves out", dict(OK_SQL, **{"db/.init.sql": T_SQL}),
+         sql(TABLES["report"]["node"], name={"equals": "ok.sql"}), ("passed", [], False, 1))):
+    got = pushed(files, rule)
+    check("unread: %s" % label, got == want, got)
+MYSQL = "CREATE TABLE t (a int) ENGINE=InnoDB"
+TAGGED = "db.query('select 1');\nconst q = %s;\n"
+for label, text, want in (("a tagged statement PostgreSQL refuses", "sql`%s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a $queryRaw one, with an interpolation", "db.$queryRaw`%s, x=${y}`" % MYSQL, ("passed", [], True, 0)),
+                          ("not a plain string: it may be prose", "'%s'" % MYSQL, ("passed", [], False, 0)),
+                          ("a tagged one after a line comment", "sql`-- users\n%s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a tagged one after a comment", "sql`/* users */ %s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a tagged EXPLAIN", "sql`EXPLAIN SELECT * FROM t LIMIT 1, 2`", ("passed", [], True, 0)),
+                          ("a tagged REPLACE", "sql`REPLACE INTO t VALUES (1)`", ("passed", [], True, 0)),
+                          ("a tagged UPSERT", "sql`UPSERT INTO t VALUES (1)`", ("passed", [], True, 0)),
+                          ("a tagged LOAD DATA", "sql`LOAD DATA INFILE 'x' INTO TABLE t`", ("passed", [], True, 0)),
+                          ("not one in parentheses: it may be a subquery", "sql`(SELECT id FROM u) AS s ON s.id = t.id`", ("passed", [], False, 1)),
+                          ("not an assignment to a column named comment", "sql`comment = ${a} WHERE id = ${b}`", ("passed", [], False, 1)),
+                          ("not a column named start", "sql`start timestamptz NOT NULL`", ("passed", [], False, 1)),
+                          ("not a tagged fragment", "sql`WHERE a = ${b}`", ("passed", [], False, 1)),
+                          ("not a fragment after a comment", "sql`/* mine */ WHERE a = ${b}`", ("passed", [], False, 1)),
+                          ("not a subquery's value", "sql`(SELECT count(*) FROM u)::int AS n`", ("passed", [], False, 1)),
+                          ("not a call", "sql`replace(${a}, 'x', 'y') AS b`", ("passed", [], False, 1)),
+                          ("not a column's order", "sql`comment DESC`", ("passed", [], False, 1))):
+    for number in (9, 12):
+        got = pushed({"db/a.ts": TAGGED % text}, dict(code_rule([".ts"], TABLES["report"]["node"]), engine=number))
+        check("unread, engine %d: %s" % (number, label), got == want, got)
+got = pushed({"db/a.ts": "const q = sql`-- users\n%s`;\n" % MYSQL}, code_rule([".ts"], TABLES["report"]["node"]))
+check("unread: a file whose only SQL is a tagged statement after a comment", got == ("passed", [], True, 0), got)
+got = pushed({"db/a.ts": "const q = sql<T>`-- users\nCREATE TABLE t (a int)`;\n"}, code_rule([".ts"], TABLES["report"]["node"]))
+check("code strings: a tagged statement after a comment is read, alone in its file", got[:3] == ("failed", [("db/a.ts", 2)], False), got)
+for label, tag, at in (("a tag and its template on two lines", "sql<T>\n  ", 3),
+                       ("a type argument of 400 characters", "sql<{ %s }>" % " ".join("col%d: string;" % i for i in range(28)), 2)):
+    got = pushed({"db/a.ts": "const q = %s`-- users\nCREATE TABLE t (a int)`;\n" % tag}, code_rule([".ts"], TABLES["report"]["node"]))
+    check("code strings: %s, alone in its file" % label, got[:3] == ("failed", [("db/a.ts", at)], False), got)
+
+# a statement with no location of its own ends where the next one of its function body starts
+DROPS_SQL = "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$\nDROP TABLE x;\nDROP TABLE %s;\n$$;\n"
+out, by = results(repo(dict(DB, **{"db/a.sql": DROPS_SQL % "y"}), {"db/a.sql": DROPS_SQL % "y2"}), [pattern(sql(N("DropStmt")), "r")], lines=True)
+r = by.get("r", {})
+check("quoted body lines: an untouched statement before the changed one is an older finding",
+      lines(r) == [("db/a.sql", 3)] and r.get("older_count") == 1, out)
+SECDEF_SQL = DROPS_SQL.replace("LANGUAGE sql", "LANGUAGE sql SECURITY DEFINER")
+NESTED_SQL = "CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $g$\n" + SECDEF_SQL + "$g$;\n"
+for label, text, at in (("a function", SECDEF_SQL, [1]), ("a function and the one in its body", NESTED_SQL, [1, 2])):
+    out, by = results(repo(dict(DB, **{"db/a.sql": text % "y"}), {"db/a.sql": text % "y2"}), [pattern(SECDEF, "r")], lines=True)
+    r = by.get("r", {})
+    check("quoted body lines: %s, whose body the push edits, are the push's own findings" % label,
+          lines(r) == [("db/a.sql", n) for n in at] and r.get("older_count") == 0, out)
 
 BAD_PLPGSQL = plpgsql_fn("v int", "missing := 1; EXECUTE 'x';", "bad")
 BAD_SQL = "CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$ SELEC 1 $$;\n"

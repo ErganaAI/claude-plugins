@@ -18,7 +18,8 @@ stdout: {"results": [...], "time_budget_exhausted": bool, "notes": ["not_run", "
         A passed or failed result carries "checked_files": the sha256 of the repo-relative path of each pushed file that
         every rule of the check read (add_checked), left out when none is proven.
         (unparsed: an SQL check or Squawk skipped pushed files its parser cannot read, such as another dialect's, or a
-        function body in one)
+        function body or a tagged template in one; or a pattern check's rule chooses a pushed dotfile or a file under a
+        dot folder, which no pattern engine reads)
 
 Changed lines (DR-0484.D1): the diff of the working tree against the same base as the changed files
 (`git -c core.quotePath=false --literal-pathspecs diff -U0 --inter-hunk-context=0 -M --text --no-relative --no-color
@@ -464,7 +465,7 @@ def _node_ok(q, lang, d, eng):
     if lang == "css":
         return op == "at" and _at_ok(a)
     if lang == "sql":
-        return op == "node" and _sql_node_ok(a, d + 1, eng)
+        return op == "node" and _sql_node_ok(a, d, eng)
     if lang == "python":
         if op == "call":
             kw = lambda k: _shape(k, ("name",), ("present", "value")) and s(k["name"]) and _flag(k.get("present", True)) \
@@ -539,7 +540,8 @@ SQL_NAME_FIELDS = ("relname", "schemaname", "catalogname", "colname", "conname",
 #: [list, "String", "sval"] reads a name too. A string literal (A_Const) is never one of them.
 SQL_NAME_LISTS = ("funcname", "names", "defnames", "typeName", "domainname")
 #: Positions in the source: a rule never reads them (a literal's length would follow from two of them).
-SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "lineno", "cursorpos")
+SQL_HIDDEN = ("location", "stmt_location", "stmt_len", "arg_location", "name_location", "payload_location",
+              "conninfo_location", "list_start", "list_end", "rexpr_list_start", "rexpr_list_end", "lineno", "cursorpos")
 SQL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 SQL_MAX_PATH = 8
 SQL_MAX_COUNT = 100000
@@ -2055,6 +2057,15 @@ def lines_for(check, diffs):
     return check["lines"]
 
 
+def dot_file(chosen, folder, name):
+    """Whether a rule's `files` choose the file `name` of the folder and it is a dotfile or under a dot folder: no pattern
+    engine reads it (lib/files.mjs's dotted()), so the answer says it was not read."""
+    real = os.path.realpath(os.path.join(folder, name))
+    return any(p.startswith(".") for p in os.path.relpath(real, folder).split(os.sep)) \
+        and real.lower().endswith(tuple(chosen["extensions"])) \
+        and ("name" not in chosen or _matcher(chosen["name"])(os.path.basename(real)))
+
+
 def is_python(check):
     return check["tool"] == "ruff" or (check["kind"] == "pattern" and check["rule"]["language"] == "python")
 
@@ -2186,6 +2197,8 @@ def run_all(payload):
             mine = [f[len(prefix):] for f in files if covers(here, f, home.get(f))]
             mine = [f for f in mine if inside(os.path.realpath(os.path.join(folder, f)), folder)]
             if mine and not under_floor(check, folder, top):
+                if check["kind"] == "pattern" and any(dot_file(check["rule"]["files"], folder, f) for f in mine):
+                    notes.append("unparsed")
                 units.append((check, name.strip("/") or ".", folder, mine))
         return units
 
