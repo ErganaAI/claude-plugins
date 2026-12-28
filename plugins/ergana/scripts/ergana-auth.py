@@ -249,6 +249,28 @@ def git(args, cwd):
     return r.returncode, r.stdout.strip()
 
 
+def repository(start):
+    """The root of the repository `start` is in, or None when git itself answers that it is in none, or in one
+    with no working tree there (a bare repository beside its worktrees): nothing is written in either. Any other
+    git failure (not installed, too slow, a folder it refuses) is a Fail: a sign-in never guesses."""
+    try:  # LC_ALL=C: the answer is read from git's own message
+        r = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"], capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=5, env=dict(os.environ, LC_ALL="C"))
+    except subprocess.TimeoutExpired:
+        raise Fail(say("auth.git_too_slow"))
+    except OSError:
+        raise Fail(say("auth.git_not_run"))
+    if r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip()
+    lines = r.stderr.strip().split("\n")  # a trace or a warning may come before the reason; an old git's has a capital
+    reason = next((l for l in lines if l.lower().startswith("fatal:")), lines[0])
+    # "(or any": a broken worktree's "not a git repository: <gitdir>" is a failure, not a folder outside one
+    if r.returncode == 128 and reason.lower().startswith(
+            ("fatal: not a git repository (or any", "fatal: this operation must be run in a work tree")):
+        return None
+    raise Fail(say("auth.git_failed") % (reason or "exit %d" % r.returncode))
+
+
 def main_of(common):
     return os.path.dirname(common) if os.path.basename(common) == ".git" else None
 
@@ -316,9 +338,11 @@ def slug_arg(args):
     raise Fail("usage: ergana-auth.py <login|connected|logout> [--workspace <slug>]", 2)
 
 
-def write_ergana(start, slug):
-    rc, top = git(["rev-parse", "--show-toplevel"], start)
-    root = top if rc == 0 and top else start
+def write_ergana(root, slug):
+    """A new .ergana at the repository's root, kept out of git."""
+    rc, excl = git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], root)
+    if rc != 0 or not excl:  # before the file: never one that git would then show as new
+        raise Fail(say("auth.git_failed") % ("exit %d" % rc))
     path = os.path.join(root, ".ergana")
     try:  # never through a symlink or over an existing file
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
@@ -327,17 +351,15 @@ def write_ergana(start, slug):
     if fd is not None:
         with os.fdopen(fd, "w") as f:
             f.write("workspace = %s\n" % slug)
-        rc, excl = git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], start)
-        if rc == 0 and excl:
-            os.makedirs(os.path.dirname(excl), exist_ok=True)
-            try:
-                with open(excl) as f:
-                    text = f.read()
-            except OSError:
-                text = ""
-            if "/.ergana" not in text.split("\n"):
-                with open(excl, "a") as f:
-                    f.write(("" if text == "" or text.endswith("\n") else "\n") + "/.ergana\n")
+        os.makedirs(os.path.dirname(excl), exist_ok=True)
+        try:
+            with open(excl) as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        if "/.ergana" not in text.split("\n"):
+            with open(excl, "a") as f:
+                f.write(("" if text == "" or text.endswith("\n") else "\n") + "/.ergana\n")
 
 
 # ---- HTTP: form posts to the origin, never following a redirect
@@ -458,8 +480,9 @@ COPY_JS = ("var b=document.querySelector('.copy button');b.onclick=function(){na
            "'/ergana:login').then(function(){b.lastChild.textContent=b.dataset.done})}")
 
 
-def callback_page(workspace, reason, nonce):
-    """The HTML answer to /callback: connected to `workspace`, or nothing connected for `reason` (plain text)."""
+def callback_page(workspace, reason, nonce, in_repo=True):
+    """The HTML answer to /callback: connected to `workspace`, or nothing connected for `reason` (plain text).
+    Outside a repository (`in_repo` false) the page names no repository."""
     esc = html.escape
     now = 3 if workspace else 2
     names = (say("auth.sign_in"), say("auth.allow"), say("auth.back_to_claude_code"))
@@ -469,7 +492,8 @@ def callback_page(workspace, reason, nonce):
     if workspace:
         title = say("auth.claude_code_is_connected")
         card = '<div class="icon">%s</div><div><h1>%s</h1><p>%s</p></div>' % (
-            ICON_CHECK, title, say("auth.this_repository_now_uses") % esc(workspace))
+            ICON_CHECK, title,
+            say("auth.this_repository_now_uses" if in_repo else "auth.this_machine_now_uses") % esc(workspace))
         script = ""
     else:
         title = say("auth.nothing_was_connected")
@@ -526,7 +550,7 @@ class Callback(BaseHTTPRequestHandler):
         else:
             reason = say("auth.access_was_denied_in")
         nonce = secrets.token_urlsafe(16)
-        body = callback_page(ws, reason, nonce).encode("utf-8")
+        body = callback_page(ws, reason, nonce, srv.in_repo).encode("utf-8")
         self.send_response(200 if ws else 400)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Security-Policy",
@@ -582,13 +606,14 @@ class CallbackServer(HTTPServer):
             super().handle_error(request, client_address)
 
 
-def browser_login(o, slug, fslug=None):
+def browser_login(o, slug, fslug=None, in_repo=True):
     """Sign in at the browser; the pair is stored under the workspace the token names, which is returned."""
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
     srv = CallbackServer(("127.0.0.1", 0), Callback)
     srv.state = secrets.token_urlsafe(24)
     srv.result = None
+    srv.in_repo = in_repo
     redirect = "http://127.0.0.1:%d/callback" % srv.server_address[1]
 
     def exchange(code):
@@ -657,21 +682,29 @@ def browser_login(o, slug, fslug=None):
 
 
 def login_target(args):
-    """The workspace to sign in to (argument, else .ergana, else None), the .ergana path, and its slug."""
+    """The workspace to sign in to (argument, else .ergana, else None), the .ergana path, its slug, and the
+    repository's root (None outside one). A git that cannot answer stops here, before anything is done."""
     arg = slug_arg(args)
+    root = repository(os.getcwd())
     path, _ = find_ergana(os.getcwd())
     fslug = read_slug(path) if path else None
     if arg and fslug and arg != fslug:
         raise Fail(say("auth.this_repository_is_linked")
                    % (fslug, arg))
-    return arg or fslug, path, fslug
+    return arg or fslug, path, fslug, root
 
 
-def link(slug, host, path):
-    """The workspace in this machine's index, and in a new .ergana when the repository has none."""
+def link(slug, host, path, root):
+    """The workspace in this machine's index, and in a new .ergana when the repository has none; outside a
+    repository nothing is written there."""
     index_add(slug, host)
-    if not path:
-        write_ergana(os.getcwd(), slug)
+    if root and not path:
+        write_ergana(root, slug)
+
+
+def unchosen(host, path, root):
+    """Outside a repository, with no .ergana and several workspaces signed in, the tools cannot pick one."""
+    return not root and not path and len(host_slugs(host)) > 1
 
 
 def already_connected(slug, o):
@@ -682,26 +715,29 @@ def already_connected(slug, o):
 def cmd_connected(args):
     """/ergana:login's first step (I8): with the workspace already connected, link it and print the one line
     that says so; else exit 3 with nothing printed, and login opens the browser. No network."""
-    slug, path, _ = login_target(args)
+    slug, path, _, root = login_target(args)
     o = origin()
     if not already_connected(slug, o):
         return 3
-    link(slug, host_of(o), path)
+    link(slug, host_of(o), path, root)
     print(say("auth.the_s_workspace_is") % slug)
+    if unchosen(host_of(o), path, root):
+        print(say("auth.several_workspaces_no_repository"))
     return 0
 
 
 def cmd_login(args):
     if cmd_connected(args) == 0:
         return 0
-    slug, path, fslug = login_target(args)
+    slug, path, fslug, root = login_target(args)
     o = origin()
-    slug = browser_login(o, slug, fslug)
+    slug = browser_login(o, slug, fslug, bool(root))
+    link(slug, host_of(o), path, root)
     print(say("auth.signed_in_to_the") % slug)
-    link(slug, host_of(o), path)
     # The server lets ergana-not-connected through the handshake and refuses only tool calls, on which Claude Code
     # runs the headers helper again: the session's next call carries the new token (#31).
-    print(say("auth.ergana_s_tools_work"))
+    print(say("auth.several_workspaces_no_repository" if unchosen(host_of(o), path, root)
+              else "auth.ergana_s_tools_work"))
     return 0
 
 

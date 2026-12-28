@@ -22,7 +22,9 @@
 # - cwd, the agent's own working folder, is removed from every call (the hook's own cwd, read from the
 #   hook input, stays here): the server never receives a local path from an agent's call, except what
 #   this script cannot read, which passes untouched and which the server then reduces;
-# - session_id is this session's, from the hook input, whatever the agent typed;
+# - session_id is this session's, from the hook input, whatever the agent typed, and it is added when the agent left
+#   it out of a tool that requires one (requires_session below, from the server's inputs): the server would refuse
+#   the call. A tool that is not listed gets none, as the server refuses a field a tool does not take;
 # - every call with this session's id creates the session's relay key (inbox/<session>.key,
 #   relay-key.sh) when it is missing, so a session that started before the key existed gets one on
 #   its next Ergana tool call; no call carries it (relay-register.sh gives it to Ergana, 0.25.5): auto
@@ -55,34 +57,47 @@ deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
   exit 0
 }
+# A tool of a Claude.ai connector whose name holds Ergana (its own entry in hooks.json, 0.25.7, every tool since
+# 0.48.0, which passes `connector`): a connector is signed in to the workspace chosen in Claude.ai, not the one this
+# repository names, and nothing here prepares its call, so what it records is tied to no session, and the session's
+# change, steps and check would be split between two servers. The plugin's own server stays beside it (its address
+# carries ?client=plugin, so Claude Code does not drop it as a duplicate). Refused before the input is taken apart,
+# which takes longer than the hook has on a very large call. In Claude Code on the web, where the plugin's sign-in
+# cannot come back from the browser, only the tools of a session's change, steps and check are refused, as before.
+if [ "${1:-}" = connector ]; then
+  copy=$(printf '%s' "$input" | grep -Eo '"tool_name":"mcp__claude_ai_[A-Za-z0-9_-]+"' | head -n 1 |
+    sed -E 's/^"tool_name":"mcp__(.*)__([A-Za-z0-9_-]+)"$/\1 \2/')
+  if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then
+    case ${copy#* } in
+      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
+      *) exit 0 ;;
+    esac
+  fi
+  deny "Call mcp__plugin_ergana_ergana__${copy#* } instead: mcp__${copy%% *}__${copy#* } is a Claude.ai connector's copy of Ergana's tool, which goes to the workspace that connector is signed in to, without what Ergana's plugin adds to the call. If the plugin's tool says the server is not connected, tell the developer to run /ergana:login inside the repository. If no mcp__plugin_ergana_ergana__ tool exists in this session, Claude Code dropped the plugin's own server beside that connector: tell the developer to run /reload-plugins, or to turn the connector off for Claude Code. If the connector is another service's, tell the developer to give it a name without Ergana in Claude.ai."
+fi
 # The tool's input: the object after "tool_input", its braces counted outside strings; and the
 # hook input without it (`outer`), where the hook's own fields are read.
 split=$(printf '%s' "$input" | awk '{
   start = index($0, ",\"tool_input\":{")
   if (!start) exit
-  s = substr($0, start + 14); depth = 0; quoted = 0
+  s = substr($0, start + 14); depth = 0; quoted = 0; top = ""; from = 1
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
     if (quoted) { if (c == "\\") i++; else if (c == "\"") quoted = 0; continue }
     if (c == "\"") quoted = 1
-    else if (c == "{") depth++
-    else if (c == "}" && --depth == 0) {
-      print substr(s, 1, i); print substr($0, 1, start + 13) "{}" substr(s, i + 1); exit
+    else if (c == "{" || c == "[") { if (++depth == 2) top = top substr(s, from, i - from) "{" }
+    else if (c == "}" || c == "]") {
+      if (--depth == 1) from = i
+      if (depth) continue
+      print substr(s, 1, i); print substr($0, 1, start + 13) "{}" substr(s, i + 1); print top substr(s, from, i - from + 1); exit
     }
   }
 }')
 args=$(printf '%s\n' "$split" | sed -n 1p)
 outer=$(printf '%s\n' "$split" | sed -n 2p)
+# The input's own keys, what its objects and lists hold left out.
+top=$(printf '%s\n' "$split" | sed -n 3p)
 [ -n "$outer" ] || outer=$input
-# A Claude.ai connector's copy of a tool this script prepares (its own entry in hooks.json, 0.25.7, for a connector
-# whose name holds Ergana: another service's connector may have a tool of the same name): a connector is
-# signed in to the workspace chosen in Claude.ai, not the one this repository names, and nothing here prepares its
-# call, so the session's change, steps and check would be split between two servers. The plugin's own server stays
-# beside it (its address carries ?client=plugin, so Claude Code does not drop it as a duplicate).
-copy=$(printf '%s' "$outer" | sed -nE 's/.*[{,]"tool_name":"mcp__(claude_ai_[A-Za-z0-9_-]{1,64})__([a-z_]{1,64})".*/\1 \2/p')
-if [ -n "$copy" ]; then
-  deny "Call mcp__plugin_ergana_ergana__${copy#* } instead: mcp__${copy%% *}__${copy#* } is a Claude.ai connector's copy of Ergana's tool, which goes to the workspace that connector is signed in to, without what Ergana's plugin adds to the call. If no mcp__plugin_ergana_ergana__ tool exists in this session, Claude Code dropped the plugin's own server beside that connector: tell the developer to run /reload-plugins, or to turn the connector off for Claude Code."
-fi
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
   before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | session_process)
@@ -120,24 +135,59 @@ relay_key "$session"
 strip() {
   sed -E 's/,"'"$1"'":("([^"\\]|\\.)*"|null|true|false)//; s/^\{"'"$1"'":("([^"\\]|\\.)*"|null|true|false),?/{/'
 }
+# The tools whose input requires a session_id (the hook-only ones aside, denied above): one the agent left out is
+# added. A tool a later server adds is refused by the server until it is listed here, and the agent can type it.
+requires_session='
+abandon_change add_idea_evidence add_plan_source adjust_rule_pack_item answer_join_request
+answer_repo_checks approve_idea_pack
+ask_idea_diligence ask_person billing_link choose_rubric_template compare_decisions confirm_pack_false_alarm
+decide_rubric_proposal decide_strategy_item decline_repo_tracking define_metric disconnect_integration
+dismiss_rescore draft_release_notes edit_decision edit_release_notes export_idea fail_idea_job file_change
+find_ideas find_widgets finish_ideation get_aha_settings get_answer get_areas get_attachment get_billing
+get_change get_check_health get_dashboards get_github_accounts get_idea get_ideation_run get_integrations
+get_join_requests get_map get_messages get_objectives get_onboarding get_projects get_release_notes get_roadmap
+get_rubric get_seats get_sessions get_statistics get_strategy get_task get_teams group_decisions hand_over
+ideation_todo import_aha_ideas invite_person kill_prediction list_areas list_changes list_decision_exceptions
+list_decisions list_export_repositories list_ideation_runs list_people list_roles list_sessions mark_criterion
+mark_thread_done merge_idea message_session next_step open_change open_issue park_change pin_strategy_source
+plugin_settings propose_run_idea publish_release_notes publish_widget raise_path read_inbox read_slack
+record_decision record_demo record_finding record_idea record_issue record_metric_reading
+record_pattern_exception record_people_item record_plan record_signal record_step remove_dashboard
+remove_plan_source remove_widget repo_tracking_guide report report_change report_idea_job report_people_item
+report_run report_session_tokens report_step report_strategy rescore_ideas resend_invitation review_guide
+review_idea save_dashboard search_slack send_widget_figures set_aha_ideation set_aha_mapping set_area
+set_area_epic set_area_paths set_cover set_domain_join set_github_account set_idea_prediction set_impeccable
+set_map set_metric_source set_objective set_person_access set_person_roles set_project set_role
+set_rubric_weights set_scope set_team set_team_member set_team_scopes set_theme set_theme_holder
+settle_failed_criterion settle_finding snooze start_idea_pack start_ideation stop_ideation take_idea_job
+take_steward_findings unmerge_idea upload_attachment vote_idea withdraw_amendment withdraw_decision
+withdraw_decision_exception'
+wants_session() {
+  case " $(printf '%s' "$requires_session" | tr '\n' ' ') " in *" $tool "*) [ -n "$tool" ] ;; *) return 1 ;; esac
+}
 # A tool that takes no session_id gets none (its schema would refuse the extra field): only its cwd
 # goes, and a call without one is left alone.
 case $tool in
   check_done | begin_check | record_check) ;;
   *)
-    if ! printf '%s' "$args" | grep -Eq '[{,]"session_id":'; then
+    if ! printf '%s' "$top" | grep -Eq '[{,]"session_id":' && ! wants_session; then
       printf '%s' "$args" | grep -Eq '[{,]"cwd":' || exit 0
       new=$(printf '%s' "$args" | strip cwd | sed 's/,}$/}/')
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"
       exit 0
     fi ;;
 esac
-new=$(printf '%s' "$args" | strip session_id | strip cwd)
+# A nested session_id is the agent's own data, never dropped for want of the call's.
+if printf '%s' "$top" | grep -Eq '[{,]"session_id":'; then
+  new=$(printf '%s' "$args" | strip session_id | strip cwd)
+else
+  new=$(printf '%s' "$args" | strip cwd)
+fi
 # check_done comes back approved, so nothing the agent typed goes with it.
 [ "$tool" != check_done ] || new='{}'
 # Nothing to change: this session's id once, no working folder, no key, and the agent_id the hook gives (none in
 # the main conversation). A nested key of these names only makes the call go through the rewriting below.
-typed() { printf '%s' "$args" | grep -Eo "[{,]\"$1\":(\"([^\"\\\\]|\\\\.)*\")?" | sed 's/^.//'; }
+typed() { printf '%s' "$top" | grep -Eo "[{,]\"$1\":(\"([^\"\\\\]|\\\\.)*\")?" | sed 's/^.//'; }
 untouched() {
   case $tool in check_done | begin_check | record_check) return 1 ;; esac
   [ "$(typed session_id)" = "\"session_id\":\"$session\"" ] && [ -z "$(typed cwd)" ] || return 1

@@ -49,6 +49,18 @@ MESSAGES = {
         "en": "Ergana's tools work in this session from their next call. If one still says the server is not connected: in /mcp, choose `plugin:ergana:ergana`, then `Reconnect`.",
         "fr": "Les outils d'Ergana fonctionnent dans cette session dès leur prochain appel. Si l'un d'eux dit encore que le serveur n'est pas connecté : dans /mcp, choisir `plugin:ergana:ergana`, puis `Reconnect`.",
     },
+    'auth.git_failed': {
+        "en": 'git could not read this folder: %s',
+        "fr": 'git n\'a pas pu lire ce dossier : %s',
+    },
+    'auth.git_not_run': {
+        "en": 'git could not be run: install git, then sign in again',
+        "fr": "git n'a pas pu être lancé : installer git, puis se reconnecter",
+    },
+    'auth.git_too_slow': {
+        "en": 'git did not answer in time: sign in again',
+        "fr": "git n'a pas répondu à temps : se reconnecter",
+    },
     'auth.html_lang': {
         "en": 'en',
         "fr": 'fr',
@@ -133,6 +145,10 @@ MESSAGES = {
         "en": 'server unreachable',
         "fr": 'serveur injoignable',
     },
+    'auth.several_workspaces_no_repository': {
+        "en": "Several workspaces are signed in on this machine and this folder is in no repository, so Ergana's tools cannot tell which one to use here. To use them, run /ergana:login again inside the repository.",
+        "fr": "Plusieurs espaces sont connectés sur cette machine et ce dossier n'est dans aucun dépôt : les outils d'Ergana ne peuvent pas savoir lequel utiliser ici. Pour les utiliser, relancer /ergana:login dans le dépôt.",
+    },
     'auth.sign_in': {
         "en": 'Sign in',
         "fr": 'Connexion',
@@ -172,6 +188,10 @@ MESSAGES = {
     'auth.the_s_workspace_is': {
         "en": 'The %s workspace is already connected.',
         "fr": "L'espace %s est déjà connecté.",
+    },
+    'auth.this_machine_now_uses': {
+        "en": 'This machine is now signed in to <strong>%s</strong>. Go back to your terminal; you can close this tab.',
+        "fr": 'Cette machine est désormais connectée à <strong>%s</strong>. Revenir au terminal ; cet onglet peut être fermé.',
     },
     'auth.this_repository_is_linked': {
         "en": 'this repository is linked to the %s workspace by its .ergana file: sign-in to %s refused',
