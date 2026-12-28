@@ -461,7 +461,7 @@ continued in a folder linked to no workspace, also once it is linked. A forked s
 
 **Which sessions can be missed**, wholly or in part: one on a plugin older than 0.50.0; one whose transcript was deleted
 or could not be read before it was counted; one killed before its counts left, until a session starts again in that
-workspace on that machine; minutes more than 89 days old when they are sent; one on a machine whose clock is more than an
+workspace on that machine; for a moment, the reply a background agent is still writing, until the next count; minutes more than 89 days old when they are sent; one on a machine whose clock is more than an
 hour off, until a day at most after it is right; one Ergana refuses (a person who may only read, a session it does not know). A failure is one
 line in `~/.local/state/ergana/session-proof.log`. A damaged `tokens.db` is deleted, and only what is used after that is counted: which workspace the earlier
 numbers belonged to is lost with it.

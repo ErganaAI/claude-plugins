@@ -52,7 +52,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MINUTE = 60_000
 DAY = 86_400_000
-MONTH = 30 * DAY
 FIRST = 1_577_836_800_000  # 2020: Ergana refuses a period that starts before
 BUSY = 10  # seconds to wait for another read of the store
 TAIL = 1 << 20  # where the last reply is looked for
@@ -197,8 +196,8 @@ def start_after(db, session, workspace, ms):
 
 
 def forget(db, projects, now):
-    """Deletes the sessions with no transcript left, once Ergana confirmed all of them, else after 30 days, as one that
-    was never read: its transcript may not be written yet. `now`: seconds."""
+    """Deletes the sessions whose transcripts have been gone for KEPT: what a fork copied of one is then too old to be sent,
+    and until then `seen` still says whose it is. `now`: seconds."""
     now = int(now * 1000)
     with writing(db):
         for (session,) in db.execute("SELECT DISTINCT session FROM sessions").fetchall():
@@ -208,12 +207,8 @@ def forget(db, projects, now):
                 db.execute("UPDATE sessions SET gone_at = NULL WHERE session = ? AND gone_at IS NOT NULL", (session,))
                 continue
             db.execute("UPDATE sessions SET gone_at = ? WHERE session = ? AND gone_at IS NULL", (now, session))
-            waits, gone = db.execute(
-                "SELECT EXISTS (SELECT 1 FROM minutes WHERE session = ?1 AND " + WAITS + ") OR max(workspace != ''"
-                " AND read_from IS NOT NULL AND max(read_from, not_before) < read_to"
-                " AND read_to > ifnull(confirmed_to, 0)) OR NOT EXISTS (SELECT 1 FROM files WHERE session = ?1),"
-                " min(gone_at) FROM sessions WHERE session = ?1", (session,)).fetchone()
-            if not waits or now - gone > MONTH:
+            gone, = db.execute("SELECT min(gone_at) FROM sessions WHERE session = ?", (session,)).fetchone()
+            if now - gone > KEPT:
                 for table in ("sessions", "files", "seen", "minutes"):
                     db.execute("DELETE FROM %s WHERE session = ?" % table, (session,))
 
@@ -336,7 +331,8 @@ def read_lines(db, handle, offset, last, session, agent, own, workspace):
 
 def count(db, projects, own, workspace):
     """Reads all that the session's transcripts gained, `own` first: an agent's line written before the last line read
-    there is then in its file. `workspace()`: the session's workspace now, "" for none, asked once and only when
+    there is then in its file. One exception: Claude Code writes a reply when it ends, with the time it started, so what a
+    background agent is saying now is counted by the next read only. `workspace()`: the session's workspace now, "" for none, asked once and only when
     something is new. When a file could not be read, or is being written, no period is given."""
     session = TRANSCRIPTS["whose"](own)[0]
     joined = []

@@ -513,8 +513,9 @@ def forgotten():
         return m.store(call)
     check("15-kept-while-its-transcript-is-there", tidy(90 * day) == [1, 1, 1, 1], "")
     os.remove(m.path())
-    check("15-kept-while-minutes-wait", tidy(0) == [1, 1, 1, 1] and tidy(29 * day) == [1, 1, 1, 1], "")
-    check("15-gone-after-30-days", tidy(31 * day) == [0, 0, 0, 0], "")
+    check("15-kept-89-days-after", tidy(0) == [1, 1, 1, 1] and tidy(88 * day) == [1, 1, 1, 1], "")
+    check("15-gone-after-them", tidy(90 * day) == [0, 0, 0, 0], "")
+    # A fork of a fork, once the first session's transcript is gone and all of it was taken.
     m.write([other(at(0)), said("m1", at(1))])
     m.count()
 
@@ -523,7 +524,10 @@ def forgotten():
             t["confirm"](db, "s1", "acme", t["pending"](db, "s1", "acme"), t["period"](db, "s1", "acme"))
     m.store(sent)
     os.remove(m.path())
-    check("15-gone-once-confirmed", tidy(0) == [0, 0, 0, 0], "")
+    tidy(0)
+    m.write([said("m1", at(1), session="s3"), said("m2", at(5), session="s3")], session="s3")
+    m.count("s3")
+    check("15-a-later-fork-does-not-count-it-again", list(m.minutes("s3")) == [("", 5)], m.minutes("s3"))
 
 
 def damaged_and_locked_store():
