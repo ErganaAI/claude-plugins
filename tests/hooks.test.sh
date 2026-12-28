@@ -180,8 +180,13 @@ else:
         for tool in prepared:
             if [g for g in entries if re.search(g["matcher"], f"mcp__{server}__{tool}")] != copies:
                 bad.append(f"mcp__{server}__{tool} does not reach the connector's entry alone")
-    for name in ["mcp__claude_ai_Ergana__find_decisions", "mcp__claude_ai_Ergana__report_step_x",
-                 "mcp__claude_ai_Gmail__send_message", "mcp__plugin_other_ergana__report_step",
+    # every tool of such a connector, not a list: what it records would be tied to no session
+    for tool in ["record_idea", "record_decision", "find_decisions", "a_tool_of_tomorrow"]:
+        if [g for g in entries if re.search(g["matcher"], f"mcp__claude_ai_Ergana__{tool}")] != copies:
+            bad.append(f"mcp__claude_ai_Ergana__{tool} does not reach the connector's entry alone")
+        if copies[0] in [g for g in entries if re.search(g["matcher"], f"mcp__plugin_ergana_ergana__{tool}")]:
+            bad.append(f"the plugin's own {tool} reaches the connector's entry")
+    for name in ["mcp__claude_ai_Gmail__send_message", "mcp__plugin_other_ergana__report_step",
                  "mcp__claude_ai_Intercom__get_messages", "mcp__claude_ai_Linear__next_step",
                  "mcp__claude_ai_x-1__check_done"]:
         hit = [g["matcher"] for g in entries if re.search(g["matcher"], name)]
@@ -302,4 +307,24 @@ if bad:
 print("ok   the proof's hooks: async start, end, re-send at the end of a turn")
 PY
 [ $? -eq 0 ] || failed=1
+# ergana-tools.sh fills a session_id the agent left out, for the tools that require one only: the server refuses
+# a field a tool does not take, and auto mode a call a hook changed for nothing.
+tmp=$(mktemp -d)
+filled() {
+  printf '{"session_id":"s1","cwd":"/x","tool_name":"mcp__plugin_ergana_ergana__%s","tool_input":%s}' "$1" "$2" |
+    HOME="$tmp" CLAUDE_PLUGIN_DATA="$tmp/data" sh "$here/plugins/ergana/scripts/ergana-tools.sh"
+}
+sent() { printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}' "$1"; }
+fill() {
+  got=$(filled "$2" "$3")
+  if [ "$got" = "$4" ]; then echo "ok   $1"; else echo "FAIL $1: got '$got', want '$4'"; failed=1; fi
+}
+fill session-id-filled record_idea '{"title":"t"}' "$(sent '{"session_id":"s1","title":"t"}')"
+fill session-id-filled-repo-checks answer_repo_checks '{"answer":"yes"}' "$(sent '{"session_id":"s1","answer":"yes"}')"
+fill session-id-filled-empty-input list_people '{}' "$(sent '{"session_id":"s1"}')"
+fill session-id-filled-cwd-dropped record_decision '{"cwd":"/a","title":"t"}' "$(sent '{"session_id":"s1","title":"t"}')"
+for t in add_decision_guide set_enforced find_decisions get_decision get_rules_in_scope trace_decision; do
+  fill "session-id-not-added-$t" "$t" '{"ref":"DR-1"}' ''
+done
+rm -rf "$tmp"
 [ $failed -eq 0 ]

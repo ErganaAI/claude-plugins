@@ -1,19 +1,31 @@
 # Ergana for Claude Code
 
-## Install
+## Using Claude Code
 
-1. In a Claude Code session:
+This is the recommended way. Install the plugin with one of these:
 
-   ```
-   /plugin marketplace add ErganaAI/claude-plugins
-   /plugin install ergana@ergana
-   ```
+- In a Claude Code session: `/plugin install ergana --marketplace ErganaAI/claude-plugins`
+- In a shell: `claude plugin install ergana --marketplace ErganaAI/claude-plugins`
+- In VS Code, open: `vscode://anthropic.claude-code/install-plugin?plugin=ergana&marketplace=ErganaAI/claude-plugins`
+- In the Claude app: Code tab, `+`, Add plugins, marketplace `ErganaAI/claude-plugins`, Install.
 
-2. In the repository, run `/ergana:login` and sign in with your company's Google Workspace account in the browser
-   that opens. It turns on the rules before each edit, the Ergana check before the agent says it is done, and the
-   session's state on Ergana's Sessions page. `/mcp` then `Authenticate` alone connects the tools without any of these.
+Then, in the repository, run `/ergana:login` and sign in with your company's Google Workspace account in the browser that
+opens. It turns on the rules before each edit, the Ergana check before the agent says it is done, and the session's state
+on Ergana's Sessions page. `/mcp` then `Authenticate` alone connects the tools without any of these.
+
+From a folder that is in no repository, `/ergana:login` signs in and writes no file there. With several workspaces signed
+in on the machine, it then has to be run again inside the repository, which says which one to use.
 
 From 0.32.0 the plugin updates itself (see below): there is nothing else to turn on.
+
+## Only using Claude Chat
+
+In claude.ai: Customize, Connectors, Add custom connector, name `Ergana`, address `https://app.ergana.ai/mcp`. On a Team
+or Enterprise plan, an owner adds it first. Chat does not check code.
+
+Claude Code can show the same connector in its sessions. The plugin refuses its tools there, in favour of its own, as a
+call through the connector is not tied to the session. It knows the connector by its name: one that does not hold
+`Ergana` is not caught, so keep that name.
 
 ## A whole team
 

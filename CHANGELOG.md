@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.48.0 (2026-12-27)
+
+- `/ergana:login` now works from any folder. With several workspaces, it says to run it again in the repository. When git cannot read the folder, it says why.
+- With an Ergana connector from claude.ai, Claude Code now uses the plugin's own tools only, so nothing is recorded outside the session. A call that leaves the session out is no longer refused.
+- One command installs the plugin, and the README says how to do it from VS Code and the Claude app.
+
 ## 0.47.0 (2026-12-27)
 
 - SQL checks can now follow the order of a migration's statements, what runs in one transaction, and SQL run by EXECUTE. Two false alarms are gone, on materialized views and partitions' foreign keys.

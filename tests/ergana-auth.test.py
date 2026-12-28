@@ -655,6 +655,77 @@ class LoginTest(Base):
         self.assertLessEqual(len(r.stderr.strip().splitlines()), 1)
 
 
+class NoRepositoryTest(Base):
+    """A sign-in from a folder that is in no repository (the home folder), and from one git cannot read."""
+
+    TOOLS_WORK = "Ergana's tools work in this session from their next call."
+
+    def fake_git(self, body):
+        d = os.path.join(self.tmp, "fakegit")
+        os.mkdir(d)
+        with open(os.path.join(d, "git"), "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(os.path.join(d, "git"), 0o755)
+        return d + os.pathsep + os.environ["PATH"]
+
+    def test_no_repository_signs_in_and_writes_no_ergana(self):
+        for args in (["login", "--workspace", "acme"], ["connected", "--workspace", "acme"]):
+            r = self.run_auth(args, cwd=self.home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.home, ".ergana")), args)
+        self.assertEqual(self.get()["access"], "ACCESS-1")
+        with open(self.cfg("workspaces")) as f:
+            self.assertEqual(f.read(), "%s acme\n" % self.server.host)
+
+    def test_one_workspace_and_no_repository_says_the_tools_work(self):
+        r = self.run_auth(["login"], cwd=self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.splitlines()[-1].startswith(self.TOOLS_WORK), r.stdout)
+
+    def test_several_workspaces_and_no_repository_say_to_sign_in_inside_it(self):
+        self.put(slug="second")
+        self.server.answer_ws = "acme"
+        r = self.run_auth(["login"], cwd=self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.TOOLS_WORK, r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "Several workspaces are signed in on this machine and this folder is in no repository, so Ergana's tools cannot tell which one to use here. To use them, run /ergana:login again inside the repository.")
+        r = self.run_auth(["connected", "--workspace", "acme"], cwd=self.home, env={"LANG": "fr_FR.UTF-8"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1], "Plusieurs espaces sont connectés sur cette machine et ce dossier n'est dans aucun dépôt : les outils d'Ergana ne peuvent pas savoir lequel utiliser ici. Pour les utiliser, relancer /ergana:login dans le dépôt.")
+
+    def test_several_workspaces_in_a_repository_say_the_tools_work(self):
+        self.put(slug="second")
+        self.server.answer_ws = "acme"
+        repo = self.repo()
+        r = self.run_auth(["login"], cwd=repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.splitlines()[-1].startswith(self.TOOLS_WORK), r.stdout)
+        with open(os.path.join(repo, ".ergana")) as f:
+            self.assertEqual(f.read(), "workspace = acme\n")
+
+    def refused(self, path, reason):
+        """Neither command says it succeeded: the reason is on stderr, before any browser."""
+        self.put()
+        for args in (["connected", "--workspace", "acme"], ["login"]):
+            r = self.run_auth(args, cwd=self.home, env={"PATH": path, "ERGANA_LOGIN_WAIT": "3"})
+            self.assertEqual(r.returncode, 1, (args, r.stdout, r.stderr))
+            self.assertEqual(r.stdout, "", args)
+            self.assertIn(reason, r.stderr, args)
+            self.assert_clean(r)
+        self.assertEqual(self.server.authorize, [])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".ergana")))
+
+    def test_git_missing_is_told(self):
+        self.refused(self.bin, "git could not be run")
+
+    def test_git_too_slow_is_told(self):
+        self.refused(self.fake_git("exec sleep 30"), "git did not answer in time")
+
+    def test_any_other_git_failure_is_told(self):
+        self.refused(self.fake_git("echo 'fatal: detected dubious ownership in repository' >&2; exit 128"),
+                     "git could not read this folder: fatal: detected dubious ownership in repository")
+
+
 class StoreTest(Base):
     keychain = "1"
 
