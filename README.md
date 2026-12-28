@@ -162,7 +162,8 @@ workspace has a voice, only the script's words are sent to be spoken.
   used (`scripts/session-tokens.py`). At the start of a session, the end of a turn and the end of a session, a hook starts
   a process of its own and returns at once: neither you nor the agent waits. It reads Claude Code's own transcripts of the
   session and its subagents, on your machine, and keeps numbers, ids and times in the plugin's data folder
-  (`tokens.db`, readable by you alone, no text and no full path). See "The tokens a session uses" below.
+  (`tokens.db`, readable by you alone, no text of the session; it also holds the
+  transcripts' names, where Claude Code writes the project folder's path with dashes: they never leave your machine). See "The tokens a session uses" below.
 - The done gate judges only the checkouts this session's own calls changed (`scripts/own-work.py`). Around each shell
   command the plugin compares the state of the checkouts it names (its folder, a plain or quoted `cd X`, `pushd X`
   or `-C X`), so a pull, a fetch or another session's write in the same checkout is not this session's work; an

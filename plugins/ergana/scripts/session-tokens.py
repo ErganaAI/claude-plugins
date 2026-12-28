@@ -18,7 +18,8 @@ A transcript is read from where the last read stopped up to its last complete li
 type, timestamp, sessionId, message.id and message.usage are used, and only lines holding a usage are parsed, with the
 first and last ones for their time. The session's last reply is waited for as a stopped judge's is (transcripts.py).
 
-The store, $CLAUDE_PLUGIN_DATA/tokens.db (SQLite, its owner's only, no text and no full path), times in milliseconds:
+The store, $CLAUDE_PLUGIN_DATA/tokens.db (SQLite, its owner's only, no text; the transcripts' names hold the
+project folder's path with dashes), times in milliseconds:
 
   sessions  one row per session and workspace. `current`: the workspace of what is read now. "" is no workspace: it stays
             so, and nothing of the session is kept to send. read_from, read_to: nothing is missing between the two, once
