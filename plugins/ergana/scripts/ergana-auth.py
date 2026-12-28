@@ -250,7 +250,8 @@ def git(args, cwd):
 
 
 def repository(start):
-    """The root of the repository `start` is in, or None when git itself answers that it is in none. Any other
+    """The root of the repository `start` is in, or None when git itself answers that it is in none, or in one
+    with no working tree there (a bare repository beside its worktrees): nothing is written in either. Any other
     git failure (not installed, too slow, a folder it refuses) is a Fail: a sign-in never guesses."""
     try:  # LC_ALL=C: the answer is read from git's own message
         r = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"], capture_output=True,
@@ -261,11 +262,13 @@ def repository(start):
         raise Fail(say("auth.git_not_run"))
     if r.returncode == 0 and r.stdout.strip():
         return r.stdout.strip()
+    lines = r.stderr.strip().split("\n")  # a trace or a warning may come before the reason; an old git's has a capital
+    reason = next((l for l in lines if l.lower().startswith("fatal:")), lines[0])
     # "(or any": a broken worktree's "not a git repository: <gitdir>" is a failure, not a folder outside one
-    if r.returncode == 128 and r.stderr.startswith("fatal: not a git repository (or any"):
+    if r.returncode == 128 and reason.lower().startswith(
+            ("fatal: not a git repository (or any", "fatal: this operation must be run in a work tree")):
         return None
-    lines = r.stderr.strip().split("\n")
-    raise Fail(say("auth.git_failed") % (lines[0] or "exit %d" % r.returncode))
+    raise Fail(say("auth.git_failed") % (reason or "exit %d" % r.returncode))
 
 
 def main_of(common):

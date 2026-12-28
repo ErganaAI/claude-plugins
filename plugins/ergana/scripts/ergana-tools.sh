@@ -57,34 +57,47 @@ deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
   exit 0
 }
+# A tool of a Claude.ai connector whose name holds Ergana (its own entry in hooks.json, 0.25.7, every tool since
+# 0.48.0, which passes `connector`): a connector is signed in to the workspace chosen in Claude.ai, not the one this
+# repository names, and nothing here prepares its call, so what it records is tied to no session, and the session's
+# change, steps and check would be split between two servers. The plugin's own server stays beside it (its address
+# carries ?client=plugin, so Claude Code does not drop it as a duplicate). Refused before the input is taken apart,
+# which takes longer than the hook has on a very large call. In Claude Code on the web, where the plugin's sign-in
+# cannot come back from the browser, only the tools of a session's change, steps and check are refused, as before.
+if [ "${1:-}" = connector ]; then
+  copy=$(printf '%s' "$input" | grep -Eo '"tool_name":"mcp__claude_ai_[A-Za-z0-9_-]+"' | head -n 1 |
+    sed -E 's/^"tool_name":"mcp__(.*)__([A-Za-z0-9_-]+)"$/\1 \2/')
+  if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then
+    case ${copy#* } in
+      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
+      *) exit 0 ;;
+    esac
+  fi
+  deny "Call mcp__plugin_ergana_ergana__${copy#* } instead: mcp__${copy%% *}__${copy#* } is a Claude.ai connector's copy of Ergana's tool, which goes to the workspace that connector is signed in to, without what Ergana's plugin adds to the call. If the plugin's tool says the server is not connected, tell the developer to run /ergana:login inside the repository. If no mcp__plugin_ergana_ergana__ tool exists in this session, Claude Code dropped the plugin's own server beside that connector: tell the developer to run /reload-plugins, or to turn the connector off for Claude Code. If the connector is another service's, tell the developer to give it a name without Ergana in Claude.ai."
+fi
 # The tool's input: the object after "tool_input", its braces counted outside strings; and the
 # hook input without it (`outer`), where the hook's own fields are read.
 split=$(printf '%s' "$input" | awk '{
   start = index($0, ",\"tool_input\":{")
   if (!start) exit
-  s = substr($0, start + 14); depth = 0; quoted = 0
+  s = substr($0, start + 14); depth = 0; quoted = 0; top = ""; from = 1
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
     if (quoted) { if (c == "\\") i++; else if (c == "\"") quoted = 0; continue }
     if (c == "\"") quoted = 1
-    else if (c == "{") depth++
-    else if (c == "}" && --depth == 0) {
-      print substr(s, 1, i); print substr($0, 1, start + 13) "{}" substr(s, i + 1); exit
+    else if (c == "{" || c == "[") { if (++depth == 2) top = top substr(s, from, i - from) "{" }
+    else if (c == "}" || c == "]") {
+      if (--depth == 1) from = i
+      if (depth) continue
+      print substr(s, 1, i); print substr($0, 1, start + 13) "{}" substr(s, i + 1); print top substr(s, from, i - from + 1); exit
     }
   }
 }')
 args=$(printf '%s\n' "$split" | sed -n 1p)
 outer=$(printf '%s\n' "$split" | sed -n 2p)
+# The input's own keys, what its objects and lists hold left out.
+top=$(printf '%s\n' "$split" | sed -n 3p)
 [ -n "$outer" ] || outer=$input
-# A tool of a Claude.ai connector whose name holds Ergana (its own entry in hooks.json, 0.25.7, every tool since
-# 0.48.0; another service's connector may have a tool of the same name): a connector is signed in to the workspace
-# chosen in Claude.ai, not the one this repository names, and nothing here prepares its call, so what it records is
-# tied to no session, and the session's change, steps and check would be split between two servers. The plugin's own server stays
-# beside it (its address carries ?client=plugin, so Claude Code does not drop it as a duplicate).
-copy=$(printf '%s' "$outer" | sed -nE 's/.*[{,]"tool_name":"mcp__(claude_ai_[A-Za-z0-9_-]{1,64})__([a-z_]{1,64})".*/\1 \2/p')
-if [ -n "$copy" ]; then
-  deny "Call mcp__plugin_ergana_ergana__${copy#* } instead: mcp__${copy%% *}__${copy#* } is a Claude.ai connector's copy of Ergana's tool, which goes to the workspace that connector is signed in to, without what Ergana's plugin adds to the call. If no mcp__plugin_ergana_ergana__ tool exists in this session, Claude Code dropped the plugin's own server beside that connector: tell the developer to run /reload-plugins, or to turn the connector off for Claude Code."
-fi
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
   before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | session_process)
@@ -157,19 +170,24 @@ wants_session() {
 case $tool in
   check_done | begin_check | record_check) ;;
   *)
-    if ! printf '%s' "$args" | grep -Eq '[{,]"session_id":' && ! wants_session; then
+    if ! printf '%s' "$top" | grep -Eq '[{,]"session_id":' && ! wants_session; then
       printf '%s' "$args" | grep -Eq '[{,]"cwd":' || exit 0
       new=$(printf '%s' "$args" | strip cwd | sed 's/,}$/}/')
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":%s}}\n' "$new"
       exit 0
     fi ;;
 esac
-new=$(printf '%s' "$args" | strip session_id | strip cwd)
+# A nested session_id is the agent's own data, never dropped for want of the call's.
+if printf '%s' "$top" | grep -Eq '[{,]"session_id":'; then
+  new=$(printf '%s' "$args" | strip session_id | strip cwd)
+else
+  new=$(printf '%s' "$args" | strip cwd)
+fi
 # check_done comes back approved, so nothing the agent typed goes with it.
 [ "$tool" != check_done ] || new='{}'
 # Nothing to change: this session's id once, no working folder, no key, and the agent_id the hook gives (none in
 # the main conversation). A nested key of these names only makes the call go through the rewriting below.
-typed() { printf '%s' "$args" | grep -Eo "[{,]\"$1\":(\"([^\"\\\\]|\\\\.)*\")?" | sed 's/^.//'; }
+typed() { printf '%s' "$top" | grep -Eo "[{,]\"$1\":(\"([^\"\\\\]|\\\\.)*\")?" | sed 's/^.//'; }
 untouched() {
   case $tool in check_done | begin_check | record_check) return 1 ;; esac
   [ "$(typed session_id)" = "\"session_id\":\"$session\"" ] && [ -z "$(typed cwd)" ] || return 1

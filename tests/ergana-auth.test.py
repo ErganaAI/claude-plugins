@@ -721,6 +721,27 @@ class NoRepositoryTest(Base):
     def test_git_too_slow_is_told(self):
         self.refused(self.fake_git("exec sleep 30"), "git did not answer in time")
 
+    def test_a_bare_repository_beside_its_worktrees_signs_in(self):
+        """No working tree there: its .ergana is used, and none is written without one."""
+        top = os.path.join(self.tmp, "layout")
+        subprocess.run(["git", "init", "-q", "--bare", os.path.join(top, ".bare")], check=True)
+        with open(os.path.join(top, ".git"), "w") as f:
+            f.write("gitdir: ./.bare\n")
+        r = self.run_auth(["login", "--workspace", "acme"], cwd=top)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(top, ".ergana")))
+        with open(os.path.join(top, ".ergana"), "w") as f:
+            f.write("workspace = acme\n")
+        r = self.run_auth(["connected"], cwd=top)
+        self.assertEqual((r.returncode, r.stdout), (0, "The acme workspace is already connected.\n"), r.stderr)
+
+    def test_a_trace_or_an_old_git_still_says_no_repository(self):
+        self.put()
+        for env in ({"GIT_TRACE": "1"},
+                    {"PATH": self.fake_git("echo 'fatal: Not a git repository (or any of the parent directories): .git' >&2; exit 128")}):
+            r = self.run_auth(["connected", "--workspace", "acme"], cwd=self.home, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_any_other_git_failure_is_told(self):
         self.refused(self.fake_git("echo 'fatal: detected dubious ownership in repository' >&2; exit 128"),
                      "git could not read this folder: fatal: detected dubious ownership in repository")

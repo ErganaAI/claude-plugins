@@ -4,8 +4,8 @@
 
 This is the recommended way. Install the plugin with one of these:
 
-- In a Claude Code session: `/plugin install ergana --marketplace ErganaAI/claude-plugins`
-- In a shell: `claude plugin install ergana --marketplace ErganaAI/claude-plugins`
+- In a Claude Code session (2.1.275 or later): `/plugin install ergana --marketplace ErganaAI/claude-plugins`
+- In a shell (2.1.292 or later): `claude plugin install ergana --marketplace ErganaAI/claude-plugins`
 - In VS Code, open: `vscode://anthropic.claude-code/install-plugin?plugin=ergana&marketplace=ErganaAI/claude-plugins`
 - In the Claude app: Code tab, `+`, Add plugins, marketplace `ErganaAI/claude-plugins`, Install.
 
@@ -25,7 +25,9 @@ or Enterprise plan, an owner adds it first. Chat does not check code.
 
 Claude Code can show the same connector in its sessions. The plugin refuses its tools there, in favour of its own, as a
 call through the connector is not tied to the session. It knows the connector by its name: one that does not hold
-`Ergana` is not caught, so keep that name.
+`Ergana` is not caught, so keep that name, and give another service's connector a name without it. In Claude Code on the
+web, where `/ergana:login` cannot open a browser that comes back to it, the connector's other tools stay: only those of a
+session's steps and check are refused.
 
 ## A whole team
 

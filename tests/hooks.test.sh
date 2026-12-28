@@ -175,6 +175,8 @@ prepared = ["begin_check", "record_check", "check_done", "before_edit", "session
             "report_repo_checks", "report_repo_setup", "answer_repo_checks", "begin_simulation", "record_simulation"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
+elif not copies[0]["hooks"][0]["command"].endswith("/scripts/ergana-tools.sh connector"):
+    bad.append("the connector's entry does not tell ergana-tools.sh so")
 else:
     for server in ["claude_ai_Ergana", "claude_ai_Ergana_AI", "claude_ai_My_ergana", "claude_ai_ERGANA-prod"]:
         for tool in prepared:
@@ -323,6 +325,10 @@ fill session-id-filled record_idea '{"title":"t"}' "$(sent '{"session_id":"s1","
 fill session-id-filled-repo-checks answer_repo_checks '{"answer":"yes"}' "$(sent '{"session_id":"s1","answer":"yes"}')"
 fill session-id-filled-empty-input list_people '{}' "$(sent '{"session_id":"s1"}')"
 fill session-id-filled-cwd-dropped record_decision '{"cwd":"/a","title":"t"}' "$(sent '{"session_id":"s1","title":"t"}')"
+# A session_id inside the agent's own data is not the call's: it is kept, and the call gets its own.
+fill session-id-nested-kept send_widget_figures '{"name":"w","figures":{"session_id":"s1","rows":[{"session_id":"z"}]}}' \
+  "$(sent '{"session_id":"s1","name":"w","figures":{"session_id":"s1","rows":[{"session_id":"z"}]}}')"
+fill session-id-nested-not-added find_decisions '{"q":{"session_id":"z"}}' ''
 for t in add_decision_guide set_enforced find_decisions get_decision get_rules_in_scope trace_decision; do
   fill "session-id-not-added-$t" "$t" '{"ref":"DR-1"}' ''
 done
