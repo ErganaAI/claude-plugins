@@ -215,7 +215,9 @@ let bodyUnread = false;
 let textUnread = false;
 const homes = new WeakMap(); // the first line of the statement of a LANGUAGE sql body each of its nodes is in
 let executes = false; // whether the rule reads the text of PL/pgSQL's EXECUTE (engine 12)
-const STATEMENT = /^\s*(select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)\b/i;
+const FIRST_WORD = "(?:select|insert|update|delete|merge|with|create|alter|drop|truncate|grant|revoke)";
+const STATEMENT = new RegExp("^\\s*" + FIRST_WORD + "\\b", "i");
+const TAGGED_STATEMENT = new RegExp("^(?:(?:explain\\s+)?" + FIRST_WORD + "|(?:replace|upsert)\\s+into|load\\s+data)\\b", "i");
 // A file's statements and the line of its nodes, or null when it cannot be read or parsed. A code file's statements are
 // those of its SQL strings (sql-strings.mjs); a code file its own parser cannot read counts as unparsed, like a .sql
 // file PostgreSQL refuses (DR-0432.D1).
@@ -265,20 +267,11 @@ function codeFacts(text, real) {
   return found;
 }
 
-// The other words a statement of PostgreSQL or another dialect starts with; each may also name a column or a function.
-const OTHER_STATEMENT = /^(select|with|insert|update|delete|analyze|begin|call|cluster|comment|copy|declare|describe|exec|execute|explain|import|lock|optimize|pragma|prepare|refresh|reindex|rename|replace|show|start|use|vacuum)\b(?!\s+as\b)/i;
-
-// Whether a tagged template the parser refuses is a statement, not a fragment of one: it starts like one after its
-// comments, or, in parentheses or by a word that may be a name, and is no expression, alias or sort key either.
+// Whether a tagged template the parser refuses is a statement, not a fragment of one, by its first words after its comments.
+// Any other start is silent, as it may open a fragment: VALUES, SET, a parenthesis, a column named comment or start.
 function refusedStatement(parts) {
   const bytes = Buffer.from(built(parts, false, false).text, "utf8");
-  let at = skipBlank(bytes, 0);
-  const text = bytes.toString("utf8", at);
-  if (STATEMENT.test(text)) return true;
-  while (bytes[at] === 40) at = skipBlank(bytes, at + 1);
-  const after = (words) => literal([{ text: words, line: 1 }, ...parts]);
-  return OTHER_STATEMENT.test(bytes.toString("utf8", at)) && !after("SELECT 1 ORDER BY ")
-    && !(/^(\w+\s*)?\(/.test(text) && after("SELECT "));
+  return TAGGED_STATEMENT.test(bytes.toString("utf8", skipBlank(bytes, 0)));
 }
 
 const HOLE_AFTER = /(?:\.|\b(?:from|join|into|update|table|schema))\s*$/i;
@@ -1084,7 +1077,7 @@ function line(f, obj, raw) {
 // (DR-0484.D1).
 function lastLine(f, obj, raw) {
   let last = line(f, obj, raw);
-  for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) last = Math.max(last, f.lines.get(o));
+  for (const [, o] of nodes(obj, true)) last = Math.max(last, f.lines.get(o) || homes.get(o) || 0);
   if (!f.starts.has(raw)) {
     const found = new Set();
     for (const [, o] of nodes(raw.stmt, true)) if (f.lines.has(o) || homes.has(o)) found.add(f.lines.get(o) || homes.get(o));

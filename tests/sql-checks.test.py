@@ -1013,9 +1013,13 @@ for label, text, want in (("a tagged statement PostgreSQL refuses", "sql`%s`" % 
                           ("not a plain string: it may be prose", "'%s'" % MYSQL, ("passed", [], False, 0)),
                           ("a tagged one after a line comment", "sql`-- users\n%s`" % MYSQL, ("passed", [], True, 0)),
                           ("a tagged one after a comment", "sql`/* users */ %s`" % MYSQL, ("passed", [], True, 0)),
-                          ("a tagged one in parentheses", "sql`(SELECT 1 LIMIT 1, 2)`", ("passed", [], True, 0)),
                           ("a tagged EXPLAIN", "sql`EXPLAIN SELECT * FROM t LIMIT 1, 2`", ("passed", [], True, 0)),
                           ("a tagged REPLACE", "sql`REPLACE INTO t VALUES (1)`", ("passed", [], True, 0)),
+                          ("a tagged UPSERT", "sql`UPSERT INTO t VALUES (1)`", ("passed", [], True, 0)),
+                          ("a tagged LOAD DATA", "sql`LOAD DATA INFILE 'x' INTO TABLE t`", ("passed", [], True, 0)),
+                          ("not one in parentheses: it may be a subquery", "sql`(SELECT id FROM u) AS s ON s.id = t.id`", ("passed", [], False, 1)),
+                          ("not an assignment to a column named comment", "sql`comment = ${a} WHERE id = ${b}`", ("passed", [], False, 1)),
+                          ("not a column named start", "sql`start timestamptz NOT NULL`", ("passed", [], False, 1)),
                           ("not a tagged fragment", "sql`WHERE a = ${b}`", ("passed", [], False, 1)),
                           ("not a fragment after a comment", "sql`/* mine */ WHERE a = ${b}`", ("passed", [], False, 1)),
                           ("not a subquery's value", "sql`(SELECT count(*) FROM u)::int AS n`", ("passed", [], False, 1)),
@@ -1028,6 +1032,10 @@ got = pushed({"db/a.ts": "const q = sql`-- users\n%s`;\n" % MYSQL}, code_rule(["
 check("unread: a file whose only SQL is a tagged statement after a comment", got == ("passed", [], True, 0), got)
 got = pushed({"db/a.ts": "const q = sql<T>`-- users\nCREATE TABLE t (a int)`;\n"}, code_rule([".ts"], TABLES["report"]["node"]))
 check("code strings: a tagged statement after a comment is read, alone in its file", got[:3] == ("failed", [("db/a.ts", 2)], False), got)
+for label, tag, at in (("a tag and its template on two lines", "sql<T>\n  ", 3),
+                       ("a type argument of 400 characters", "sql<{ %s }>" % " ".join("col%d: string;" % i for i in range(28)), 2)):
+    got = pushed({"db/a.ts": "const q = %s`-- users\nCREATE TABLE t (a int)`;\n" % tag}, code_rule([".ts"], TABLES["report"]["node"]))
+    check("code strings: %s, alone in its file" % label, got[:3] == ("failed", [("db/a.ts", at)], False), got)
 
 # a statement with no location of its own ends where the next one of its function body starts
 DROPS_SQL = "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$\nDROP TABLE x;\nDROP TABLE %s;\n$$;\n"
@@ -1035,6 +1043,13 @@ out, by = results(repo(dict(DB, **{"db/a.sql": DROPS_SQL % "y"}), {"db/a.sql": D
 r = by.get("r", {})
 check("quoted body lines: an untouched statement before the changed one is an older finding",
       lines(r) == [("db/a.sql", 3)] and r.get("older_count") == 1, out)
+SECDEF_SQL = DROPS_SQL.replace("LANGUAGE sql", "LANGUAGE sql SECURITY DEFINER")
+NESTED_SQL = "CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $g$\n" + SECDEF_SQL + "$g$;\n"
+for label, text, at in (("a function", SECDEF_SQL, [1]), ("a function and the one in its body", NESTED_SQL, [1, 2])):
+    out, by = results(repo(dict(DB, **{"db/a.sql": text % "y"}), {"db/a.sql": text % "y2"}), [pattern(SECDEF, "r")], lines=True)
+    r = by.get("r", {})
+    check("quoted body lines: %s, whose body the push edits, are the push's own findings" % label,
+          lines(r) == [("db/a.sql", n) for n in at] and r.get("older_count") == 0, out)
 
 BAD_PLPGSQL = plpgsql_fn("v int", "missing := 1; EXECUTE 'x';", "bad")
 BAD_SQL = "CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$ SELEC 1 $$;\n"

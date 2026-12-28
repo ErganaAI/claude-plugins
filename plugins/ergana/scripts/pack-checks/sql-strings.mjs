@@ -3,7 +3,7 @@
 // Python text, execute*, fetch*, raw and RunSQL; the calls of Go, Java, Kotlin, Ruby, PHP and C# in sql-lexers.mjs) and
 // of constants that start with a capital SQL keyword, for the SQL checks (sql-engine.mjs).
 // A literal is a list of parts: { text, line } (the file line of the part's first character) and { hole: true } for an
-// interpolation; the list of a tagged template, SQL for sure, is `tagged`. A file is parsed only when it holds such a tag,
+// interpolation; the list of a tagged template, SQL for sure, is `tagged`. A file is parsed only when it may hold such a tag,
 // or a quote, backtick or parenthesis followed, after any blanks and newlines, by an SQL keyword in any case.
 import { Limit, hasExtension } from "./lib/files.mjs";
 import { babel, children, parse as parseJs } from "./js.mjs";
@@ -11,9 +11,9 @@ import * as python from "./python.mjs";
 import { KEYWORDS, LEXED, hole, lexedLiterals, lineAt, lineStarts, startsSql } from "./sql-lexers.mjs";
 import { vueProgram } from "./vue.mjs";
 
-// A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword, or a tag
-// of JS_TAGS and its backtick (sql<T>`...`); in a Ruby or PHP file, also a heredoc's opening.
-const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b|(?:\\bsql|\\$(?:query|execute)Raw\\w*)(?:<[^`]{0,200}>)?`", "i");
+// A quote (a triple-quoted string matches through its last quote), a backtick or a parenthesis, then a keyword, or
+// what may be a tag of JS_TAGS (sql`...`, sql<T>`...`); in a Ruby or PHP file, also a heredoc's opening.
+const OPENS_SQL = new RegExp("[\"'`(]\\s*(?:" + KEYWORDS + ")\\b|\\bsql\\s*[`<]|\\$(?:query|execute)Raw", "i");
 // a lexed language may also open SQL in a heredoc or (Ruby) a %-literal of any delimiter: %Q{SELECT ...}
 const LEXED_OPENS = new RegExp("<<[~-]?\\s*[\"']?[A-Za-z_]|%[qQ]?[^\\w\\s]\\s*(?:" + KEYWORDS + ")\\b", "i");
 const JS_FILE = /\.(tsx|ts|jsx|js|mjs|cjs)$/i;
