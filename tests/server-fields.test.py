@@ -16,6 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import fields_file  # noqa: E402
 import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "server-fields.py")
@@ -89,7 +90,7 @@ def fields():
 
 def forget():
     try:
-        os.remove(os.path.join(DATA, "server-fields.json"))
+        os.remove(os.path.join(DATA, fields_file.NAME))
     except OSError:
         pass
 
@@ -100,8 +101,22 @@ check("new-server: the fields it lists", got == {"begin_check": ["existing_code"
 check("new-server: one tools/list call, no tool called", [c["method"] for c in srv.calls] == ["tools/list"], srv.calls)
 fields()
 check("new-server: the answer is kept", len(srv.calls) == 1, len(srv.calls))
-mode = os.stat(os.path.join(DATA, "server-fields.json")).st_mode & 0o777
+mode = os.stat(os.path.join(DATA, fields_file.NAME)).st_mode & 0o777
 check("cache file is private", mode == 0o600, oct(mode))
+
+# A session still on an older plugin asks for fewer fields, and writes its answer in the file of its own version.
+forget()
+srv.calls.clear()
+for name, days in (("server-fields.json", 0), ("server-fields-0.1.0.json", 0), ("server-fields-0.0.9.json", 8)):
+    with open(os.path.join(DATA, name), "w") as f:
+        json.dump({"at": time.time(), "ok": True, "fields": {"record_check": ["tokens"]}}, f)
+    os.utime(os.path.join(DATA, name), (time.time() - days * 86400,) * 2)
+got = fields()
+check("another version's answer is not this one's", got.get("report_session_tokens") == ["minutes"] and len(srv.calls) == 1, got)
+check("another version's answer stays, an old one goes", sorted(n for n in os.listdir(DATA) if n.startswith("server-fields"))
+      == sorted(["server-fields.json", "server-fields-0.1.0.json", fields_file.NAME]), os.listdir(DATA))
+srv.calls.clear()
+srv.calls.append(None)
 
 forget()
 srv.props = OLD

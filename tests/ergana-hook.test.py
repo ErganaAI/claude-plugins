@@ -17,6 +17,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import fields_file  # noqa: E402
 import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "ergana-hook.py")
@@ -525,7 +526,7 @@ def answered(text, call="t1", error=None):
 
 def ended(kind, *entries, takes=("tokens",), late=(), said=None, transcript=True):
     path = os.path.join(projects, "s1", "subagents", "agent-J1.jsonl")
-    fields = os.path.join(end_data, "server-fields.json")
+    fields = os.path.join(end_data, fields_file.NAME)
     for old in (path, fields):
         if os.path.exists(old):
             os.remove(old)

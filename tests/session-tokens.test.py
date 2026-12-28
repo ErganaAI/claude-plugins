@@ -786,6 +786,7 @@ def servers_and_workspaces_that_do_not_take_them():
     srv.fields = ["session_id", "total", "ergana"]
     m.count()
     check("22-an-older-ergana-receives-nothing", srv.calls == [] and srv.listed == 1 and len(m.minutes()) == 1, srv.calls)
+    check("22-and-the-log-says-so", m.log().count("nothing sent: Ergana did not say") == 1, m.log())
     for name, answer in (("not-kept", {"ok": True, "stored": False}), ("clock", refusal("invalid_arguments", "clock: 2 hours.")),
                          ("viewer", refusal("missing_capability", "Ask for it."))):
         srv, m = signed_in()
