@@ -28,7 +28,6 @@ import argparse
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import time
@@ -37,8 +36,6 @@ LIMIT_BYTES = 240_000
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK_SECONDS = 50  # the PreToolUse hook's 60 s, less what ergana-tools.sh itself takes
 TRANSCRIPT_MAX_BYTES = 32_000_000
-USAGE_MAX = 10**9
-REPLY_SECONDS = 2  # how long a stopped agent's last reply may take to reach its transcript
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -91,6 +88,9 @@ def load(name):
     return scope
 
 
+TRANSCRIPTS = load("transcripts.py")
+
+
 def server_fields(data, session, cwd):
     """{tool: [new fields this Ergana lists]}; {} when it cannot be known (then no new field is sent)."""
     try:
@@ -114,40 +114,32 @@ def own_checkouts(session, cwd, fingerprint, until):
 
 
 def transcript_of(path, session, agent_id):
-    """The judge's own transcript: <projects>/<session>/subagents/agent-<agent_id>.jsonl, beside the session's
-    <projects>/<session>.jsonl that the hook gives (Claude Code 2.1.346), or the judge's own when the hook gives that."""
-    if not (isinstance(path, str) and path.endswith(".jsonl") and os.path.isabs(path)):
+    """(the projects folder, the name) of the judge's own transcript: <session>/subagents/agent-<agent_id>.jsonl, beside
+    the <session>.jsonl that the hook gives (Claude Code 2.1.346), or the judge's own when the hook gives that."""
+    found = TRANSCRIPTS["place"](path, session)
+    if found is None or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id or ""):
         return None
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id or ""):
-        return None
-    name = os.path.basename(path)
-    if name == f"agent-{agent_id}.jsonl":
-        return path
-    if name != f"{session}.jsonl":
-        return None
-    return os.path.join(os.path.dirname(path), session, "subagents", f"agent-{agent_id}.jsonl")
+    projects, name = found
+    whose = TRANSCRIPTS["whose"](name)[1]
+    if whose:
+        return found if whose == agent_id else None
+    return projects, f"{name[:-len('.jsonl')]}/subagents/agent-{agent_id}.jsonl"
 
 
 def entries_of(path, session, agent_id):
-    """The entries of the judge's own transcript so far, or None when it cannot be read. Opened without following a
-    link, a regular file only, of a size it can hold."""
-    path = transcript_of(path, session, agent_id)
-    if path is None:
+    """The entries of the judge's own transcript so far, or None when it cannot be read. Opened as transcripts.py says,
+    of a size it can hold."""
+    found = transcript_of(path, session, agent_id)
+    fd = TRANSCRIPTS["open_transcript"](*found)[0] if found else None
+    if fd is None:
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > TRANSCRIPT_MAX_BYTES:
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as handle:
+        with os.fdopen(fd, "rb") as handle:
+            if os.fstat(fd).st_size > TRANSCRIPT_MAX_BYTES:
+                return None
             raw = handle.read(TRANSCRIPT_MAX_BYTES + 1)
     except OSError:
         return None
-    finally:
-        os.close(fd)
     entries = []
     for line in raw.decode("utf-8", "replace").split("\n"):
         try:
@@ -160,29 +152,16 @@ def entries_of(path, session, agent_id):
 
 
 def summed(entries):
-    """The four sums of the usage of the assistant messages, or None. Claude Code writes a message once per content
-    block, each line with the message's usage: one usage per message id, the last. Numbers outside 0 to 10^9 are
-    refused. Nothing but these four whole numbers leaves the machine."""
+    """The four sums of the usage of the assistant messages, or None: one usage per message id, the last. Numbers that
+    cannot be true (usage_of) are refused. Nothing but these four whole numbers leaves the machine."""
     usages = {}
     for number, entry in enumerate(entries or ()):
-        message = entry["message"]
-        usage = message.get("usage")
-        if entry.get("type") != "assistant" or not isinstance(usage, dict):
-            continue
-        key = message.get("id") if isinstance(message.get("id"), str) else f"line-{number}"
-        usages[key] = usage
-    if not usages:
+        used = TRANSCRIPTS["usage_of"](entry)
+        if used is not None:
+            usages[used[0] or f"line-{number}"] = used[2]
+    if not usages or None in usages.values():
         return None
-    total = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
-    names = {"input": "input_tokens", "cache_write": "cache_creation_input_tokens",
-             "cache_read": "cache_read_input_tokens", "output": "output_tokens"}
-    for usage in usages.values():
-        for field, name in names.items():
-            value = usage.get(name, 0)
-            if not is_int(value) or not 0 <= value <= USAGE_MAX:
-                return None
-            total[field] += value
-    return total
+    return dict(zip(("input", "cache_write", "cache_read", "output"), map(sum, zip(*usages.values()))))
 
 
 def judge_tokens(path, session, agent_id):
@@ -219,29 +198,10 @@ def check_recorded(entries):
     return recorded
 
 
-def has_said(entries, reply):
-    """Whether the last text of the transcript is the end of the agent's last reply."""
-    for entry in reversed(entries or ()):
-        content = entry["message"].get("content")
-        if entry.get("type") != "assistant" or not isinstance(content, list):
-            continue
-        texts = [b["text"].strip() for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
-        if texts and texts[-1]:
-            return reply.strip().endswith(texts[-1])
-    return False
-
-
 def final_tokens(path, session, agent_id, agent_type, reply=None):
-    """What a stopped judge or simulation agent used, to its last reply, or None. Claude Code writes the transcript a
-    little after the conversation, so it is read again until it holds `reply`, the last message the hook was given
-    (compared here, never sent), REPLY_SECONDS at most; then what is there counts. A judge that recorded no check has none
-    to send: Ergana would write them on the session's last check, another judge's."""
-    entries = entries_of(path, session, agent_id)
-    until = time.monotonic() + REPLY_SECONDS
-    while entries is not None and isinstance(reply, str) and reply.strip() and not has_said(entries, reply) \
-            and time.monotonic() < until:
-        time.sleep(0.1)
-        entries = entries_of(path, session, agent_id)
+    """What a stopped judge or simulation agent used, to its last reply (at_last_reply), or None. A judge that recorded
+    no check has none to send: Ergana would write them on the session's last check, another judge's."""
+    entries = TRANSCRIPTS["at_last_reply"](lambda: entries_of(path, session, agent_id), reply)
     if agent_type == "ergana:check" and not check_recorded(entries):
         return None
     return summed(entries)
