@@ -514,7 +514,8 @@ def takes(tool, sid, cwd):
     background for the next call, and send none now."""
     if not (data() and isinstance(sid, str) and ID.fullmatch(sid) and isinstance(cwd, str)):
         return False
-    kept = load("server-fields.py")["read_cache"](os.path.join(data(), "server-fields.json"), time.time())
+    answers = load("server-fields.py")
+    kept = answers["read_cache"](answers["cache_path"](data()), time.time())
     if kept is None:
         ask_later(sid, cwd)
     return "checkouts" in ((kept or {}).get(tool) or [])

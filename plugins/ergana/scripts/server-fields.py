@@ -5,7 +5,8 @@ Ergana refuses a field it does not know, and the plugin adds some only for a new
 existing_code, record_check's tokens, from 0.37.0; session_agent's tokens, from 0.49.0;
 report_session_tokens' minutes, from 0.50.0). The plugin has no server version to compare: it asks Ergana's own tool
 list (ergana-hook.py tools_list: the tools' schemas, nothing sent) and keeps the answer in the data folder
-(server-fields.json, 0600): an hour when it answered, five minutes when it did not. An answer that cannot be read means
+(server-fields-<the plugin's version>.json, 0600: sessions of several versions run at once, and each version looks for its
+own fields only, so the answer of one says nothing to another): an hour when it answered, five minutes when it did not. An answer that cannot be read means
 no new field: the check runs as it did before.
 
     python3 -I server-fields.py <session id> <cwd>        prints {"begin_check": [...], "record_check": [...]}
@@ -22,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KEEP_SECONDS = 3600
 RETRY_SECONDS = 300
 CALL_SECONDS = 12
+STALE_SECONDS = 7 * 86400
 
 
 def read_cache(path, now):
@@ -36,6 +38,24 @@ def read_cache(path, now):
     if now - at > (KEEP_SECONDS if ok else RETRY_SECONDS) or at > now + 60:
         return None
     return {k: v for k, v in fields.items() if isinstance(k, str) and isinstance(v, list)}
+
+
+def cache_path(data):
+    """Where this version of the plugin keeps Ergana's answer."""
+    try:
+        with open(os.path.join(HERE, "..", ".claude-plugin", "plugin.json"), encoding="utf-8") as handle:
+            version = json.load(handle)["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        version = "unknown"
+    return os.path.join(data, "server-fields-%s.json" % version)
+
+
+def drop_old(data, now):
+    """Deletes the answers that no session refreshed for a week: their version is gone."""
+    for name in os.listdir(data):
+        path = os.path.join(data, name)
+        if name.startswith("server-fields") and now - os.lstat(path).st_mtime > STALE_SECONDS:
+            os.remove(path)
 
 
 def ask(session, cwd):
@@ -57,7 +77,7 @@ def ask(session, cwd):
 def fields(data, session, cwd, now=None, asker=ask):
     """{tool: [new fields it lists]}, from the cache or from Ergana; {} when it cannot be known."""
     now = time.time() if now is None else now
-    path = os.path.join(data, "server-fields.json") if data else None
+    path = cache_path(data) if data else None
     if path:
         cached = read_cache(path, now)
         if cached is not None:
@@ -70,6 +90,7 @@ def fields(data, session, cwd, now=None, asker=ask):
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump({"at": now, "ok": listed is not None, "fields": listed or {}}, handle)
             os.replace(path + ".tmp", path)
+            drop_old(data, now)
         except OSError:
             pass
     return listed or {}

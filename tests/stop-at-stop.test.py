@@ -18,6 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import fields_file  # noqa: E402
 import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
@@ -193,7 +194,7 @@ def settled(cwd):
 settled(clone)
 reset()
 srv.calls.clear()
-with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+with open(os.path.join(DATA, fields_file.NAME), "w") as f:
     json.dump({"at": time.time(), "ok": True, "fields": {"check_done": ["checkouts"]}}, f)
 os.makedirs(os.path.join(DATA, "own"))
 with open(os.path.join(DATA, "own", "s1"), "w") as f:
@@ -286,7 +287,7 @@ def bash(command, background=False, meanwhile=None):
 def session():
     reset()
     srv.calls.clear()
-    with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+    with open(os.path.join(DATA, fields_file.NAME), "w") as f:
         json.dump({"at": time.time(), "ok": True, "fields": {"check_done": ["checkouts"]}}, f)
     own("start", source="startup")
 
@@ -422,7 +423,7 @@ quiet("a check of it is running")
 sent("record_check")
 quiet("this state was checked")
 sent(None)
-with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+with open(os.path.join(DATA, fields_file.NAME), "w") as f:
     json.dump({"at": time.time(), "ok": True, "fields": {"check_done": []}}, f)
 quiet("an Ergana that takes no list")
 sent(None)

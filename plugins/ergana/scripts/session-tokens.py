@@ -507,7 +507,10 @@ def run(mode, hook, data, projects, own):
 
     @functools.lru_cache(maxsize=None)
     def takes():
-        return "minutes" in load("server-fields.py")["fields"](data, session, folder).get("report_session_tokens", ())
+        if "minutes" in load("server-fields.py")["fields"](data, session, folder).get("report_session_tokens", ()):
+            return True
+        log("nothing sent: Ergana did not say that it takes the counts")
+        return False
 
     TRANSCRIPTS["at_last_reply"](lambda: last_entries(projects, own), hook.get("last_assistant_message"))
     db = open_store(data)

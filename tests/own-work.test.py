@@ -16,6 +16,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+import fields_file  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "ergana", "scripts", "own-work.py")
 TMP = os.path.realpath(tempfile.mkdtemp())
@@ -86,7 +87,7 @@ def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=Non
 
 
 def fields(listed):
-    with open(os.path.join(DATA, "server-fields.json"), "w") as f:
+    with open(os.path.join(DATA, fields_file.NAME), "w") as f:
         json.dump({"at": time.time(), "ok": True, "fields": listed}, f)
 
 
@@ -654,7 +655,7 @@ check("the given fingerprint is the own checkout's", found[0].get("fingerprint")
 # Only an Ergana that takes the field gets the list; none known: none sent.
 fields({"check_done": [], "begin_check": ["existing_code"]})
 check("an older Ergana gets no list", listed() is None)
-os.remove(os.path.join(DATA, "server-fields.json"))
+os.remove(os.path.join(DATA, fields_file.NAME))
 check("no answer kept from Ergana: no list", listed() is None)
 check("outside a checkout: no list", listed(cwd=outside) is None)
 

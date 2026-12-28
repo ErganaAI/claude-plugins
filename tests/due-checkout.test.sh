@@ -8,6 +8,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 scripts="$here/plugins/ergana/scripts"
 fp="$scripts/fingerprint.sh"
 tmp=$(cd "$(mktemp -d)" && pwd -P)
+fields_file=$(python3 "$here/tests/fields_file.py")
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -125,7 +126,7 @@ has another-sessions-name-ignored "$(pre begin_check '{"x":1}')" '"path":"stands
 # seen changing that is left to check, else the folder itself (server#3737)
 origin="$tmp/origin" hub="$tmp/hub"
 git init -q -b main "$origin" && git -C "$origin" commit -q --allow-empty -m init && git clone -q "$origin" "$hub"
-printf '{"at":%s,"ok":true,"fields":{"check_done":["checkouts"],"begin_check":["checkouts"]}}' "$(date +%s)" >"$tmp/data/server-fields.json"
+printf '{"at":%s,"ok":true,"fields":{"check_done":["checkouts"],"begin_check":["checkouts"]}}' "$(date +%s)" >"$tmp/data/$fields_file"
 work() {
   git -C "$hub" worktree add -q -b "$1" "$tmp/$1" HEAD && echo 'x = 1' >"$tmp/$1/$1.py" &&
     git -C "$tmp/$1" add . && git -C "$tmp/$1" commit -q -m "$1"

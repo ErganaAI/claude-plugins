@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.52.0 (2026-12-28)
+
+- The tokens a change used now reach Ergana even while an older session is still open on the same computer. Before, it could block every count. Nothing counted since 0.50.0 is lost.
+- When nothing is sent because Ergana did not say that it takes the counts, `session-proof.log` now says so.
+
 ## 0.51.0 (2026-12-28)
 
 - SQL checks now show a finding inside a SQL function on its own line, and tell the statements your push changes from the older ones around them.

@@ -14,6 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 sys.dont_write_bytecode = True
+import fields_file  # noqa: E402
 import loopback  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "ergana", "scripts")
@@ -111,7 +112,7 @@ def record(typed=None, transcript=main_transcript, agent="J1"):
 
 def forget_fields():
     try:
-        os.remove(os.path.join(DATA, "server-fields.json"))
+        os.remove(os.path.join(DATA, fields_file.NAME))
     except OSError:
         pass
 
