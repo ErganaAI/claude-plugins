@@ -313,7 +313,7 @@ export CLAUDE_PLUGIN_DATA="$tmp/data"
 # the plugin's own tool; the plugin's own call is untouched by it (0.25.7).
 copy() {
   printf '{"session_id":"s1","cwd":"%s","agent_type":"%s","tool_name":"mcp__claude_ai_%s__%s","tool_input":{"session_id":"x"}}' \
-    "$repo" "${3-}" "$1" "$2" | sh "$script"
+    "$repo" "${3-}" "$1" "$2" | sh "$script" connector
 }
 for t in report_step open_change check_done; do
   out=$(copy Ergana "$t")
@@ -324,6 +324,16 @@ for t in begin_simulation record_simulation; do
   has "connector-$t-denied" "$(copy Ergana "$t" ergana:simulate)" '"permissionDecision":"deny"'
 done
 has connector-other-name-denied "$(copy Ergana_AI begin_check ergana:check)" 'mcp__claude_ai_Ergana_AI__begin_check is a Claude.ai'
+# Every other tool too, except in Claude Code on the web, where the plugin cannot sign in.
+has connector-record-idea-denied "$(copy Ergana record_idea)" 'Call mcp__plugin_ergana_ergana__record_idea instead'
+has connector-says-login "$(copy Ergana record_idea)" 'run /ergana:login inside the repository'
+expect connector-on-the-web-passes "$(CLAUDE_CODE_REMOTE=true copy Ergana find_decisions)" ''
+has connector-on-the-web-report-step-denied "$(CLAUDE_CODE_REMOTE=true copy Ergana report_step)" '"permissionDecision":"deny"'
+# Refused within the hook's 10 seconds whatever the call's size.
+start=$(date +%s)
+out=$(awk 'BEGIN { printf "{\"session_id\":\"s1\",\"tool_name\":\"mcp__claude_ai_Ergana__record_idea\",\"tool_input\":{\"title\":\""; for (i = 0; i < 300000; i++) printf "é"; printf "\"}}" }' | sh "$script" connector)
+has connector-large-denied "$out" '"permissionDecision":"deny"'
+[ $(($(date +%s) - start)) -lt 5 ] && echo "ok   connector-large-in-time" || { echo "FAIL connector-large-in-time"; failed=1; }
 out=$(printf '{"session_id":"s1","cwd":"%s","tool_name":"mcp__plugin_ergana_ergana__report_step","tool_input":{"session_id":"x"}}' "$repo" | sh "$script")
 has plugin-report-step-kept "$out" '"updatedInput":{"session_id":"s1"}'
 exit $failed
