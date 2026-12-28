@@ -31,8 +31,10 @@ def check(name, cond, detail=""):
         failed.append(name)
 
 
-NEW = {"begin_check": ["session_id", "existing_code", "files"], "record_check": ["session_id", "tokens", "verdicts"]}
-OLD = {"begin_check": ["session_id", "files"], "record_check": ["session_id", "verdicts"]}
+NEW = {"begin_check": ["session_id", "existing_code", "files"], "record_check": ["session_id", "tokens", "verdicts"],
+       "report_session_tokens": ["session_id", "total", "minutes"]}
+OLD = {"begin_check": ["session_id", "files"], "record_check": ["session_id", "verdicts"],
+       "report_session_tokens": ["session_id", "total"]}
 
 
 class Fake:
@@ -93,7 +95,8 @@ def forget():
 
 
 got = fields()
-check("new-server: the fields it lists", got == {"begin_check": ["existing_code"], "record_check": ["tokens"]}, got)
+check("new-server: the fields it lists", got == {"begin_check": ["existing_code"], "record_check": ["tokens"],
+                                              "report_session_tokens": ["minutes"]}, got)
 check("new-server: one tools/list call, no tool called", [c["method"] for c in srv.calls] == ["tools/list"], srv.calls)
 fields()
 check("new-server: the answer is kept", len(srv.calls) == 1, len(srv.calls))
@@ -103,7 +106,7 @@ check("cache file is private", mode == 0o600, oct(mode))
 forget()
 srv.props = OLD
 got = fields()
-check("old-server: no new field", got == {"begin_check": [], "record_check": []}, got)
+check("old-server: no new field", got == {"begin_check": [], "record_check": [], "report_session_tokens": []}, got)
 
 forget()
 srv.status = 500

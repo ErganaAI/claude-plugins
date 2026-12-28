@@ -8,6 +8,12 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 - A push now says when a check left a hidden file unread, or SQL in an `sql` template that PostgreSQL refuses. Before, both passed without a word.
 - A file full of comment openings no longer slows the push: it is left unread, and the push says so.
 
+## 0.50.0 (2026-12-28)
+
+- Ergana can now show the tokens a change used. The plugin counts them on your computer as you work, in the background, and never makes you wait.
+- Only numbers, times, and session and agent ids are sent, never your words, code or file names, and only to a company workspace that has turned this on.
+- The README says what is sent, what is not counted and which sessions can be missed.
+
 ## 0.49.0 (2026-12-27)
 
 - The tokens Ergana shows for a rules check and for a pattern's trial now count the helper agent's last replies, which were left out.
