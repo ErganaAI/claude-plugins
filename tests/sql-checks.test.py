@@ -395,6 +395,9 @@ SLOW = [
     # what PostgreSQL's lexer reads again at each opening is refused, so said unread
     ("160,000 comment openings", "/*" * 160000, TOGETHER, (2, 0)),
     ("80,000 empty comments", "/**/" * 80000 + "SELECT 1;\n", TOGETHER, (2, 0)),
+    ("320,000 escaped comment openings in a PL/pgSQL body", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS E'"
+     + "\\057*" * 320000 + "*/BEGIN END';\n", TOGETHER, (0, 0)),
+    ("a run of 4,500,000 plus signs", "SELECT " + "+" * 4500000 + "1;\n", TOGETHER, (2, 0)),
     ("5,000 pieces joined", DO % ("  EXECUTE %s;\n" % " || ".join(["'SELECT nextval(''s'') '"] + ["' '"] * 5000)), NEXTVAL_12, (1, 1))]
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     for (label, _text, _rule, want), got in zip(SLOW, pool.map(lambda c: timed(c[1], c[2]), SLOW)):
@@ -1008,10 +1011,30 @@ TAGGED = "db.query('select 1');\nconst q = %s;\n"
 for label, text, want in (("a tagged statement PostgreSQL refuses", "sql`%s`" % MYSQL, ("passed", [], True, 0)),
                           ("a $queryRaw one, with an interpolation", "db.$queryRaw`%s, x=${y}`" % MYSQL, ("passed", [], True, 0)),
                           ("not a plain string: it may be prose", "'%s'" % MYSQL, ("passed", [], False, 0)),
-                          ("not a tagged fragment", "sql`WHERE a = ${b}`", ("passed", [], False, 1))):
+                          ("a tagged one after a line comment", "sql`-- users\n%s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a tagged one after a comment", "sql`/* users */ %s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a tagged one in parentheses", "sql`(SELECT 1 LIMIT 1, 2)`", ("passed", [], True, 0)),
+                          ("a tagged EXPLAIN", "sql`EXPLAIN SELECT * FROM t LIMIT 1, 2`", ("passed", [], True, 0)),
+                          ("a tagged REPLACE", "sql`REPLACE INTO t VALUES (1)`", ("passed", [], True, 0)),
+                          ("not a tagged fragment", "sql`WHERE a = ${b}`", ("passed", [], False, 1)),
+                          ("not a fragment after a comment", "sql`/* mine */ WHERE a = ${b}`", ("passed", [], False, 1)),
+                          ("not a subquery's value", "sql`(SELECT count(*) FROM u)::int AS n`", ("passed", [], False, 1)),
+                          ("not a call", "sql`replace(${a}, 'x', 'y') AS b`", ("passed", [], False, 1)),
+                          ("not a column's order", "sql`comment DESC`", ("passed", [], False, 1))):
     for number in (9, 12):
         got = pushed({"db/a.ts": TAGGED % text}, dict(code_rule([".ts"], TABLES["report"]["node"]), engine=number))
         check("unread, engine %d: %s" % (number, label), got == want, got)
+got = pushed({"db/a.ts": "const q = sql`-- users\n%s`;\n" % MYSQL}, code_rule([".ts"], TABLES["report"]["node"]))
+check("unread: a file whose only SQL is a tagged statement after a comment", got == ("passed", [], True, 0), got)
+got = pushed({"db/a.ts": "const q = sql<T>`-- users\nCREATE TABLE t (a int)`;\n"}, code_rule([".ts"], TABLES["report"]["node"]))
+check("code strings: a tagged statement after a comment is read, alone in its file", got[:3] == ("failed", [("db/a.ts", 2)], False), got)
+
+# a statement with no location of its own ends where the next one of its function body starts
+DROPS_SQL = "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$\nDROP TABLE x;\nDROP TABLE %s;\n$$;\n"
+out, by = results(repo(dict(DB, **{"db/a.sql": DROPS_SQL % "y"}), {"db/a.sql": DROPS_SQL % "y2"}), [pattern(sql(N("DropStmt")), "r")], lines=True)
+r = by.get("r", {})
+check("quoted body lines: an untouched statement before the changed one is an older finding",
+      lines(r) == [("db/a.sql", 3)] and r.get("older_count") == 1, out)
 
 BAD_PLPGSQL = plpgsql_fn("v int", "missing := 1; EXECUTE 'x';", "bad")
 BAD_SQL = "CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$ SELEC 1 $$;\n"

@@ -128,9 +128,10 @@ function withText(text, call, again = true) {
 }
 
 // Whether PostgreSQL's lexer would take a time that grows with the square of the text: at each /* it reads again the
-// whole run of operator characters it is in. 1e8 characters read again take about 0.2 s.
+// whole run of operator characters it is in, and at each + too, an operator that ends with one being cut to its first
+// character. 1e8 characters read again take about 0.2 s.
 const rescans = (text) => (text.match(/[~!@#^&|`?+\-*/%<>=]{2,}/g) || [])
-  .reduce((cost, run) => cost + run.length * (run.split("/*").length - 1), 0) > 1e8;
+  .reduce((cost, run) => cost + run.length * (run.match(/\/\*|\+/g) || []).length, 0) > 1e8;
 
 // The statements of an SQL text, or null when PostgreSQL's grammar refuses it; `again` as in withText(). A text left
 // unread for its time marks the file, so that it never counts as checked.
@@ -253,9 +254,8 @@ function codeFacts(text, real) {
   for (const parts of literals) {
     const one = literal(parts);
     if (!one) {
-      const statement = STATEMENT.test(built(parts, false, false).text);
-      partial ||= statement;
-      textUnread ||= statement && Boolean(parts.tagged); // not prose, so said unread; a fragment (WHERE ...) is no statement
+      partial ||= STATEMENT.test(built(parts, false, false).text);
+      textUnread ||= Boolean(parts.tagged) && refusedStatement(parts); // not prose, so said unread
       continue;
     }
     for (const raw of one.roots) found.roots.push(raw);
@@ -263,6 +263,22 @@ function codeFacts(text, real) {
     for (const [raw, n] of one.ends) found.ends.set(raw, n);
   }
   return found;
+}
+
+// The other words a statement of PostgreSQL or another dialect starts with; each may also name a column or a function.
+const OTHER_STATEMENT = /^(select|with|insert|update|delete|analyze|begin|call|cluster|comment|copy|declare|describe|exec|execute|explain|import|lock|optimize|pragma|prepare|refresh|reindex|rename|replace|show|start|use|vacuum)\b(?!\s+as\b)/i;
+
+// Whether a tagged template the parser refuses is a statement, not a fragment of one: it starts like one after its
+// comments, or, in parentheses or by a word that may be a name, and is no expression, alias or sort key either.
+function refusedStatement(parts) {
+  const bytes = Buffer.from(built(parts, false, false).text, "utf8");
+  let at = skipBlank(bytes, 0);
+  const text = bytes.toString("utf8", at);
+  if (STATEMENT.test(text)) return true;
+  while (bytes[at] === 40) at = skipBlank(bytes, at + 1);
+  const after = (words) => literal([{ text: words, line: 1 }, ...parts]);
+  return OTHER_STATEMENT.test(bytes.toString("utf8", at)) && !after("SELECT 1 ORDER BY ")
+    && !(/^(\w+\s*)?\(/.test(text) && after("SELECT "));
 }
 
 const HOLE_AFTER = /(?:\.|\b(?:from|join|into|update|table|schema))\s*$/i;
@@ -527,6 +543,7 @@ function readBody(raw, unit, toFile, lines, lineAt, depth) {
   const body = { language, quote, parsed: false, stmts: [] };
   obj.body = { Body: body };
   if (!BODY_LANGUAGES.has(language)) return;
+  if (rescans(source)) return false; // an escape may write what the statement's own text did not show
   if (depth >= MAX_BODY_DEPTH) return false;
   const from = raw.stmt_location || 0;
   const whole = unit.subarray(from, raw.stmt_len ? from + raw.stmt_len : unit.length);
@@ -1070,7 +1087,7 @@ function lastLine(f, obj, raw) {
   for (const [, o] of nodes(obj, true)) if (f.lines.has(o)) last = Math.max(last, f.lines.get(o));
   if (!f.starts.has(raw)) {
     const found = new Set();
-    for (const [, o] of nodes(raw.stmt, true)) if (f.lines.has(o)) found.add(f.lines.get(o));
+    for (const [, o] of nodes(raw.stmt, true)) if (f.lines.has(o) || homes.has(o)) found.add(f.lines.get(o) || homes.get(o));
     f.starts.set(raw, [...found].sort((a, b) => a - b));
   }
   const next = f.starts.get(raw).find((n) => n > last);

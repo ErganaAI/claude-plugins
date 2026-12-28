@@ -586,6 +586,17 @@ p = push(top5, {"before_edit": json.dumps({"systemMessage": "Ergana › update",
 out = json.loads(p.stdout)
 check("the server's warning joins the system message, the push is allowed", "time limit reached" in out.get("systemMessage", "")
       and "Ergana › update" in out["systemMessage"] and "hookSpecificOutput" not in out, p.stdout)
+# the line of the note `unparsed` is true of a dotfile no engine reads, whatever the rule's language
+top_dot = gate_repo()
+commit(top_dot, {"web/.storybook/preview.tsx": "useX()\n"})
+DOT_WIRE = {"pack": "nextjs", "check_id": "hook", "kind": "pattern", "engine": 1, "result": "exit_code", "folders": ["web"], "rule": {
+    "engine": 1, "language": "js", "files": {"extensions": [".tsx"]}, "report": {"node": {"call": {"callee": {"equals": "useX"}}}}}}
+for lang, said in (("en_US.UTF-8", "hidden files"), ("fr_FR.UTF-8", "fichiers cachés")):
+    p = push(top_dot, {"before_edit": json.dumps({"pack_checks": [DOT_WIRE]}), "report_pack_checks": json.dumps({"decision": "allow"})},
+             env={"LANG": lang, "LC_ALL": lang})
+    out = json.loads(p.stdout or "{}")
+    check("a pushed dotfile of a JS rule: the line names hidden files, not PostgreSQL (%s)" % lang[:2],
+          said in out.get("systemMessage", "") and "PostgreSQL" not in out["systemMessage"], (p.stdout, p.stderr))
 bad_wire = dict(CHECK_WIRE, args=["--fix"])
 p = push(top5, {"before_edit": json.dumps({"pack_checks": [bad_wire]})}, env=failing)
 check("a check with an argument prints the could-not-run line and runs nothing", calls() == [] and "could not run" in p.stdout
