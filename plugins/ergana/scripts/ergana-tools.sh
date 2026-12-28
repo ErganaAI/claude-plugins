@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ergana's own tools, called by an agent, carry what code knows rather than what the agent typed:
 # - before_edit, session_state, session_agent, subagent_stop, report_pack_checks, report_pack_tools, answer_pack_install,
-#   report_repo_checks and report_repo_setup are for the plugin's hooks only (a
+#   report_repo_checks, report_repo_setup and report_session_tokens are for the plugin's hooks only (a
 #   hook's own call does not pass through PreToolUse), so an agent's direct call is denied;
 # - report_step, next_step, record_step, report, open_change, report_change and abandon_change called inside
 #   a subagent carry that subagent's agent_id (the hook's own field), whatever the agent typed, so
@@ -69,7 +69,7 @@ if [ "${1:-}" = connector ]; then
     sed -E 's/^"tool_name":"mcp__(.*)__([A-Za-z0-9_-]+)"$/\1 \2/')
   if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then
     case ${copy#* } in
-      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
+      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | report_session_tokens | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
       *) exit 0 ;;
     esac
   fi
@@ -100,7 +100,7 @@ top=$(printf '%s\n' "$split" | sed -n 3p)
 [ -n "$outer" ] || outer=$input
 tool=$(printf '%s' "$outer" | sed -n 's/.*[{,]"tool_name":"mcp__plugin_ergana_ergana__\([a-z_]*\)".*/\1/p')
 case $tool in
-  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | session_process)
+  before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | report_session_tokens | session_process)
     deny "Ergana's $tool is called by Ergana's hooks only, never directly." ;;
   check_done)
     printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"[^"]' &&
@@ -154,7 +154,7 @@ plugin_settings propose_run_idea publish_release_notes publish_widget raise_path
 record_decision record_demo record_finding record_idea record_issue record_metric_reading
 record_pattern_exception record_people_item record_plan record_signal record_step remove_dashboard
 remove_plan_source remove_widget repo_tracking_guide report report_change report_idea_job report_people_item
-report_run report_session_tokens report_step report_strategy rescore_ideas resend_invitation review_guide
+report_run report_step report_strategy rescore_ideas resend_invitation review_guide
 review_idea save_dashboard search_slack send_widget_figures set_aha_ideation set_aha_mapping set_area
 set_area_epic set_area_paths set_cover set_domain_join set_github_account set_idea_prediction set_impeccable
 set_map set_metric_source set_objective set_person_access set_person_roles set_project set_role

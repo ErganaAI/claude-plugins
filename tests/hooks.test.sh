@@ -154,7 +154,7 @@ tools = ["begin_check", "record_check", "check_done", "before_edit", "session_st
          "report_step", "next_step", "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages",
          "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks",
          "begin_simulation", "record_simulation", "begin_simulation_x",
-         "session_process"]
+         "session_process", "report_session_tokens"]
 entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
 bad = []
 for tool in tools:
@@ -172,7 +172,8 @@ copies = [g for g in entries if re.search(g["matcher"], "mcp__claude_ai_Ergana__
 prepared = ["begin_check", "record_check", "check_done", "before_edit", "session_state", "session_agent",
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
             "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process",
-            "report_repo_checks", "report_repo_setup", "answer_repo_checks", "begin_simulation", "record_simulation"]
+            "report_repo_checks", "report_repo_setup", "answer_repo_checks", "begin_simulation", "record_simulation",
+            "report_session_tokens"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
 elif not copies[0]["hooks"][0]["command"].endswith("/scripts/ergana-tools.sh connector"):
@@ -307,6 +308,109 @@ if not re.search(r'session-proof\.py" resend >/dev/null 2>&1 &', open(sys.argv[2
 if bad:
     sys.exit("FAIL " + "; ".join(bad))
 print("ok   the proof's hooks: async start, end, re-send at the end of a turn")
+PY
+[ $? -eq 0 ] || failed=1
+# The tokens' count (session-tokens.py): each of the three hooks, run as Claude Code runs it, returns while the process it
+# started still waits for Ergana's answer, and that process ends its work once the hook's own processes are killed.
+(cd "$here/tests" && python3 - "$here/plugins/ergana") <<'PY'
+import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.getcwd())
+import loopback
+hooks = json.load(open(os.path.join(sys.argv[1], "hooks", "hooks.json")))["hooks"]
+found = {(event, g.get("matcher")): h for event, groups in hooks.items() for g in groups for h in g["hooks"]
+         if "session-tokens.py" in h["command"]}
+run = 'python3 -I "${CLAUDE_PLUGIN_ROOT}"/scripts/session-tokens.py %s --detached'
+START = "^(startup|resume|clear|fork)$"
+bad = []
+if {k: (h["command"], h.get("timeout"), h.get("async")) for k, h in found.items()} != {
+        ("SessionStart", START): (run % "start", 5, None), ("Stop", None): (run % "count", 5, None),
+        ("SessionEnd", None): (run % "count", 5, None)}:
+    bad.append(f"the three hooks: {found}")
+if [s for s in ("startup", "resume", "clear", "fork", "compact") if re.search(START, s)] != ["startup", "resume", "clear", "fork"]:
+    bad.append("SessionStart: every start but a compaction")
+tmp = os.path.realpath(tempfile.mkdtemp())
+root = os.path.join(tmp, "plugin")  # a name of its own in the process list
+os.symlink(sys.argv[1], root)
+asked, answer, sent = threading.Event(), threading.Event(), []
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body["method"] == "tools/list":
+            result = {"tools": [{"name": "report_session_tokens", "inputSchema": {"properties": {"minutes": {}}}}]}
+        else:
+            asked.set()
+            answer.wait(12)
+            sent.append(body["params"]["arguments"]["minutes"])
+            result = {"content": [], "structuredContent": {"ok": True, "stored": True}}
+        data = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+httpd = loopback.Server(("127.0.0.1", 0), H)
+httpd.daemon_threads = True
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+origin = "http://127.0.0.1:%d" % httpd.server_address[1]
+
+
+def processes():
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if root + "/scripts/session-tokens.py" in line]
+
+
+for (event, _), h in sorted(found.items(), key=str):
+    top = tempfile.mkdtemp(dir=tmp)
+    repo, home, projects = (os.path.join(top, n) for n in ("repo", "home", "projects/-a"))
+    cfg = os.path.join(home, ".config", "ergana", origin.split("//")[1].replace(":", "_"))
+    for folder in (repo, cfg, projects):
+        os.makedirs(folder, mode=0o700)
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    open(os.path.join(repo, ".ergana"), "w").write("workspace = acme\n")
+    json.dump({"access": "T", "refresh": "R", "expires_at": int(time.time()) + 3600, "origin": origin},
+              open(os.path.join(cfg, "acme"), "w"))
+    when = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 600))
+    transcript = os.path.join(projects, "s1.jsonl")
+    open(transcript, "w").write(json.dumps({"type": "assistant", "sessionId": "s1", "timestamp": when,
+                                            "message": {"id": "m1", "usage": {"output_tokens": 5}}}) + "\n")
+    env = {"PATH": os.environ["PATH"], "HOME": home, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0", "ERGANA_ORIGIN": origin,
+           "CLAUDE_PLUGIN_ROOT": root, "CLAUDE_PLUGIN_DATA": os.path.join(top, "data"), "CLAUDE_PROJECT_DIR": repo}
+    asked.clear(), answer.clear(), sent.clear()
+    given = json.dumps({"session_id": "s1", "transcript_path": transcript, "cwd": repo, "hook_event_name": event})
+    began = time.monotonic()
+    p = subprocess.Popen(["sh", "-c", h["command"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=env, start_new_session=True)
+    out = p.communicate(given, timeout=60)  # returns once its output is closed too, as Claude Code waits
+    took = time.monotonic() - began
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if p.returncode or out != ("", ""):
+        bad.append(f"{event}: exit {p.returncode}, {out}")
+    if not asked.wait(30) or not processes():
+        bad.append(f"{event}: the process does not outlive its hook")
+    if sent:
+        bad.append(f"{event}: the hook waited for the answer")
+    answer.set()
+    until = time.monotonic() + 60
+    while processes() and time.monotonic() < until:
+        time.sleep(0.1)
+    if processes() or [len(m) for m in sent] != [0, 1]:
+        bad.append(f"{event}: not sent to the end: {sent}, {processes()}")
+    print(f"     {event}: the hook returned after {took * 1000:.0f} ms")
+shutil.rmtree(tmp, ignore_errors=True)
+if bad:
+    sys.exit("FAIL " + "; ".join(bad))
+print("ok   the tokens' three hooks return while the count goes on, and it outlives them")
 PY
 [ $? -eq 0 ] || failed=1
 # ergana-tools.sh fills a session_id the agent left out, for the tools that require one only: the server refuses

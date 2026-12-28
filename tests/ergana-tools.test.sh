@@ -172,8 +172,9 @@ done
 has subagent-stop-denied "$(call subagent_stop "")" "Ergana's subagent_stop is called by Ergana's hooks only, never directly."
 # The rule packs' tools are the hooks' own too (0.25.0): the checks of a push, the session-start probe, the install answer.
 # The repository checks' two reports too; answer_repo_checks is the agent's to call.
-# session_process too (lifecycle L1): session-proof.py's call, at a session's start and end of turn.
-for tool in report_pack_checks report_pack_tools answer_pack_install report_repo_checks report_repo_setup session_process; do
+# session_process too (lifecycle L1): session-proof.py's call, at a session's start and end of turn; and
+# report_session_tokens: session-tokens.py's.
+for tool in report_pack_checks report_pack_tools answer_pack_install report_repo_checks report_repo_setup session_process report_session_tokens; do
   has "$tool-denied" "$(call $tool "")" "Ergana's $tool is called by Ergana's hooks only, never directly."
 done
 git -C "$repo" checkout -q -b feat/login
@@ -315,7 +316,7 @@ copy() {
   printf '{"session_id":"s1","cwd":"%s","agent_type":"%s","tool_name":"mcp__claude_ai_%s__%s","tool_input":{"session_id":"x"}}' \
     "$repo" "${3-}" "$1" "$2" | sh "$script" connector
 }
-for t in report_step open_change check_done; do
+for t in report_step open_change check_done report_session_tokens; do
   out=$(copy Ergana "$t")
   has "connector-$t-denied" "$out" '"permissionDecision":"deny"'
   has "connector-$t-names-the-plugins" "$out" "Call mcp__plugin_ergana_ergana__$t instead: mcp__claude_ai_Ergana__$t is a Claude.ai connector's copy"
@@ -328,6 +329,7 @@ has connector-other-name-denied "$(copy Ergana_AI begin_check ergana:check)" 'mc
 has connector-record-idea-denied "$(copy Ergana record_idea)" 'Call mcp__plugin_ergana_ergana__record_idea instead'
 has connector-says-login "$(copy Ergana record_idea)" 'run /ergana:login inside the repository'
 expect connector-on-the-web-passes "$(CLAUDE_CODE_REMOTE=true copy Ergana find_decisions)" ''
+has connector-on-the-web-tokens-denied "$(CLAUDE_CODE_REMOTE=true copy Ergana report_session_tokens)" '"permissionDecision":"deny"'
 has connector-on-the-web-report-step-denied "$(CLAUDE_CODE_REMOTE=true copy Ergana report_step)" '"permissionDecision":"deny"'
 # Refused within the hook's 10 seconds whatever the call's size.
 start=$(date +%s)

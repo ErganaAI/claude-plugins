@@ -801,6 +801,21 @@ def host_slugs(host):
     return slugs
 
 
+def workspace_of(start):
+    """The workspace of the folder `start` as the MCP headers helper names it, signed in or not: its .ergana's, else the
+    origin's one workspace on this machine; None when there is none, several, or a .ergana that names none. No network,
+    no secret. A git that cannot answer is a Fail: nobody knows then."""
+    repository(start)
+    path, _ = find_ergana(start)
+    if path:
+        try:
+            return read_slug(path)
+        except Fail:
+            return None
+    slugs = host_slugs(host_of(origin()))
+    return slugs[0] if len(slugs) == 1 else None
+
+
 def cmd_only(args):
     """Print the origin's one workspace from the index (no network); exit 3 when there are 0 or 2+."""
     if args:
