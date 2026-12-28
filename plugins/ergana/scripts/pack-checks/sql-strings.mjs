@@ -3,7 +3,7 @@
 // Python text, execute*, fetch*, raw and RunSQL; the calls of Go, Java, Kotlin, Ruby, PHP and C# in sql-lexers.mjs) and
 // of constants that start with a capital SQL keyword, for the SQL checks (sql-engine.mjs).
 // A literal is a list of parts: { text, line } (the file line of the part's first character) and { hole: true } for an
-// interpolation. A file is parsed only when a quote, backtick or parenthesis is followed, after any blanks and
+// interpolation; the list of a tagged template, SQL for sure, is `tagged`. A file is parsed only when a quote, backtick or parenthesis is followed, after any blanks and
 // newlines, by an SQL keyword in any case.
 import { Limit, hasExtension } from "./lib/files.mjs";
 import { babel, children, parse as parseJs } from "./js.mjs";
@@ -101,7 +101,7 @@ function jsLiterals(ast, tick) {
     tick();
     let parts = null;
     if (node.type === "TaggedTemplateExpression") {
-      if (JS_TAGS.test(calleeName(node.tag))) parts = jsParts(node.quasi);
+      if (JS_TAGS.test(calleeName(node.tag))) parts = Object.assign(jsParts(node.quasi), { tagged: true });
     } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       if (node.arguments.length && JS_CALLS.test(calleeName(node.callee))) parts = jsParts(node.arguments[0]);
     } else if (node.type === "VariableDeclarator" && node.init) {

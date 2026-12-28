@@ -208,7 +208,7 @@ const readable = (p) => isSql(p) || CODE_FILE.test(p);
 
 let parsed = new Map();
 // Whether the file being read holds SQL the parser refuses: a string that starts like a statement (it may be prose), or,
-// in `bodyUnread`, a function body or, in `textUnread`, the text of an EXECUTE in one.
+// in `bodyUnread`, a function body or, in `textUnread`, the text of an EXECUTE in one or a tagged template's statement.
 let partial = false;
 let bodyUnread = false;
 let textUnread = false;
@@ -253,7 +253,9 @@ function codeFacts(text, real) {
   for (const parts of literals) {
     const one = literal(parts);
     if (!one) {
-      partial ||= STATEMENT.test(built(parts, false, false).text);
+      const statement = STATEMENT.test(built(parts, false, false).text);
+      partial ||= statement;
+      textUnread ||= statement && Boolean(parts.tagged); // not prose, so said unread; a fragment (WHERE ...) is no statement
       continue;
     }
     for (const raw of one.roots) found.roots.push(raw);
@@ -959,7 +961,7 @@ function joins(list, want) {
 let all = null;
 let unread = new Set(); // the files the parser cannot read, pushed or of the folder: an `unless` over the folder cannot tell
 let unreadBodies = new Set(); // the files read but for a function body, pushed or of the folder
-let unreadTexts = new Set(); // the pushed files read but for the text of an EXECUTE
+let unreadTexts = new Set(); // the pushed files read but for the text of an EXECUTE or a tagged template
 let seeks = false; // whether the rule has a join over the folder that an unread text there may turn into a pass
 let pushedCode = [];
 // The real path of every .sql file of the folder (no dot folder, no build folder), in name order.

@@ -993,6 +993,26 @@ for label, node, want in (
 got = pushed({"db/f.sql": "DO $$\nBEGIN\n  CREATE FUNCTION g() RETURNS bigint LANGUAGE sql AS $f$\n    SELECT nextval('s')\n  $f$;\nEND $$;\n"}, NEXTVAL)
 check("body: a function created inside a DO block is read, on its own line", got == ("failed", [("db/f.sql", 4)], False, 1), got)
 
+# a pushed dot file, which no pattern engine reads, and a tagged template PostgreSQL refuses are said unread
+T_SQL, OK_SQL = "CREATE TABLE t (a int);\n", {"db/ok.sql": "SELECT 1;\n"}
+for label, files, rule, want in (
+        ("a dotfile alone", {"db/.init.sql": T_SQL}, TABLES, ("passed", [], True, 0)),
+        ("a dotfile beside a clean file", dict(OK_SQL, **{"db/.init.sql": T_SQL}), TABLES, ("passed", [], True, 1)),
+        ("a dot folder's file beside a finding", {"db/.old/x.sql": T_SQL, "db/t.sql": T_SQL}, TABLES, ("failed", [("db/t.sql", 1)], True, 1)),
+        ("not a dotfile the rule's name leaves out", dict(OK_SQL, **{"db/.init.sql": T_SQL}),
+         sql(TABLES["report"]["node"], name={"equals": "ok.sql"}), ("passed", [], False, 1))):
+    got = pushed(files, rule)
+    check("unread: %s" % label, got == want, got)
+MYSQL = "CREATE TABLE t (a int) ENGINE=InnoDB"
+TAGGED = "db.query('select 1');\nconst q = %s;\n"
+for label, text, want in (("a tagged statement PostgreSQL refuses", "sql`%s`" % MYSQL, ("passed", [], True, 0)),
+                          ("a $queryRaw one, with an interpolation", "db.$queryRaw`%s, x=${y}`" % MYSQL, ("passed", [], True, 0)),
+                          ("not a plain string: it may be prose", "'%s'" % MYSQL, ("passed", [], False, 0)),
+                          ("not a tagged fragment", "sql`WHERE a = ${b}`", ("passed", [], False, 1))):
+    for number in (9, 12):
+        got = pushed({"db/a.ts": TAGGED % text}, dict(code_rule([".ts"], TABLES["report"]["node"]), engine=number))
+        check("unread, engine %d: %s" % (number, label), got == want, got)
+
 BAD_PLPGSQL = plpgsql_fn("v int", "missing := 1; EXECUTE 'x';", "bad")
 BAD_SQL = "CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$ SELEC 1 $$;\n"
 for label, bad in (("PL/pgSQL", BAD_PLPGSQL), ("SQL", BAD_SQL), ("nested", "DO $$ BEGIN\n%s\nEND $$;\n" % BAD_SQL.replace("$$", "$f$"))):
