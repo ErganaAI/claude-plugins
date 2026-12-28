@@ -984,7 +984,12 @@ class FileStoreTest(Base):
                    "except urllib.error.HTTPError as e:\n    r = e\n"
                    "log.write(json.dumps([r.getcode(), dict(r.headers), r.read().decode()]) + '\\n')\n" % target)
         r = self.run_auth(["login", "--workspace", "acme"], cwd=self.repo(), env={"LANG": lang}, timeout=40)
-        status, headers, body = json.loads(open(self.open_log).read().splitlines()[0])
+        # The browser may write what it got after the login has ended.
+        end = time.time() + 20
+        while not (got := open(self.open_log).read() if os.path.exists(self.open_log) else "").endswith("\n"):
+            self.assertLess(time.time(), end, "the browser wrote nothing")
+            time.sleep(0.05)
+        status, headers, body = json.loads(got.splitlines()[0])
         for secret in ("code-", "ACCESS-", "REFRESH-"):
             self.assertNotIn(secret, body)  # neither the authorization code nor a token is shown
         return r, status, headers, body
