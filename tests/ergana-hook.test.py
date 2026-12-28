@@ -505,6 +505,84 @@ shell = {**stopped, "tool_response": {"task_id": "bdjn7bsrd", "task_type": "loca
 n = len(srv.calls)
 p, _ = run(srv.origin, r, STOP, tool="session_agent", hook=shell)
 check("taskstop-shell-nothing", p.returncode == 0 and p.stderr == "" and len(srv.calls) == n, (p.stderr, srv.calls[n:]))
+# S4: a stopped rules check or simulation agent sends what it used to its last reply, to an Ergana that takes it
+ENDED = ["event=stop", "agent_id=.agent_id", "agent_type=.agent_type"]
+end_data = os.path.join(TMP, "end-data")
+projects = os.path.join(TMP, "end-projects")
+os.makedirs(os.path.join(projects, "s1", "subagents"))
+os.makedirs(end_data)
+
+
+def reply(mid, output, *content):
+    return {"type": "assistant", "message": {"id": mid, "content": list(content), "usage": {
+        "input_tokens": 1, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100, "output_tokens": output}}}
+
+
+def answered(text, call="t1", error=None):
+    return {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": call, "content": text, "is_error": error}]}}
+
+
+def ended(kind, *entries, takes=("tokens",), late=(), said=None, transcript=True):
+    path = os.path.join(projects, "s1", "subagents", "agent-J1.jsonl")
+    fields = os.path.join(end_data, "server-fields.json")
+    for old in (path, fields):
+        if os.path.exists(old):
+            os.remove(old)
+    if transcript:
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+    if takes is not None:
+        with open(fields, "w") as f:
+            json.dump({"at": time.time(), "ok": True, "fields": {"session_agent": list(takes)}}, f)
+
+    def write_late():
+        with open(path, "a") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in late))
+
+    hook = {"session_id": "s1", "cwd": r, "agent_id": "J1", "agent_type": kind,
+            "transcript_path": os.path.join(projects, "s1.jsonl")}
+    if said is not None:
+        hook["last_assistant_message"] = said
+    n, timer = len(srv.calls), threading.Timer(1.0, write_late)
+    if late:
+        timer.start()
+    p, _ = run(srv.origin, r, ENDED, tool="session_agent", extra_env={"CLAUDE_PLUGIN_DATA": end_data}, hook=hook)
+    if late:
+        timer.join()
+    check("ended-quiet", (p.returncode, p.stderr) == (0, ""), (p.returncode, p.stderr))
+    sent = [c["body"]["params"] for c in srv.calls[n:] if c["body"]["method"] == "tools/call"]
+    check("ended-one-stop", len(sent) == 1 and sent[0]["arguments"].get("event") == "stop", sent)
+    check("ended-reply-never-sent", said is None or said not in json.dumps(sent), sent)
+    return sent[0]["arguments"].get("tokens") if sent else "nothing sent"
+
+
+RECORDS = {"type": "tool_use", "id": "t1", "name": "mcp__plugin_ergana_ergana__record_check", "input": {}}
+PASSED = json.dumps({"outcome": "pass", "through": True})
+WHOLE = {"input": 2, "cache_write": 20, "cache_read": 200, "output": 12}
+closing = reply("m2", 7, {"type": "text", "text": "Recorded."})
+got = ended("ergana:check", reply("m1", 5, RECORDS), answered(PASSED), closing)
+check("ended-check-counted-to-the-end", got == WHOLE, got)
+got = ended("ergana:check", reply("m1", 5, RECORDS), answered([{"type": "text", "text": PASSED}]), closing)
+check("ended-check-answer-in-blocks", got == WHOLE, got)
+check("ended-check-nothing-recorded", ended("ergana:check", reply("m1", 5), closing) is None)
+check("ended-check-refused", ended("ergana:check", reply("m1", 5, RECORDS), answered(PASSED, error=True), closing) is None)
+check("ended-check-pairs-left", ended("ergana:check", reply("m1", 5, RECORDS),
+                                      answered(json.dumps({"check_id": "c", "pairs_left": 4})), closing) is None)
+got = ended("ergana:simulate", reply("m1", 5), closing)
+check("ended-simulation-counted-to-the-end", got == WHOLE, got)
+check("ended-other-agent-never-counted", ended("general-purpose", reply("m1", 5), closing) is None)
+check("ended-old-server-no-tokens", ended("ergana:simulate", reply("m1", 5), closing, takes=()) is None)
+check("ended-empty-transcript", ended("ergana:simulate") is None)
+check("ended-no-transcript", ended("ergana:simulate", transcript=False) is None)
+check("ended-field-list-unknown", ended("ergana:simulate", reply("m1", 5), closing, takes=None) is None)
+got = ended("ergana:check", reply("m1", 5, RECORDS), late=[answered(PASSED), closing], said="Recorded.")
+check("ended-waits-for-the-last-reply", got == WHOLE, got)
+got = ended("ergana:simulate", reply("m1", 5), closing, said="A reply never written.")
+check("ended-last-reply-never-written", got == WHOLE, got)
+again = {"type": "user", "message": {"content": "One more question"}}
+check("ended-check-asked-again", ended("ergana:check", reply("m1", 5, RECORDS), answered(PASSED), closing, again,
+                                       reply("m3", 1)) is None)
 srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Unknown tool"}})
 p, _ = run(srv.origin, r, AGENT, tool="session_agent", hook=described)
 check("agent-quiet-unknown-tool", p.returncode == 0 and p.stderr == "", (p.returncode, p.stderr))

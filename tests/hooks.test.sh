@@ -25,7 +25,7 @@ expected = {
     ("SubagentStart", None, "session_agent"): ("session_agent", 10, {"event": "start", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
     # A subagent's finish is refused once while a branch it changed holds no change (0.20.0).
     ("SubagentStop", None, "subagent_stop"): ("subagent_stop", 30, {"agent_id": ".agent_id", "agent_type": ".agent_type"}),
-    ("SubagentStop", None, "session_agent"): ("session_agent", 10, {"event": "stop", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
+    ("SubagentStop", None, "session_agent"): ("session_agent", 30, {"event": "stop", "agent_id": ".agent_id", "agent_type": ".agent_type"}),
     ("PostToolUse", "Agent", "session_agent"): ("session_agent", 10, {
         "event": "described", "agent_id": ".tool_response.agentId", "agent_type": ".tool_input.subagent_type",
         "description": ".tool_input.description", "background": ".tool_input.run_in_background"}),

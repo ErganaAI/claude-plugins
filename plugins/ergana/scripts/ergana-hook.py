@@ -742,7 +742,29 @@ def origin():
 
 #: The fields the plugin adds to the check's tools only for a server that lists them (server-fields.py).
 NEW_FIELDS = {"begin_check": ("existing_code", "checkouts"), "record_check": ("tokens", "checkouts"),
-              "check_done": ("checkouts",)}
+              "check_done": ("checkouts",), "session_agent": ("tokens",)}
+#: The subagents whose tokens Ergana counts: their stop sends the final sums.
+COUNTED_AGENTS = ("ergana:check", "ergana:simulate")
+
+
+def tokens_to_the_end(arguments, hook):
+    """The four sums of a stopped counted agent's whole transcript, for an Ergana that takes them there: the call that
+    recorded its answer was counted before its last replies were written. A figure never costs the stop itself."""
+    if arguments.get("agent_type") not in COUNTED_AGENTS:
+        return
+    try:
+        session = arguments["session_id"]
+        used = load("check-input.py")["final_tokens"](
+            hook.get("transcript_path"), session, arguments.get("agent_id"), arguments["agent_type"],
+            hook.get("last_assistant_message"))
+        if used is None:
+            return
+        listed = load("server-fields.py")["fields"](
+            os.environ.get("CLAUDE_PLUGIN_DATA", ""), session, hook.get("cwd") or os.getcwd())
+        if "tokens" in listed.get("session_agent", ()):
+            arguments["tokens"] = used
+    except Exception:  # noqa: BLE001
+        return
 
 
 def stop_facts(arguments, hook, until):
@@ -987,6 +1009,8 @@ def main():
         told = load("agent-said.py")["take"](sid, arguments.get("agent_type"), time.time())
         if told:
             arguments.update({k: told[k] for k in ("description", "background") if k in told})
+    if tool == "session_agent" and arguments.get("event") == "stop":
+        tokens_to_the_end(arguments, hook)
     if tool == "report_step":  # relay-register.sh: the session's relay key, read here, never on a command line
         try:
             with open(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA", ""), "inbox", sid + ".key")) as f:

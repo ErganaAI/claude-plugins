@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.49.0 (2026-12-27)
+
+- The tokens Ergana shows for a rules check and for a pattern's trial now count the helper agent's last replies, which were left out.
+
 ## 0.48.0 (2026-12-27)
 
 - `/ergana:login` now works from any folder. With several workspaces, it says to run it again in the repository. When git cannot read the folder, it says why.
