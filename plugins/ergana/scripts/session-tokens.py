@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
 """The tokens a session used, by agent and minute, counted on this machine from its transcripts (server#4606).
 
-    session-tokens.py count     the hook's input on stdin: reads what the session's transcripts gained
+    session-tokens.py count [--detached]   Stop, SessionEnd: reads what the session's transcripts gained, and sends it
+    session-tokens.py start [--detached]   SessionStart: the same, once the session is known here; then what the other
+                                           sessions of this workspace left unread or unsent (a killed one)
 
-Nothing is sent here. A transcript is read from where the last read stopped up to its last complete line. Of a line, only
+The hook's input is on stdin. --detached: the hook returns at once, and the rest goes on in a process of its own, at most
+LIMIT seconds: Claude Code ends an async hook with a `claude -p` session, and gives a SessionEnd hook 1.5 seconds.
+
+What is sent, through ergana-hook.py (report_session_tokens), 500 minutes a call, oldest first: the session's id; for
+each agent and minute Ergana has not confirmed, the agent's id, the minute and its four numbers, everything used in it;
+the time; with the last batch, the period in which nothing is missing. Only to the workspace the session was in, and only
+once that workspace said it keeps them, to a call with no minute; one that does not is asked again a day later. No answer:
+sent again the next time. A refused batch is left out, and the period starts after it.
+
+A transcript is read from where the last read stopped up to its last complete line. Of a line, only
 type, timestamp, sessionId, message.id and message.usage are used, and only lines holding a usage are parsed, with the
 first and last ones for their time. The session's last reply is waited for as a stopped judge's is (transcripts.py).
 
@@ -12,36 +23,51 @@ The store, $CLAUDE_PLUGIN_DATA/tokens.db (SQLite, its owner's only, no text and 
   sessions  one row per session and workspace. `current`: the workspace of what is read now. "" is no workspace: it stays
             so, and nothing of the session is kept to send. read_from, read_to: nothing is missing between the two, once
             past not_before, the end of the last minute left out. confirmed_to: the end of the last period Ergana took.
-            answer, ask_again: Ergana's last answer, and when to ask again. gone_at: its transcripts were not found.
+            gone_at: its transcripts were not found.
+  workspaces  whether Ergana keeps a workspace's minutes, as it last answered, else when to ask again.
   files     where each transcript was read to, and the time of its last line.
   seen      each message, for the first session that held it. A fork copies its history with the messages' ids and times
             (Claude Code 2.1.358), so a message counts once on the machine, not once per session.
   minutes   everything an agent used in a minute, and the numbers Ergana last confirmed (sent_*).
 
 A file's place, its messages and its minutes are written in one transaction: a run that is killed loses and repeats
-nothing. Nothing is printed: a failure goes to session-proof.log. Python 3.9, standard library only.
+nothing. A store SQLite calls corrupt is deleted, and with it which workspace each minute was of: only what is used after
+(tokens.rebuilt, then the store's user_version) is counted. Nothing is printed: a failure goes to session-proof.log.
+Python 3.9, standard library only.
 """
 import collections
 import contextlib
 import datetime
+import functools
 import hashlib
 import json
 import os
+import re
+import signal
 import sqlite3
+import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MINUTE = 60_000
-MONTH = 30 * 86_400_000
+DAY = 86_400_000
+MONTH = 30 * DAY
 FIRST = 1_577_836_800_000  # 2020: Ergana refuses a period that starts before
 BUSY = 10  # seconds to wait for another read of the store
 TAIL = 1 << 20  # where the last reply is looked for
+LIMIT = 120  # seconds one run may take
+CALL = 15  # seconds ergana-hook.py gets for one call, 2 more before it is killed
+BATCH = 500  # the minutes one call carries
+KEPT = 89 * DAY  # Ergana refuses a minute over 90 days old,
+AHEAD = 5 * MINUTE  # one further than this ahead of its sending (a clock set back since),
+MOST = 10**9  # and more tokens of a kind than this in a minute: one such value refuses the whole call
 WRITING = 60  # seconds after which a line that is still cut was left so by a crash
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (session TEXT, workspace TEXT, current INTEGER NOT NULL, transcript TEXT NOT NULL,
-  read_from INTEGER, not_before INTEGER NOT NULL DEFAULT 0, read_to INTEGER, confirmed_to INTEGER, answer TEXT,
-  ask_again INTEGER, gone_at INTEGER, PRIMARY KEY (session, workspace)) WITHOUT ROWID;
+  read_from INTEGER, not_before INTEGER NOT NULL DEFAULT 0, read_to INTEGER, confirmed_to INTEGER,
+  gone_at INTEGER, PRIMARY KEY (session, workspace)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS workspaces (workspace TEXT PRIMARY KEY, keeps INTEGER NOT NULL, ask_again INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (session TEXT, path TEXT, inode INTEGER NOT NULL, offset INTEGER NOT NULL, last INTEGER,
   PRIMARY KEY (session, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seen (message_id TEXT PRIMARY KEY, session TEXT NOT NULL) WITHOUT ROWID;
@@ -101,11 +127,20 @@ def open_store(data):
         os.umask(old)
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'minutes'").fetchone():
-            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "PRAGMA user_version = %d; COMMIT;" % rebuilt(data))
     except sqlite3.Error:
         db.close()
         raise
     return db
+
+
+def rebuilt(data):
+    """When a corrupt store was last deleted, at the end of its minute, in seconds. 0: never."""
+    try:
+        at = int(os.lstat(os.path.join(data, "tokens.rebuilt")).st_mtime)
+    except OSError:
+        return 0
+    return at - at % 60 + 60
 
 
 @contextlib.contextmanager
@@ -162,7 +197,8 @@ def start_after(db, session, workspace, ms):
 
 
 def forget(db, projects, now):
-    """Deletes the sessions with no transcript left, once Ergana confirmed all of them, else after 30 days. `now`: seconds."""
+    """Deletes the sessions with no transcript left, once Ergana confirmed all of them, else after 30 days, as one that
+    was never read: its transcript may not be written yet. `now`: seconds."""
     now = int(now * 1000)
     with writing(db):
         for (session,) in db.execute("SELECT DISTINCT session FROM sessions").fetchall():
@@ -175,7 +211,8 @@ def forget(db, projects, now):
             waits, gone = db.execute(
                 "SELECT EXISTS (SELECT 1 FROM minutes WHERE session = ?1 AND " + WAITS + ") OR max(workspace != ''"
                 " AND read_from IS NOT NULL AND max(read_from, not_before) < read_to"
-                " AND read_to > ifnull(confirmed_to, 0)), min(gone_at) FROM sessions WHERE session = ?1", (session,)).fetchone()
+                " AND read_to > ifnull(confirmed_to, 0)) OR NOT EXISTS (SELECT 1 FROM files WHERE session = ?1),"
+                " min(gone_at) FROM sessions WHERE session = ?1", (session,)).fetchone()
             if not waits or now - gone > MONTH:
                 for table in ("sessions", "files", "seen", "minutes"):
                     db.execute("DELETE FROM %s WHERE session = ?" % table, (session,))
@@ -251,6 +288,7 @@ def read_lines(db, handle, offset, last, session, agent, own, workspace):
     started = not own or db.execute("SELECT read_from IS NOT NULL FROM sessions WHERE session = ? AND workspace = ?",
                                     (session, workspace)).fetchone()[0]
     used, ids, missing, untimed, cut = {}, set(), [], False, False
+    since = db.execute("PRAGMA user_version").fetchone()[0] * 1000
     timed = collections.deque(maxlen=64)  # the last lines that may have a time: some hold one that is not theirs
     for line in handle:
         if not line.endswith(b"\n"):
@@ -281,6 +319,9 @@ def read_lines(db, handle, offset, last, session, agent, own, workspace):
         if db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (key, session)).rowcount != 1:
             if db.execute("SELECT session FROM seen WHERE message_id = ?", (key,)).fetchone()[0] != session:
                 missing.append(ms)  # a fork's history: another session's tokens, not in this one's minutes
+            continue
+        if ms < since:  # its workspace went with the corrupt store
+            missing.append(ms)
             continue
         minute = ms - ms % MINUTE
         used[minute] = [a + b for a, b in zip(used.get(minute, (0, 0, 0, 0)), numbers)]
@@ -322,6 +363,118 @@ def count(db, projects, own, workspace):
                 db.execute("UPDATE sessions SET read_to = ? WHERE session = ? AND workspace = ?", (read_to, session, row[0]))
 
 
+# ---- sending
+
+def ask(folder, session, workspace, rows, said):
+    """One call: ("stored", ""), or why it was not, with a line for the log: "not kept", the workspace does not keep them;
+    "clock"; "not allowed"; "unknown", Ergana has no such session of this person; "refused"; "" when nobody answered."""
+    given = {"session_id": session, "cwd": folder, "workspace": workspace, "minutes": rows}
+    if said:
+        given["read_from"], given["read_to"] = said
+    try:
+        done = subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "report_session_tokens", str(CALL),
+                               "minutes=.minutes", "read_from=.read_from", "read_to=.read_to"], input=json.dumps(given),
+                              capture_output=True, text=True, timeout=CALL + 2)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", type(e).__name__
+    if done.returncode or not done.stdout:
+        return "", (done.stderr.strip().splitlines() or ["no answer (not signed in?)"])[0]
+    answer = parsed(done.stdout) or {}
+    if isinstance(answer.get("stored"), bool):
+        return "stored" if answer["stored"] else "not kept", ""
+    error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
+    code, line = error.get("code"), "%s: %s" % (error.get("code"), error.get("message"))
+    if code == "invalid_arguments":
+        return "clock" if str(error.get("message")).startswith("clock:") else "refused", line
+    return {"not_found": "unknown", "missing_capability": "not allowed", "insufficient_scope": "not allowed"}.get(code, ""), line
+
+
+def unsent(db, session, workspace):
+    """(the rows of pending(), one more than a batch at most, the period to send with the last of them or None). What Ergana
+    would refuse is left out first."""
+    now = int(time.time() * 1000)
+    with writing(db):
+        leave_out(db, session, workspace, [
+            row for row in pending(db, session, workspace)
+            if not now - KEPT <= millis(row[1]) <= now + AHEAD or max(row[2:]) > MOST])
+        said = period(db, session, workspace)
+        if said:
+            took, = db.execute("SELECT ifnull(confirmed_to, 0) FROM sessions WHERE session = ? AND workspace = ?",
+                               (session, workspace)).fetchone()
+            if not took < millis(said[1]) <= now + MINUTE:
+                said = None
+        return pending(db, session, workspace, BATCH + 1), said
+
+
+def send(db, folder, session, workspace, takes):
+    """Sends what Ergana has not confirmed of a session; whether another one can be sent after it. `takes()`: whether this
+    Ergana lists the fields."""
+    while True:
+        rows, said = unsent(db, session, workspace)
+        if not rows and not said:
+            return True
+        now = int(time.time() * 1000)
+        keeps, again = db.execute("SELECT keeps, ask_again FROM workspaces WHERE workspace = ?", (workspace,)).fetchone() or (0, 0)
+        if not keeps and now < again <= now + DAY or not takes():
+            return False
+        if keeps:
+            batch, said = rows[:BATCH], said if len(rows) <= BATCH else None
+        else:
+            batch, said = [], None  # no count leaves the machine for a workspace that does not keep them
+        what, line = ask(folder, session, workspace, batch, said)
+        if line:
+            log("%s, %d minutes: %s" % (what or "not sent", len(batch), line))
+        if not what:
+            return False
+        with writing(db):
+            if what == "stored":
+                db.execute("INSERT OR REPLACE INTO workspaces VALUES (?, 1, NULL)", (workspace,))
+                confirm(db, session, workspace, batch, said)
+            elif what in ("not kept", "clock", "not allowed") or not keeps and what == "refused":
+                db.execute("INSERT OR REPLACE INTO workspaces VALUES (?, 0, ?)", (workspace, now + DAY))
+                return False
+            elif keeps:
+                leave_out(db, session, workspace, batch)
+                if not batch:
+                    start_after(db, session, workspace, millis(said[1]))
+        if not keeps and what == "unknown" or keeps and what == "stored" and len(rows) <= BATCH:
+            return True  # what was counted meanwhile goes with the next run
+
+
+def running(sessions):
+    """Those of the sessions whose Claude surely still runs here, by session-proof.py's records: each sends its own."""
+    proof = load("session-proof.py")
+    records = {session: record for session in sessions for record in [proof["load"](session)] if record}
+    if not records:
+        return set()
+    host, boot, ns, lookup = proof["facts"]()
+    table = lookup(sorted({record["pid"] for record in records.values()})) or {}
+    return {session for session, r in records.items() if (r["host"], r["boot"], r["ns"]) == (host, boot, ns)
+            and r["pid"] in table and table[r["pid"]][1] == r["start"] and not table[r["pid"]][0].startswith("Z")}
+
+
+def catch_up(db, projects, folder, session, workspace, takes):
+    """What the other sessions of the workspace left unread or unsent. One that cannot be read never stops the others."""
+    others = db.execute("SELECT session, transcript, current FROM sessions WHERE workspace = ? AND session != ?",
+                        (workspace, session)).fetchall()
+    alive = running([other for other, _, _ in others])
+    more = True
+    for other, own, current in others:
+        if other in alive:
+            continue
+        try:
+            if current:
+                count(db, projects, own, lambda: workspace)
+        except sqlite3.Error:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log("another session: " + type(e).__name__)
+            continue
+        more = more and send(db, folder, other, workspace, takes)
+
+
+# ---- the hooks
+
 def last_entries(projects, own):
     """The entries at the end of the session's transcript, or None when it cannot be read."""
     fd, _ = TRANSCRIPTS["open_transcript"](projects, own)
@@ -339,28 +492,110 @@ def log(line):
         pass
 
 
+class Late(BaseException):
+    """The run took LIMIT seconds. Not an Exception: nothing on the way takes it for a failure of its own."""
+
+
+def late(*_):
+    raise Late()
+
+
+def run(mode, hook, data, projects, own):
+    session = hook["session_id"]
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd") or os.getcwd()
+
+    @functools.lru_cache(maxsize=None)
+    def workspace():
+        return load("ergana-auth.py")["workspace_of"](folder) or ""
+
+    @functools.lru_cache(maxsize=None)
+    def takes():
+        return "minutes" in load("server-fields.py")["fields"](data, session, folder).get("report_session_tokens", ())
+
+    TRANSCRIPTS["at_last_reply"](lambda: last_entries(projects, own), hook.get("last_assistant_message"))
+    db = open_store(data)
+    try:
+        if mode == "start":
+            was = db.execute("SELECT workspace FROM sessions WHERE session = ? AND current", (session,)).fetchone()
+            if was:  # resumed: what was not read yet is of the workspace it was in, wherever its folder is linked now
+                count(db, projects, own, lambda: was[0])
+            join_workspace(db, session, workspace(), own)
+        count(db, projects, own, workspace)
+        more = not workspace() or send(db, folder, session, workspace(), takes)
+        if mode == "start":
+            if more and workspace():
+                catch_up(db, projects, folder, session, workspace(), takes)
+            forget(db, projects, time.time())
+    finally:
+        db.close()
+
+
+def corrupt(error):
+    """Whether SQLite says that the store itself is damaged: never a lock, a full disk or a file it cannot read."""
+    return type(error) is sqlite3.DatabaseError and re.search("not a database|malformed", str(error)) is not None
+
+
+def inode(data):
+    try:
+        return os.lstat(os.path.join(data, "tokens.db")).st_ino
+    except OSError:
+        return None
+
+
+def drop_store(data, was):
+    """Deletes a corrupt store, unless another run replaced it since: `was`, its inode. The time is written first: whoever
+    makes the next store reads it."""
+    if inode(data) == was:
+        mark = os.path.join(data, "tokens.rebuilt")
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        os.utime(mark)
+        for end in ("-journal", "-wal", "-shm", ""):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(data, "tokens.db" + end))
+
+
+def detach():
+    """Whether this is the process that goes on: one of its own session, with nothing of the hook's left open."""
+    ready, held = os.pipe()
+    if os.fork():
+        os.close(held)
+        os.read(ready, 1)  # until the other one is on its own: Claude Code may end the hook's processes with the hook
+        return False
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    os.closerange(3, 256)
+    return True
+
+
 def main(argv):
-    if argv != ["count"]:
-        sys.stderr.write("usage: session-tokens.py count\n")
+    if argv[:1] not in (["count"], ["start"]) or argv[1:] not in ([], ["--detached"]):
+        sys.stderr.write("usage: session-tokens.py count|start [--detached]\n")
         return 2
     try:
-        hook = json.loads(sys.stdin.buffer.read())
+        given = sys.stdin.buffer.read()
+        if argv[1:] and not detach():
+            return 0
+        signal.signal(signal.SIGALRM, late)
+        signal.alarm(LIMIT)
+        hook = json.loads(given)
         found = TRANSCRIPTS["place"](hook.get("transcript_path"), hook.get("session_id"))
         data = os.environ.get("CLAUDE_PLUGIN_DATA", "")
         if not data or found is None or TRANSCRIPTS["whose"](found[1])[1]:
             log("no data folder, or a transcript with another name")
             return 0
-        projects, own = found
-        folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd") or os.getcwd()
-        TRANSCRIPTS["at_last_reply"](lambda: last_entries(projects, own), hook.get("last_assistant_message"))
-        db = open_store(data)
+        was = inode(data)
         try:
-            known = db.execute("SELECT 1 FROM sessions WHERE session = ?", (hook["session_id"],)).fetchone()
-            count(db, projects, own, lambda: load("ergana-auth.py")["workspace_of"](folder))
-            if not known:
-                forget(db, projects, time.time())
-        finally:
-            db.close()
+            run(argv[0], hook, data, *found)
+        except sqlite3.DatabaseError as e:
+            if not corrupt(e):
+                raise
+            drop_store(data, was)
+            log("the store was corrupt (%s): counted from now on" % e)
+            run(argv[0], hook, data, *found)
+    except Late:
+        log("stopped after %d seconds" % LIMIT)
     except Exception as e:  # noqa: BLE001  a count that fails is made at the next read, and never stops a session
         # an OSError's text holds a path, git's too: only SQLite's is written
         log(type(e).__name__ + (": %s" % e if isinstance(e, sqlite3.Error) else ""))

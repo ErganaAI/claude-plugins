@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Which fields of the check's tools this Ergana accepts, so a new field is never sent to a server that refuses it.
+"""Which fields of its tools this Ergana accepts, so a new field is never sent to a server that refuses it.
 
 Ergana refuses a field it does not know, and the plugin adds some only for a newer server (begin_check's
-existing_code, record_check's tokens, from 0.37.0; session_agent's tokens, from 0.49.0). The plugin has no server version to compare: it asks Ergana's own tool
+existing_code, record_check's tokens, from 0.37.0; session_agent's tokens, from 0.49.0;
+report_session_tokens' minutes, from 0.50.0). The plugin has no server version to compare: it asks Ergana's own tool
 list (ergana-hook.py tools_list: the tools' schemas, nothing sent) and keeps the answer in the data folder
 (server-fields.json, 0600): an hour when it answered, five minutes when it did not. An answer that cannot be read means
 no new field: the check runs as it did before.

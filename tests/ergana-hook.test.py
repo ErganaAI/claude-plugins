@@ -1009,6 +1009,23 @@ for name, before, stub, lines_sent, reported in (
           and (got.get("changed_lines") is reported if reported is not None else "changed_lines" not in got)
           and "pack_lines" not in p.stdout and "pack_checks" not in p.stdout, (p.stdout, p.stderr, sent, rep))
 
+# The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.
+where = repo()
+store(srv.origin)
+TOKENS = ["minutes=.minutes", "read_from=.read_from", "read_to=.read_to"]
+given = {"session_id": "s7", "cwd": where, "workspace": "acme", "minutes": []}
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "No."}], "isError": True,
+                                                                "structuredContent": {"error": {"code": "not_found", "message": "No."}}}})
+srv.calls = []
+p, _ = run(srv.origin, where, TOKENS, hook=given, tool="report_session_tokens")
+sent = last(srv)["body"]["params"]["arguments"]
+check("tokens-refusal-has-its-code", p.returncode == 0 and json.loads(p.stdout) == {"error": {"code": "not_found", "message": "No."}},
+      (p.stdout, p.stderr))
+check("tokens-body", sorted(sent) == ["minutes", "sent_at", "session_id"] and sent["minutes"] == [], sent)
+srv.calls = []
+p, _ = run(srv.origin, where, TOKENS, hook={**given, "workspace": "other"}, tool="report_session_tokens")
+check("tokens-never-to-another-workspace", p.returncode == 1 and srv.calls == [] and p.stdout == "", (p.stderr, srv.calls))
+
 # O pack_gate: each file a check could not lint is named to the developer with its reason, on one line each
 p, sent, rep = gate({"pack_checks": [CHECK]}, {"results": RES, "unchecked": [
     {"file": "web/test/b.test.ts", "reason": "Parsing error: web/test/b.test.ts was not found by the project service."},

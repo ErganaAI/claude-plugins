@@ -158,6 +158,11 @@ workspace has a voice, only the script's words are sent to be spoken.
   machine's own facts are sure; when they are not, it sends nothing. A reboot counts on macOS only: on Linux, clones
   of one image that share a machine-id, a hostname and a home cannot be told from one. It never writes a line in the session; a failure
   lands in `~/.local/state/ergana/session-proof.log`.
+- From 0.50.0 the plugin counts the tokens each session uses, by agent and minute, so that Ergana can say what a change
+  used (`scripts/session-tokens.py`). At the start of a session, the end of a turn and the end of a session, a hook starts
+  a process of its own and returns at once: neither you nor the agent waits. It reads Claude Code's own transcripts of the
+  session and its subagents, on your machine, and keeps numbers, ids and times in the plugin's data folder
+  (`tokens.db`, readable by you alone, no text and no full path). See "The tokens a session uses" below.
 - The done gate judges only the checkouts this session's own calls changed (`scripts/own-work.py`). Around each shell
   command the plugin compares the state of the checkouts it names (its folder, a plain or quoted `cd X`, `pushd X`
   or `-C X`), so a pull, a fetch or another session's write in the same checkout is not this session's work; an
@@ -428,6 +433,7 @@ Besides the tool calls, a session sends Ergana:
   linter's configuration, the lines that say so (each file's `+++ b/` line, the added lines carrying `noqa` or
   `eslint-disable`, and the lines naming `ruff` in `ruff.toml`, `.ruff.toml`, `eslint.config.*` and `pyproject.toml`).
   The code of the change reaches the checking subagent's conversation, as the rest of the session does, and nothing else.
+- from 0.50.0, in a workspace that keeps them, the tokens the session used: see the next part.
 
 From 0.15.0 no other absolute path leaves the machine.
 From 0.17.0 the repository's headers (origin, branch, root hash, folder name) go only with a workspace token, or when
@@ -439,6 +445,26 @@ at session start and by `/ergana:status` (« seul espace connecté sur cette mac
 `Authorization: Bearer ergana-not-connected`, `X-Ergana-Workspace-File: missing` and the language only, so tool calls
 are refused with the cause in one line and session start offers the sign-in; with none, nothing changes. The token
 step runs before the repository's other git calls, within one 7 s deadline (Claude Code stops the helper at 10 s).
+
+### The tokens a session uses
+
+**What is sent**, from 0.50.0, with `report_session_tokens` (the hooks' own call: an agent may not make it): the session's
+id; for each agent and each minute, the agent's id (empty for the session's own), the minute and four numbers of tokens
+(input, cache written, cache read, output); the machine's time, and the period in which no minute is missing. Never a
+text, a path, a model or a message's id. The numbers go only to the workspace the session's folder was linked to when they
+were counted. A workspace that does not keep them gets no number: the plugin asks with an empty call, once a day at most. An Ergana that
+does not know these fields receives nothing. The counts are never for billing.
+
+**What is not counted:** what Claude Code does not write as a message's usage in its transcripts (compacting a
+conversation and small calls such as a session's title may be missing), work outside Claude Code, and sessions started or
+continued in a folder linked to no workspace, also once it is linked. A forked session's copied history counts once.
+
+**Which sessions can be missed**, wholly or in part: one on a plugin older than 0.50.0; one whose transcript was deleted
+or could not be read before it was counted; one killed before its counts left, until a session starts again in that
+workspace on that machine; minutes more than 89 days old when they are sent; one on a machine whose clock is more than an
+hour off, until a day at most after it is right; one Ergana refuses (a person who may only read, a session it does not know). A failure is one
+line in `~/.local/state/ergana/session-proof.log`. A damaged `tokens.db` is deleted, and only what is used after that is counted: which workspace the earlier
+numbers belonged to is lost with it.
 
 ## One sign-in per workspace
 
@@ -528,6 +554,7 @@ python3 tests/impeccable.test.py
 python3 tests/self-update.test.py
 python3 tests/widgets-helper.test.py
 python3 tests/changelog.test.py
+python3 tests/session-tokens.test.py
 python3 tests/pack-checks.test.py
 python3 tests/pattern-checks.test.py
 sh tests/release.test.sh

@@ -47,6 +47,10 @@ that does not take `checkouts`, and any doubt or failure lets the stop through.
 `tools_list` (server-fields.py) prints which of the fields the plugin adds only for a newer
 Ergana each tool's schema lists, as {"<tool>": ["<field>", ...]}.
 
+`report_session_tokens` (session-tokens.py): the input also holds `workspace`, the one the numbers are of, never sent:
+nothing is sent when the headers name another. The body holds no plugin_version, and gets the time as `sent_at`. The
+answer's structuredContent is printed, a refusal's ({"error": {"code", "message"}}) too.
+
 Exit 0 with the text on stdout, or exit 1 with one line on stderr (at most 300 characters): the tool's own
 error text, the error_description of a JSON error body, or a fixed line saying the cause (English, or French
 when LANG starts with fr). No response content other than those is ever echoed. session_agent (a subagent's
@@ -740,9 +744,9 @@ def origin():
     return o
 
 
-#: The fields the plugin adds to the check's tools only for a server that lists them (server-fields.py).
+#: The fields the plugin adds only for a server that lists them (server-fields.py).
 NEW_FIELDS = {"begin_check": ("existing_code", "checkouts"), "record_check": ("tokens", "checkouts"),
-              "check_done": ("checkouts",), "session_agent": ("tokens",)}
+              "check_done": ("checkouts",), "session_agent": ("tokens",), "report_session_tokens": ("minutes",)}
 #: The subagents whose tokens Ergana counts: their stop sends the final sums.
 COUNTED_AGENTS = ("ergana:check", "ergana:simulate")
 
@@ -1043,7 +1047,8 @@ def main():
     try:
         with open(os.path.join(here, "..", ".claude-plugin", "plugin.json")) as f:
             version = json.load(f)["version"]
-        arguments["plugin_version"] = version
+        if tool != "report_session_tokens":  # ids, times and numbers only
+            arguments["plugin_version"] = version
     except (OSError, ValueError, KeyError):
         version = "0"
 
@@ -1063,6 +1068,8 @@ def main():
         return 0  # no workspace: nothing is sent
     if headers["Authorization"] == "Bearer ergana-not-connected":
         return 0  # a workspace not signed in on this machine: session start said so once, no hook repeats it
+    if tool == "report_session_tokens" and headers.get("X-Ergana-Workspace") != hook.get("workspace"):
+        fail("Ergana › the folder is linked to another workspace than the session's")  # session-proof.log's, never shown
     headers = {k: v for k, v in headers.items() if isinstance(v, str)}
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})
@@ -1119,6 +1126,9 @@ def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, 
         left = min(left, wait)
     if left < MIN_LEFT:
         fail(say("hook.server_too_slow"))
+    if tool == "report_session_tokens":  # as late as can be: Ergana compares this clock with its own
+        now = time.time()
+        arguments["sent_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000)
     call = {"method": "tools/list", "params": {}} if listing else \
         {"method": "tools/call", "params": {"name": tool, "arguments": arguments}}
     body = json.dumps(dict({"jsonrpc": "2.0", "id": 1}, **call)).encode()
@@ -1186,6 +1196,8 @@ def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, 
         fail(unreadable)
     text = "\n".join(i["text"] for i in items if isinstance(i, dict) and i.get("type") == "text"
                      and isinstance(i.get("text"), str))
+    if tool == "report_session_tokens" and isinstance(res.get("structuredContent"), dict):
+        return json.dumps(res["structuredContent"], separators=(",", ":"))  # session-tokens.py reads a refusal's code too
     if res.get("isError", False):
         fail(text or unreadable)
     if stop_ask:  # the answer's own field: a "through" quoted in free text never counts
