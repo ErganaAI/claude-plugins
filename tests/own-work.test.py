@@ -397,8 +397,8 @@ for name, words, pulled in (
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s leaves it as it started" % name,
           found.get("changed") is False and found.get("empty") is False, found)
-TOUCHED = ("sed -i.bak 's/^line 1$/theirs/' %s/big.txt; git -C %s commit -qm theirs big.txt; "
-           "git -C %s push -q origin HEAD:main; " % (seed, seed, seed))
+TOUCHED = ("sed -i.bak 's/^line 1$/theirs/' %s/big.txt; git -C %s -c user.name=t -c user.email=t@t commit -qm theirs "
+           "big.txt; git -C %s push -q origin HEAD:main; " % (seed, seed, seed))
 for name, words, pulled in (
         ("the session's edit of that file after a pull", "echo mine >> $d/big.txt", PULL),
         ("the session's edit of that file before a pull", "echo mine >> $d/big.txt; " + PULL, "true"),
