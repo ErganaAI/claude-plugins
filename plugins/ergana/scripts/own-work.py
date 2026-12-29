@@ -9,16 +9,16 @@
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
 `changed`, which Ergana counts as changed. `pre` (PreToolUse Bash) keeps the state of each checkout the command
-names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`, any word with a slash) in
-data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and PostToolUseFailure Bash) compares and appends each
-checkout whose state moved to the record. A Bash in the background (or a Monitor), a state lost, a git error, a call
-that left the shell in a checkout pre did not see, or a pre whose post never came with the checkout changed since:
-changed (Q256: silence never proves nothing
-changed). A folder no reading can tell (`cd $W`, or a write to `$W/f` whose variable the command does not plainly
-tell: `written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it is
-as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit` whose
-folder can be read, and whose commit is seen (`committed`), also keeps "+<its HEAD> <path>": the one proof that this
-session made a commit there, whoever else works in it. An edit tool's post (Edit, Write, MultiEdit, NotebookEdit)
+names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`, any word with a slash) and the paths not there yet,
+whose checkout the call may make (`made_here`), in data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and
+PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in the background
+(or a Monitor), a state lost, a git error, a call that left the shell in a checkout pre did not see, or a pre whose
+post never came with the checkout changed since: changed (Q256: silence never proves nothing changed). A folder no
+reading can tell (`cd $W`, or a write whose path the command does not plainly tell, through a variable, a glob,
+`xargs` or a `find`: `written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it
+is as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit`
+whose folder can be read, and whose commit is seen (`committed`), also keeps "+<its HEAD> <path>": the one proof that
+this session made a commit there, whoever else works in it. An edit tool's post (Edit, Write, MultiEdit, NotebookEdit)
 appends its file's checkout.
 The check agent's own calls (agent_type ergana:check) are never recorded.
 
@@ -62,7 +62,7 @@ EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 DIRS = re.compile(r"""(?:^|[\s;&|<>=("'])((?:cd|pushd|-C)\s+)?(?:"([^"$`\\]+)"|'([^']+)'|([^\s;&|<>=()"'`$\\]+))""")
 #: A folder a command moves to that no reading can tell (`cd $W`, `-C "$(...)"`): the record then claims no
 #: checkout unchanged (its line UNSEEN), as before this list.
-UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]""")
+UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`*?\[{]""")
 UNSEEN = "?"
 #: What a shell makes something else of: a variable, a substitution, a glob, a brace.
 OPEN = "$`*?[{"
@@ -72,6 +72,12 @@ WRITERS = {"cp", "mv", "rm", "ln", "install", "rsync", "touch", "chmod", "chown"
 #: A command that may write through one (`> $d/f`; a writer, then somewhere a `$`): only those are read (`written`).
 THROUGH = re.compile(r""">[&|]?\s*(?:["'][^"'\n]*|[^\s;&|<>]*)[$`*?[{]""")
 WRITER = re.compile(r"\b(?:%s)\s" % "|".join(sorted(WRITERS)))
+#: What takes the paths it writes to from elsewhere: a program's input, or a folder's files.
+FED = re.compile(r"\bxargs\b|\s-(?:delete|exec|ok|fprint|fls)")
+#: xargs's options that name the string its input replaces (`{}` unless given); without one, the input comes last.
+REPLACED = re.compile(r"-(?:[0oprtx]|[nPLs]\d+)*(?:[IJ](.*)|i(.*))|--replace(?:=(.*))?")
+#: tar and unzip when they only list, test or print.
+LISTS = {"tar": re.compile(r"--list|-?[vzjJapP]*t"), "unzip": re.compile(r"-[^dxP]*[lvtpcZ]")}
 #: A longer one is not read: `without_heredocs` can take 0.25 s here, and four times that at twice the length.
 READ_AT_MOST = 16000
 #: Programs that run the command among their words; words after which an assignment may not run, or not once.
@@ -123,7 +129,8 @@ def git_env():
 
 
 def state(folder):
-    """(top level, state) of the checkout holding `folder`, or None: outside one, or a git error."""
+    """(top level, state, whether its status is empty) of the checkout holding `folder`, or None: outside one, or a git
+    error."""
     base = GIT + ["-C", folder]
     run = [base + ["config", "--name-only", "--get-regexp", FILTERS], base + ["rev-parse", "--show-toplevel", "HEAD"],
            base + ["rev-list", "HEAD", "--not", "origin/HEAD"], base + ["ls-files", "-v", "--stage", "-z"]]
@@ -156,7 +163,7 @@ def state(folder):
         return None
     top = lines[0]
     ahead = outs[2] if procs[2].returncode == 0 else ("\n".join(lines[1:])).encode()  # no origin/HEAD: HEAD
-    digest = hashlib.sha256(outs[4] + b"\0\0" + ahead)
+    digest, clean = hashlib.sha256(outs[4] + b"\0\0" + ahead), not outs[4]
     index = outs[3].split(b"\0")
     paths = [entry.split(b" ", FIELDS.get(entry[:1].decode("latin-1"), 0))[-1]
              for entry in outs[4].split(b"\0") if entry[:1] != b"#"]
@@ -181,7 +188,7 @@ def state(folder):
             if found is None:
                 return None
             digest.update(found[1].encode() + b"\0")
-    return top, digest.hexdigest()
+    return top, digest.hexdigest(), clean
 
 
 def checkout_top(path):
@@ -402,8 +409,35 @@ def as_started(sid, top, fingerprint, until):
 
 
 def suspect(text):
-    """Whether this text may write through a variable, a glob or a brace."""
-    return bool(THROUGH.search(text) or WRITER.search(text, 0, max(map(text.rfind, OPEN)) + 1))
+    """Whether this text may write through a variable, a glob or a brace, or to paths given by an input or a search."""
+    return bool(THROUGH.search(text) or FED.search(text) or WRITER.search(text, 0, max(map(text.rfind, OPEN)) + 1))
+
+
+def fed(options, line):
+    """The words xargs, given these options, runs: its input, which no reading tells, stands as `$`."""
+    for n, (option, _) in enumerate(options):
+        found = REPLACED.fullmatch(option)
+        if found:
+            text = found[1] or found[2] or found[3] or (found[1] is not None and options[n + 1:] or [("{}",)])[0][0]
+            return [(value.replace(text, "$"), literal and text not in value) for value, literal in line]
+    return [*line, ("$", False)]
+
+
+def found_by(line, shell):
+    """The words a `find` writes to: anything below the folders it starts from (`<folder>/*`: another checkout may be
+    nested there), when it deletes or when the command it runs writes, and what that command, or `-fprint`, names."""
+    values = [value for value, _ in line]
+    first = next((n for n, value in enumerate(values) if not re.fullmatch("-[HLPEXdsx]+", value)), len(line))
+    last = next((n for n in range(first, len(line)) if values[n][:1] in ("-", "(", "!")), len(line))
+    words = [w for n, w in enumerate(line) if n and re.match("-(?:fprint|fls)", values[n - 1])]
+    writes = "-delete" in values
+    for n, value in enumerate(values):
+        if re.fullmatch("-(?:exec|ok)(?:dir)?", value):
+            end = next((m for m in range(n, len(line)) if values[m] == ";" or values[m - 1:m + 1] == ["{}", "+"]),
+                       len(line))
+            run = targets(line[n + 1:end], shell, False)
+            words, writes = words + run, writes or bool(run)
+    return words + [(value + "/*", False) for value, _ in line[first:last] or [(".", True)] if writes]
 
 
 def targets(line, shell, heredoc):
@@ -412,15 +446,19 @@ def targets(line, shell, heredoc):
     names = [os.path.basename(value) for value, _ in line]
     if names[:1] and names[0] in RUNNERS:
         first = next((i for i, n in enumerate(names) if n in WRITERS or n in shell["SHELLS"]), len(names))
-        line, names = line[first:], names[first:]
+        given = names.index("xargs") if "xargs" in names[:first] else None
+        line = line[first:] if given is None or first == len(names) else fed(line[given + 1:first], line[first:])
+        names = names[first:]
     name, line = names[0] if names else "", line[1:]
+    if name == "find":
+        return found_by(line, shell)
     if (name == "eval" or set(names) & set(shell["SHELLS"])) and suspect(" ".join(value for value, _ in line)) \
             or name in shell["SHELLS"] and heredoc and all(value[:1] == "-" for value, _ in line):
         raise ValueError
     options = [value for value, _ in line if value[:1] == "-"]
     if name not in WRITERS \
             or name in ("sed", "perl") and not any(re.match(r"-\w*i|--in-place", o) for o in options) \
-            or name == "find" and not any(re.match("-(exec|ok|delete|f)", o) for o in options):
+            or name in LISTS and line and LISTS[name].match(line[0][0]):
         return []
     if name in ("curl", "wget"):
         return [w for before, w in zip([("", True)] + line, line) if SAVES.match(w[0]) or SAVES.fullmatch(before[0])]
@@ -432,16 +470,14 @@ def targets(line, shell, heredoc):
 
 def told(word, known):
     """The path of this word by the variables `known`, or the temporary folder that holds it (`/tmp/run-$n.log`): one
-    of nobody's checkouts but those made for a moment. None for a relative glob, which stays in a folder the command
-    names. ValueError otherwise."""
+    of nobody's checkouts but those made for a moment. ValueError otherwise, for a glob too: what it matches may be in
+    a checkout nested there."""
     word = os.path.expanduser(word) if word[:2] == "~/" else word
     word = NAMED.sub(lambda m: known.get(m[1] or m[2], m[0]), MKTEMP.sub("/tmp/mktemp", word))
     path = re.split(r"[$`*?\[{]", word, maxsplit=1)[0]
     if path == word and os.path.isabs(path):
         return path
     if ".." not in word and path != word:
-        if not os.path.isabs(word) and not set("$`") & set(word):
-            return None
         roots = ("/tmp", "/var/folders", os.environ.get("TMPDIR") or "/tmp", os.path.expanduser("~/.cache"))
         folder = os.path.realpath(path.rpartition("/")[0]) if path[:1] == "/" else ""
         if any((folder + "/").startswith(os.path.realpath(root) + "/") for root in roots):
@@ -450,11 +486,11 @@ def told(word, known):
 
 
 def written(command):
-    """The paths a command writes to through a variable, a glob or a brace, or None when its text does not plainly tell
-    one: the record is then in doubt. No shell is evaluated (claude-plugins#368): a variable is told only when the whole
-    command gives it once, in a plain assignment outside any `if`, loop, function or subshell, a literal or `mktemp`'s
-    answer, or when it is HOME or TMPDIR and is never given. A variable that is only read is no matter; what a program
-    not in WRITERS writes is not seen."""
+    """The paths a command writes to, when it may write through a variable, a glob, a brace, an input or a search, or
+    None when its text does not plainly tell one: the record is then in doubt. No shell is evaluated
+    (claude-plugins#368): a variable is told only when the whole command gives it once, in a plain assignment outside
+    any `if`, loop, function or subshell, a literal or `mktemp`'s answer, or when it is HOME or TMPDIR and is never
+    given. A variable that is only read is no matter; what a program not in WRITERS writes is not seen."""
     if not isinstance(command, str) or not suspect(command):
         return []
     if len(command) > READ_AT_MOST:
@@ -479,7 +515,11 @@ def written(command):
                 if kind == "inner":
                     read(token[0], True, depth + 1)
                 elif kind != "op":
-                    (line if kind == "word" else files).append(tuple(token[:2]))
+                    word, literal, *words = token
+                    # a brace the text tells is each of its words
+                    words = not literal and words and words[0] or ()
+                    words = [(w, not set("$`*?[") & set(w)) for w in words]
+                    (line if kind == "word" else files).extend(words or [(word, literal)])
                 else:
                     nested = nested or token[0] in "()" or bool(line) and line[0][0] in NESTS
                     found = [] if line[:1] == [("[[", False)] else files
@@ -487,8 +527,7 @@ def written(command):
                     while line and (line[0][0] in shell["LEADING"] or shell["ASSIGNMENT"].match(line[0][0])):
                         gives.append(line.pop(0)[0])
                     for word, literal in found + targets(line, shell, text != command):
-                        if not literal and word != "{}":
-                            paths.append(told(word, known))
+                        paths.append(word if literal else told(word, known))
                     after = token[0] + (tokens[n + 1][1] if tokens[n + 1][0] == "op" else "")
                     plain = before[-1:] != "|" and (after[0] not in "|&" or after in ("||", "&&"))
                     if plain and not line and not nested:
@@ -501,20 +540,43 @@ def written(command):
                     line, files = [], []
 
         read(text, False)
-        return [path for path in paths if path]
+        return [path for path in paths if path and "\0" not in path]
     except Exception:  # a path not told, or a command this reading fails on
         return None
 
 
-def checkouts_named(cwd, command, more=()):
-    """The checkout of the cwd, of each folder or path the command names and of `more`; a path that does not exist
-    (`cd -`, a file the command makes) is its nearest folder's."""
-    found = {cwd, *more}
-    for moved, *word in DIRS.findall(command if isinstance(command, str) else ""):
+def paths_named(cwd, command, more=()):
+    """The cwd, each folder or path the command names and each of `more`, a relative one from the cwd and from each
+    folder the command moves to; a word with no slash only when it is a checkout (`cp a.txt nested`)."""
+    bases, found, seen = [cwd], {cwd}, set()
+    for moved, *word in [*DIRS.findall(command if isinstance(command, str) else ""), *(("", w) for w in more)]:
         d = os.path.expanduser("".join(word))
-        if moved or "/" in d:
-            found.add(d if os.path.isabs(d) else os.path.join(cwd, d))
-    return list(dict.fromkeys(filter(None, map(checkout_top, sorted(found)))))
+        if (moved, d, len(bases)) in seen:
+            continue
+        seen.add((moved, d, len(bases)))
+        for path in [os.path.join(base, d) for base in bases]:
+            if moved or "/" in d or os.path.lexists(os.path.join(path, ".git")):
+                found.add(path)
+            if moved[:1] in ("c", "p") and os.path.normpath(path) not in bases and os.path.isdir(path):
+                bases.append(os.path.normpath(path))
+    return sorted(found)
+
+
+def made_here(paths, known):
+    """The checkouts, none of `known`, that now hold one of `paths`, which did not exist before the call: it made them.
+    One it only made is left out: its status is empty and its HEAD never left its first commit. Any doubt keeps it."""
+    found = []
+    for top in {checkout_top(path) for path in paths} - {None, *known}:
+        now = state(top)
+        if now and now[0] in known:
+            continue  # the same one, by another spelling
+        try:
+            moves = moves_of(top, "HEAD", None) if now and now[2] else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            moves = None
+        if not moves or len({sha for _, sha, _ in moves}) > 1:
+            found.append(now[0] if now else top)
+    return found
 
 
 def settle_pending(sid, until):
@@ -549,8 +611,10 @@ def pre(hook, sid):
         mark(sid, [UNSEEN])  # first: whatever stops the rest leaves the doubt
     committing(hook, sid)
     _, done = recorded(sid)
-    states = {}
-    for top in checkouts_named(cwd, tool_input.get("command"), paths or ()):
+    states, named = {}, paths_named(cwd, tool_input.get("command"), paths or ())
+    # a path not there yet, with no state: the call may make its checkout (`made_here`)
+    absent = {path: None for path in named if not os.path.lexists(path)}
+    for top in dict.fromkeys(filter(None, map(checkout_top, named))):
         if top in done:
             continue
         found = state(top)
@@ -563,21 +627,24 @@ def pre(hook, sid):
         # it goes on after the call: whatever it touches is changed
         mark(sid, list(states))
         states = {}
+        if absent and isinstance(tool_use, str) and ID.fullmatch(tool_use + "-on"):
+            keep_call(sid, tool_use + "-on", absent)  # no post comes for this one: `settle_pending` compares it
     if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
         mark(sid, list(states))
         return
-    try:
-        os.makedirs(calls(sid), mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(calls(sid), tool_use), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            json.dump(states, f)
-    except OSError:
+    if not keep_call(sid, tool_use, {**states, **absent}):
         mark(sid, list(states))
+
+
+def keep_call(sid, name, states):
+    """Keeps what `settle` compares after the call; whether it could."""
+    return write(os.path.join("own", sid + ".calls"), name, json.dumps(states))
 
 
 def settle(sid, path, until=None):
     """Compares a call's kept states with now, but for checkouts recorded already, and appends what moved (all of it
-    once `until` is past); (the kept states, those that did not move), or (None, None) when lost."""
+    once `until` is past), and the checkouts it made and wrote in; (the kept states, those that did not move), or
+    (None, None) when lost."""
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
             states = json.load(f)
@@ -586,9 +653,10 @@ def settle(sid, path, until=None):
     if not isinstance(states, dict):
         states = {}
     done = recorded(sid)[1]
-    still = {top: was for top, was in states.items() if top not in done
+    made = made_here([path for path, was in states.items() if not was], done | {top for top in states if states[top]})
+    still = {top: was for top, was in states.items() if not was or top not in done
              and not (until is not None and time.monotonic() >= until) and (state(top) or (None, None))[1] == was}
-    mark(sid, [top for top in states if top not in still and top not in done])
+    mark(sid, [*made, *(top for top in states if top not in still and top not in done)])
     return states, still
 
 
@@ -654,7 +722,7 @@ def post(hook, sid):
     if isinstance(cwd, str) and os.path.isabs(cwd):
         # its state from before is lost, or the call moved the shell to a checkout pre did not see: changed
         top = top_of(cwd)
-        if states is None or (top not in states and top not in recorded(sid)[1]):
+        if states is None or (not states.get(top) and top not in recorded(sid)[1]):
             mark(sid, [top])
     if path is None:
         return

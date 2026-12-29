@@ -92,8 +92,19 @@ hidden() (
   rm -f "$GIT_INDEX_FILE"
   git update-index --index-info <"$tmp/marked" && git ls-files -z --deleted >"$tmp/names" &&
     git update-index -z --force-remove --stdin <"$tmp/names" && git ls-files -z >"$tmp/names" &&
-    xargs -0 git hash-object --no-filters -- <"$tmp/names" >"$tmp/ids" && git ls-files --stage >"$tmp/marked" &&
-    paste -d ' ' "$tmp/ids" "$tmp/marked" | awk '$1 != $3'
+    git ls-files --stage >"$tmp/marked" || exit 1
+  [ -s "$tmp/marked" ] || exit 0
+  # each one's kind on disk, then what is hashed for it: a link's own text (git hash-object follows a link, to a folder
+  # or to nothing too), nothing for a folder in a file's place
+  : >"$tmp/kinds" && : >"$tmp/read" && mkdir -p "$tmp/links" || exit 1
+  tmp=$tmp xargs -0 sh -c 'for f; do
+    if [ -L "$f" ]; then
+      kind=12 text=$(mktemp "$tmp/links/XXXXXX") && readlink -n "./$f" >"$text" && f=$text || exit 1
+    elif [ -f "$f" ]; then kind=10; else kind=- f=/dev/null; fi
+    echo "$kind" >>"$tmp/kinds" && printf "%s\0" "$f" >>"$tmp/read" || exit 1
+  done' sh <"$tmp/names" &&
+    xargs -0 git hash-object --no-filters -- <"$tmp/read" >"$tmp/ids" &&
+    paste -d ' ' "$tmp/kinds" "$tmp/ids" "$tmp/marked" | awk '$1 != substr($3, 1, 2) || $2 != $4'
 )
 cd "${1:-.}" 2>/dev/null || exit 1
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top" || exit 1

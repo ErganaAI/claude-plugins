@@ -161,6 +161,29 @@ for mark in skip-worktree assume-unchanged; do
   rm "$part/.git/info/attributes" "$part/app.py"
   git -C "$part" update-index "--no-$mark" app.py && git -C "$part" checkout -q app.py
 done
+# A marked symbolic link is its own text, whatever it leads to: a file, a folder, nothing.
+mkdir "$part/dir"
+for to in app.py dir nowhere; do
+  ln -s "$to" "$part/link-$to" && git -C "$part" add "link-$to" && git -C "$part" commit -qm "link $to"
+  unmarked=$("$fp" "$part")
+  git -C "$part" update-index --skip-worktree "link-$to"
+  same "a marked link to $to, not edited" "$unmarked" "$("$fp" "$part")"
+  ln -sfn elsewhere "$part/link-$to"
+  first=$("$fp" "$part")
+  differs "a marked link to $to, led elsewhere" "$unmarked" "$first"
+  ln -sfn "else where" "$part/link-$to"
+  differs "a marked link to $to, led further" "$first" "$("$fp" "$part")"
+  rm "$part/link-$to" && printf '%s' "$to" >"$part/link-$to"
+  differs "a marked link to $to, now a file that holds its text" "$unmarked" "$("$fp" "$part")"
+  rm "$part/link-$to" && git -C "$part" update-index --no-skip-worktree "link-$to" && git -C "$part" checkout -q "link-$to"
+done
+unmarked=$("$fp" "$part")
+git -C "$part" update-index --assume-unchanged app.py && rm "$part/app.py" && ln -s nowhere "$part/app.py"
+differs "a marked file, now a link to nothing" "$unmarked" "$("$fp" "$part")"
+rm "$part/app.py" && mkdir "$part/app.py" && printf 'x\n' >"$part/app.py/x"
+differs "a marked file, now a folder" "$unmarked" "$("$fp" "$part")"
+rm -r "$part/app.py" && git -C "$part" update-index --no-assume-unchanged app.py && git -C "$part" checkout -q app.py
+
 mkdir "$part/far" "$part/near" && printf 'far\n' | tee "$part/far/f" >"$part/near/n" && git -C "$part" add far near && git -C "$part" commit -qm far
 whole=$("$fp" "$part")
 git -C "$part" sparse-checkout set near 2>/dev/null
