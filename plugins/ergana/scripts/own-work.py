@@ -4,6 +4,7 @@
     own-work.py start | pre | post                      (hooks, run as python3 -I, the hook input on stdin)
     own-work.py list <tool> <session id> <cwd> [fingerprint]          prints the list, or nothing
     own-work.py unjudged <session id> <cwd>             prints the one other checkout left to check, or nothing
+    own-work.py as-started <session id> <cwd> <fingerprint> <seconds>   prints "yes" when `as_started` says so in time
 
 `start` (SessionStart startup|clear) begins the session's record, data/own/<session id>, with the line "complete": the
 record holds every call from the start. A session without it (resumed from before the plugin had it) sends no
@@ -45,6 +46,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -238,10 +240,15 @@ def made(sid):
     return found
 
 
-def head_of(top):
+def git_time(until):
+    """The seconds one git read may take: GIT_SECONDS, or what is left before the caller's `until` when that is less."""
+    return GIT_SECONDS if until is None else max(min(GIT_SECONDS, until - time.monotonic()), 0.01)
+
+
+def head_of(top, until=None):
     """(HEAD, origin's branches that are at it) of a checkout, or None."""
     try:
-        run = [subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, timeout=GIT_SECONDS,
+        run = [subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, timeout=git_time(until),
                               env=git_env())
                for args in (["rev-parse", "--verify", "-q", "HEAD"],
                             ["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/remotes"])]
@@ -252,17 +259,17 @@ def head_of(top):
     return run[0].stdout.strip(), set(run[1].stdout.split())
 
 
-def moves_of(top, ref):
+def moves_of(top, ref, until):
     """[(time, commit, message)] of the reflog of `ref`, the latest move first, or None when it cannot be read. Asked
     without signatures: their program would run, and its words would mix with the lines."""
     r = subprocess.run(GIT + ["-C", top, "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs", ref,
-                              "--"], capture_output=True, text=True, errors="surrogateescape", timeout=GIT_SECONDS,
+                              "--"], capture_output=True, text=True, errors="surrogateescape", timeout=git_time(until),
                        env=git_env())
     moves = [re.fullmatch(r"\S+@\{(\d+)\} ([0-9a-f]{40,64}) (.*)", line) for line in r.stdout.split("\n")[:-1]]
     return None if r.returncode or None in moves else [(int(m[1]), m[2], m[3]) for m in moves]
 
 
-def only_fetched(top, default, moves, tip, started, first):
+def only_fetched(top, default, moves, tip, started, first, until):
     """Whether origin's default branch (`default`, its reflog `moves`, now at `tip`) moved by fetches and pulls
     alone since the session's start: its reflog, shared by every worktree, says "update by push" for a push. A move of
     the start's own second counts as since. A clone writes no entry there: a reflog that holds none from before the
@@ -275,16 +282,17 @@ def only_fetched(top, default, moves, tip, started, first):
         if not re.fullmatch(r"(?:fetch|pull)\b.*: fast-forward", message):
             return False
     oldest = subprocess.run(GIT + ["-C", top, "rev-parse", "--verify", "-q", "%s@{%d}" % (default, len(moves))],
-                            capture_output=True, text=True, timeout=GIT_SECONDS, env=git_env())
+                            capture_output=True, text=True, timeout=git_time(until), env=git_env())
     return oldest.returncode == 0 and oldest.stdout.strip() == first
 
 
-def only_pulled(sid, top, was, now):
+def only_pulled(sid, top, was, now, until):
     """Whether the checkout's HEAD went from the session's start (`was`) to `now` by fast-forwards alone (a `git pull`,
     whoever ran it), and holds nothing beyond origin's default branch. Git's reflog names each move of HEAD: a commit, a
     reset, a checkout or a rebase since the start is no pull, nor is the pull or merge of anything but origin's default
     branch by its name (a pull may name nothing: the branch's upstream may be another, so the commit it brought must
-    have been origin's default branch by then), nor a move it does not tell (no reflog kept). A branch of origin at
+    have been origin's default branch by then), nor a move it does not tell (no reflog kept). A `git stash` around the
+    pull writes "reset: moving to HEAD": no move, when the entry before it names the same commit. A branch of origin at
     the new HEAD, other than its default one, may be a push: no pull either; nor is anything once the default branch
     itself was pushed (`only_fetched`): a branch of the session's own, merged into main then pushed, is fast-forwards
     too."""
@@ -292,7 +300,7 @@ def only_pulled(sid, top, was, now):
         started = int(os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime)
         origin, within = [
             subprocess.run(GIT + ["-C", top] + args, capture_output=True, text=True, errors="surrogateescape",
-                           timeout=GIT_SECONDS, env=git_env())
+                           timeout=git_time(until), env=git_env())
             for args in (["rev-parse", "origin/HEAD", "--symbolic-full-name", "origin/HEAD"],
                          ["merge-base", "--is-ancestor", now[0], "origin/HEAD"])]
         if origin.returncode or within.returncode or len(origin.stdout.split()) != 2:
@@ -304,10 +312,13 @@ def only_pulled(sid, top, was, now):
                  for cut in ("", "refs/", "refs/remotes/")}
         pulled = re.compile(r"(?:pull(?: -\S+)*(?: origin(?: %s)?)?(?: -\S+)*|merge (?:%s)): Fast-forward" % (
             re.escape(default[len("refs/remotes/origin/"):]), "|".join(map(re.escape, sorted(names)))))
-        landed = moves_of(top, default) or []
-        for at, sha, message in moves_of(top, "HEAD") or []:  # the latest first
+        landed = moves_of(top, default, until) or []
+        moves = moves_of(top, "HEAD", until) or []
+        for n, (at, sha, message) in enumerate(moves):  # the latest first
             if at <= started and sha == was[0]:
-                return only_fetched(top, default, landed, tip, started, was[0])
+                return only_fetched(top, default, landed, tip, started, was[0], until)
+            if at >= started and message == "reset: moving to HEAD" and [m[1] for m in moves[n + 1:n + 2]] == [sha]:
+                continue
             if at < started or not pulled.fullmatch(message) or not any(t <= at and c == sha for t, c, _ in landed):
                 return False
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -315,19 +326,49 @@ def only_pulled(sid, top, was, now):
     return False
 
 
-def as_started(sid, top, fingerprint):
+def fingerprint_from(top, base, until):
+    """The checkout's fingerprint as its edits gave it when its base was `base` (fingerprint.sh --from), or None: not
+    asked with too little time left before `until`, and stopped then with every process it started."""
+    if until - time.monotonic() < 0.2:
+        return None
+    try:
+        # a group of its own from its start, so the whole of it can be killed
+        p = subprocess.Popen(["/bin/sh", os.path.join(HERE, "fingerprint.sh"), "--from", base, top], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, ValueError):
+        return None
+    with p:
+        try:
+            out = p.communicate(timeout=git_time(until))[0]
+        except (ValueError, subprocess.SubprocessError):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
+            return None
+    return out.strip() if p.returncode == 0 else None
+
+
+def as_started(sid, top, fingerprint, until):
     """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
     a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
     HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
-    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`). An edit
-    fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged."""
-    if kept("own", sid).split("\n")[0] != "complete" or not re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") \
-            or kept("start", sid) != fingerprint:
+    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
+    file edited before the start then gives another fingerprint, since the pull moved the base it hashes, so the same
+    edits on the start's HEAD are compared too (claude-plugins#338). An edit
+    fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged. Once
+    `until` is past, nothing is."""
+    begun = kept("start", sid)
+    if kept("own", sid).split("\n")[0] != "complete" \
+            or not all(re.fullmatch(r"[0-9a-f]{64}", f or "") for f in (fingerprint, begun)):
         return False
-    was, now = kept("own", sid + ".head").split("\n"), head_of(top)
+    was, now = kept("own", sid + ".head").split("\n"), head_of(top, until)
     if now is None:
         return False
-    return now[1] <= set(was[1:]) if now[0] == was[0] else only_pulled(sid, top, was, now)
+    if now[0] == was[0]:
+        return fingerprint == begun and now[1] <= set(was[1:])
+    return only_pulled(sid, top, was, now, until) and (
+        fingerprint == begun or fingerprint_from(top, was[0], until) == begun)
 
 
 def checkouts_named(cwd, command):
@@ -564,7 +605,7 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
             entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
         if top in done:
             entry["changed"] = True
-        elif complete or (top == own[0] and as_started(sid, top, entry.get("fingerprint"))):
+        elif complete or (top == own[0] and as_started(sid, top, entry.get("fingerprint"), until)):
             entry["changed"] = False
         listed.append(entry)
     return listed
@@ -712,7 +753,8 @@ def has_work(sid, top, hook):
         return False
     if kept("own", sid).split("\n")[0] != "complete":
         return True  # resumed with no record: its start may have been kept after its first work
-    return hook["fingerprints"](top, until())[0] != kept("start", sid)
+    fingerprint = hook["fingerprints"](top, until())[0]
+    return fingerprint != kept("start", sid) and not as_started(sid, top, fingerprint, until())
 
 
 def one_unjudged(sid, cwd):
@@ -752,6 +794,12 @@ def main():
         top = one_unjudged(sid, cwd) if ID.fullmatch(sid) and os.path.isabs(cwd) else None
         if top:
             sys.stdout.buffer.write(top.encode("utf-8", "surrogateescape") + b"\n")
+        return 0
+    if mode == "as-started":
+        sid, cwd, fingerprint, seconds = (sys.argv[2:6] + [""] * 4)[:4]
+        if ID.fullmatch(sid) and os.path.isabs(cwd) and re.fullmatch(r"[0-9]{1,2}", seconds) \
+                and as_started(sid, cwd, fingerprint, time.monotonic() + int(seconds)):
+            print("yes")
         return 0
     try:
         hook = json.load(sys.stdin)

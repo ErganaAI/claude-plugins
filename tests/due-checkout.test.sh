@@ -190,6 +190,15 @@ found_so && one_only "$hub" "$(made "$hub")"
 has a-folder-the-session-committed-in-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"mine.py"'
 line=$(made "$hub") && git -C "$hub" checkout -q main && found_so && one_only "$hub" "$line"
 has a-folder-that-left-its-commit-gives-way "$(pre begin_check '{"x":1}')" '"path":"one.py"'
+# a tracked file edited there before the session is not its work either, once a pull moved the base (claude-plugins#338)
+echo 't = 1' >"$origin/tracked.py" && git -C "$origin" add tracked.py && git -C "$origin" commit -q -m tracked
+git -C "$hub" pull -q --ff-only && echo 't = 2' >"$hub/tracked.py" && sleep 1.1
+one_only '?' && found_so && git -C "$hub" rev-parse HEAD >"$tmp/data/own/s1.head"
+git -C "$origin" commit -q --allow-empty -m landed && git -C "$hub" pull -q --ff-only
+has an-edit-from-before-gives-way-after-a-pull "$(pre begin_check '{"x":1}')" '"path":"one.py"'
+again && echo 't = 3' >"$hub/tracked.py"
+has an-edit-of-the-same-file-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"tracked.py"'
+git -C "$hub" checkout -q tracked.py && rm "$tmp/data/own/s1.head"
 # a clean folder gives way even when its fingerprint takes too long
 rm "$hub/here.py" && mkdir "$tmp/slow" && git=$(command -v git)
 printf '#!/bin/sh\ncase "$PWD $*" in "%s diff"*) sleep 1.8 ;; esac\nexec "%s" "$@"\n' "$hub" "$git" >"$tmp/slow/git" && chmod +x "$tmp/slow/git"

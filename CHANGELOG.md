@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.52.2 (2026-12-29)
+
+- A pull in a shared folder that holds an edit from before the session no longer makes Ergana ask the session to record a change it did not make. The session's own edits and commits still count.
+
 ## 0.52.1 (2026-12-29)
 
 - A rules check run before a merge now reads the worktree where the session worked, even when the main folder holds old files that were never committed. Before, it read those files instead.
