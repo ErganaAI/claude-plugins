@@ -204,31 +204,47 @@ WRITES = ("echo x > $d/new.txt", 'echo x >>"$d/new.txt"', "chmod +x $d/a.txt", "
           "echo x | tee -a ${d}/new.txt >/dev/null", "sed -i.bak -e 's/a/b/' $d/a.txt", "rm \"$d/a.txt\"",
           "if true; then touch $d/new.txt; fi", "bash -c \"echo x > $d/new.txt\"", "echo a.txt | xargs -I{} cp {} $d/new.txt",
           "find $d -name a.txt -delete", "for f in $d/a.txt; do echo x > $f; done", "echo x > ../$(basename $d)/new.txt",
-          "(echo x; echo y) 2>/dev/null > `cat ../where`/new.txt", "dd if=a.txt of=$d/new.txt")
+          "(echo x; echo y) 2>/dev/null > `cat ../where`/new.txt", "dd if=a.txt of=$d/new.txt",
+          "chmod -r $d/a.txt; chmod +r $d/a.txt; chmod -r $d/a.txt; touch ../other/new.txt", "chmod -w $d/a.txt; rm -f $d/a.txt",
+          "for d in ../{other,outside}; do echo x > $d/new.txt; done; touch ../other/new.txt", "for n in {other,outside}; do echo x > ../$n/new.txt; done; touch ../other/new.txt",
+          "rm ../oth?r/a.txt", "cd ..; echo x > $PWD/other/new.txt", "n=other; (cd /tmp && ls); echo x > ../$n/new.txt",
+          "n=other; if false; then n=outside; fi; echo x > ../$n/new.txt", "echo x > $PWD/../other/new.txt",
+          "r=$(git rev-parse --show-toplevel); echo x > $r/../other/new.txt", "cd ../outside; cd -; echo x > $PWD/../other/new.txt",
+          "n=outside; read n <<E\nother\nE\necho x > ../$n/new.txt", "n=other; echo x > ../$n/new.txt",
+          "while read -r f; do echo x > ../outside/$f; done < ../rel", "curl -s -o $d/new.txt file://$PWD/a.txt; touch ../other/new.txt",
+          "wget -qO $d/new.txt x; touch ../other/new.txt", "patch $d/a.txt < ../a.patch", "unzip -qd $d ../x.zip; touch ../other/new.txt",
+          'eval "echo x > $d/new.txt"', "find $d -name a.txt -exec sh -c 'echo x > $1' _ {} \\;",
+          "cp --target-directory=$d a.txt; touch ../other/new.txt", "bash <<E\necho x > $d/new.txt\nE",
+          "S=/tmp/none; S=../other; echo x > $S/new.txt",
+          "echo x > $d/new.txt\n" + "cat <<a\n" * 11000)
+with open(os.path.join(TMP, "rel"), "w") as f:
+    f.write("../other/new.txt\n")
+with open(os.path.join(TMP, "a.patch"), "w") as f:
+    f.write("--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n")
 for n, words in enumerate(WRITES):
     sid = "w%d" % n
     hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
     bash(HIDDEN + words, sid=sid)
     status = subprocess.run(["git", "-C", other, "status", "--porcelain"], capture_output=True, text=True).stdout
     found = listed(sid=sid)
-    check("a write through a variable claims no checkout unchanged: %s" % words,
+    check("a write through a variable claims no checkout unchanged: %s" % words[:120],
           status and "changed" not in found[0], (status, found))
     git(other, "reset", "-q", "--hard")
     git(other, "clean", "-qfd")
 READS = ("cat $d/a.txt; ls $d; grep x \"$d/a.txt\" 2>/dev/null; wc -l < $d/a.txt", "cp $d/a.txt ../outside/",
-         "for f in $d/*; do echo \"$f\"; done", "sed -n 1p $d/a.txt; sed -e \"s/a/$d/\" a.txt", "bash -c '[[ a > $0 ]]' b; true",
+         "for f in $d/*; do echo \"$f\"; done", "sed -n 1p $d/a.txt; sed -e \"s/a/$d/\" a.txt", "test $d = b && ! test $d; chmod +x ../outside; true",
          "awk '{ if ($1 > $2) print }' a.txt", "echo 'rm $d/a.txt'; echo \"cp a $d\"", "cat <<E\nrm $d/a.txt > $d/b\nE",
          "echo x > $TMPDIR/f; echo x > \"$HOME/outside/$d.txt\"; echo x >&2", "t=$(mktemp -d); echo x > $t/f; rm -r \"$t\"",
-         "o=../outside; for i in 1 2; do echo x > $o/run-$i.log; done; rm $o/run-$d.log; true", "mkdir -p $d", "echo x >/dev/null $d")
+         "o=%s; for i in 1 2; do echo x > $o/run-$i.log; done; rm -f $o/run-$d.log" % outside, "mkdir -p $d", "echo x >/dev/null $d")
 for n, words in enumerate(READS):
     sid = "r%d" % n
     hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
     bash(HIDDEN + words, sid=sid)
     found = listed(sid=sid)
-    check("a read, or a write outside any checkout, leaves it unchanged: %s" % words.replace("\n", " "),
+    check("a read, or a write outside any checkout, leaves it unchanged: %s" % words.replace("\n", " ")[:120],
           len(found) == 1 and found[0].get("changed") is False, found)
-for n, words in enumerate(("n=other; echo x > ../$n/new.txt", "for n in outside other; do echo x > ../$n/new.txt; done",
-                           "echo x > $HOME/other/new.txt", "cd ../outside; echo x > $PWD/../other/new.txt")):
+for n, words in enumerate(("n=%s; echo x > $n/new.txt" % other, "echo x > $HOME/other/new.txt",
+                           "cd ../outside && o='%s'; for i in 1; do echo x > \"${o}/new.txt\"; done" % other)):
     sid = "t%d" % n
     hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
     bash(words, sid=sid)
@@ -236,6 +252,15 @@ for n, words in enumerate(("n=other; echo x > ../$n/new.txt", "for n in outside 
     check("a write through a variable the command tells lists its checkout, changed: %s" % words,
           len(found) == 2 and found[0].get("changed") is False and found[1].get("changed") is True, found)
     os.remove(os.path.join(other, "new.txt"))
+for words in ("echo x > /System/Library/$a/$b/$c/$d/f", "echo x > $d/f\n" + "cat <<a\n" * 11000, "echo x > $d/f " + "$(" * 7000):
+    hook("start", {"session_id": "quick", "cwd": outside, "source": "startup"})
+    at = time.monotonic()
+    bash(words, sid="quick", cwd=outside, run=False, post=False)
+    with open(os.path.join(DATA, "own", "quick")) as f:
+        lines = f.read().split("\n")
+    check("a command long or wide to read is in doubt at once: %s" % words[:40],
+          "?" in lines and time.monotonic() - at < 3, (lines, time.monotonic() - at))
+    os.remove(os.path.join(DATA, "own", "quick"))
 
 # A file marked skip-worktree or assume-unchanged, whose edits git's status leaves out: a write there is a change.
 for mark in ("skip-worktree", "assume-unchanged"):

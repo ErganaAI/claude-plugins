@@ -14,8 +14,8 @@ data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and PostToolUseFa
 checkout whose state moved to the record. A Bash in the background (or a Monitor), a state lost, a git error, a call
 that left the shell in a checkout pre did not see, or a pre whose post never came with the checkout changed since:
 changed (Q256: silence never proves nothing
-changed). A folder no reading can tell (`cd $W`, or a write to `$W/f` whose variable the command does not tell:
-`written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it is
+changed). A folder no reading can tell (`cd $W`, or a write to `$W/f` whose variable the command does not plainly
+tell: `written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it is
 as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit` whose
 folder can be read, and whose commit is seen (`committed`), also keeps "+<its HEAD> <path>": the one proof that this
 session made a commit there, whoever else works in it. An edit tool's post (Edit, Write, MultiEdit, NotebookEdit)
@@ -64,18 +64,23 @@ DIRS = re.compile(r"""(?:^|[\s;&|<>=("'])((?:cd|pushd|-C)\s+)?(?:"([^"$`\\]+)"|'
 #: checkout unchanged (its line UNSEEN), as before this list.
 UNSEEN_DIR = re.compile(r"""(?:^|[\s;&|("'])(?:cd|pushd|-C)\s+[^\s;&|()]*[$`]""")
 UNSEEN = "?"
-#: The file tools whose words are paths they write, with the letters of their options that take the next word.
-WRITERS = {"cp": "", "mv": "", "rm": "", "ln": "", "install": "gmo", "rsync": "e", "touch": "drt", "chmod": "",
-           "chown": "", "tee": "", "truncate": "s", "sed": "ef", "perl": "e", "dd": ""}
-#: A command that may write through a variable (`> $d/f`, `cp a "$d"`: a file tool, then somewhere a `$`): only those
-#: are read word by word (`written`).
-THROUGH = re.compile(r""">[&|]?\s*(?:["'][^"'\n]*|[^\s;&|<>]*)[$`]""")
-WRITER = re.compile(r"\b(?:%s|find)\s" % "|".join(WRITERS))
-#: Programs that run the command among their words.
+#: What a shell makes something else of: a variable, a substitution, a glob, a brace.
+OPEN = "$`*?[{"
+#: The programs that write to the paths they are given.
+WRITERS = {"cp", "mv", "rm", "ln", "install", "rsync", "touch", "chmod", "chown", "tee", "truncate", "sed", "perl",
+           "dd", "curl", "wget", "patch", "tar", "unzip", "find"}
+#: A command that may write through one (`> $d/f`; a writer, then somewhere a `$`): only those are read (`written`).
+THROUGH = re.compile(r""">[&|]?\s*(?:["'][^"'\n]*|[^\s;&|<>]*)[$`*?[{]""")
+WRITER = re.compile(r"\b(?:%s)\s" % "|".join(sorted(WRITERS)))
+#: A longer one is not read: `without_heredocs` can take 0.25 s here, and four times that at twice the length.
+READ_AT_MOST = 16000
+#: Programs that run the command among their words; words after which an assignment may not run, or not once.
 RUNNERS = {"sudo", "command", "env", "nohup", "time", "timeout", "xargs", "exec"}
-NAMED = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
-#: What the text does not tell of a word (no path holds it).
-UNTOLD = "\0"
+NESTS = {"if", "for", "while", "until", "case", "select", "function", "{"}
+NAMED = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+MKTEMP = re.compile(r"\$\(\s*mktemp(?:\s+-[dqu]+|\s+-t\s+[\w.-]+|\s+(?:/private)?/tmp/[\w.-]+)*\s*\)")
+#: The options that say where curl and wget write.
+SAVES = re.compile(r"-\w*[oDcOP]|--(?:output|dump-header|cookie-jar|directory-prefix)")
 #: No program a checkout's own config names (fsmonitor; filters: state) runs from these reads, before the call is
 #: approved; --no-optional-locks: no index written, so no hook; no partial clone's fetch of a missing object (its
 #: remote's sshCommand or helper): GIT_NO_LAZY_FETCH (git 2.44), and GIT_ALLOW_PROTOCOL, over every protocol.* key;
@@ -156,12 +161,15 @@ def state(folder):
     paths = [entry.split(b" ", FIELDS.get(entry[:1].decode("latin-1"), 0))[-1]
              for entry in outs[4].split(b"\0") if entry[:1] != b"#"]
     # and the files marked skip-worktree (S) or assume-unchanged (lower case), which status never lists
-    for path in paths + [e.partition(b"\t")[2] for e in index if e[:1] == b"S" or e[:1].islower()]:
+    marked = {e.partition(b"\t")[2]: None for e in index if e[:1] == b"S" or e[:1].islower()}
+    for path in [*paths, *marked]:
         if not path:
             continue
         try:
             st = os.lstat(os.path.join(top.encode("utf-8", "surrogateescape"), path))
             digest.update(b"%d %d\0" % (st.st_size, st.st_mtime_ns))
+            if path in marked:
+                digest.update(b"%o\0" % st.st_mode)
         except OSError:
             digest.update(b"-\0")
     # each submodule (a gitlink of the index, in .gitmodules or not) checked out here, read as its own: its dirty files
@@ -393,124 +401,108 @@ def as_started(sid, top, fingerprint, until):
         fingerprint == begun or fingerprint_from(top, was[0], until) == begun)
 
 
-def written(command, cwd):
-    """The paths a command writes to through a variable (a redirection, a file tool's words), or None when no reading
-    can tell one that may be in a checkout. Told: a variable the command itself sets, a `for`'s words, HOME, TMPDIR, PWD,
-    `mktemp`, `pwd` and git's top level; and a name not told, in a folder that is, where no folder it may name is a
-    checkout (`/tmp/run-$n.log`). A variable that is only read is no matter, nor is what a program is given to write."""
-    if not isinstance(command, str) or not (
-            THROUGH.search(command) or WRITER.search(command, 0, max(command.rfind("$"), command.rfind("`"), 0))):
+def suspect(text):
+    """Whether this text may write through a variable, a glob or a brace."""
+    return bool(THROUGH.search(text) or WRITER.search(text, 0, max(map(text.rfind, OPEN)) + 1))
+
+
+def targets(line, shell, heredoc):
+    """The words, each (value, whether it is literal), a simple command writes to; ValueError for a script in them,
+    or in the command's `heredoc`."""
+    names = [os.path.basename(value) for value, _ in line]
+    if names[:1] and names[0] in RUNNERS:
+        first = next((i for i, n in enumerate(names) if n in WRITERS or n in shell["SHELLS"]), len(names))
+        line, names = line[first:], names[first:]
+    name, line = names[0] if names else "", line[1:]
+    if (name == "eval" or set(names) & set(shell["SHELLS"])) and suspect(" ".join(value for value, _ in line)) \
+            or name in shell["SHELLS"] and heredoc and all(value[:1] == "-" for value, _ in line):
+        raise ValueError
+    options = [value for value, _ in line if value[:1] == "-"]
+    if name not in WRITERS \
+            or name in ("sed", "perl") and not any(re.match(r"-\w*i|--in-place", o) for o in options) \
+            or name == "find" and not any(re.match("-(exec|ok|delete|f)", o) for o in options):
         return []
-    from glob import iglob  # here only, as `load`: `pre` runs before every command
-    shell, paths = load("repo-checks.py"), []
+    if name in ("curl", "wget"):
+        return [w for before, w in zip([("", True)] + line, line) if SAVES.match(w[0]) or SAVES.fullmatch(before[0])]
+    if name in ("cp", "ln", "install", "rsync") and not any(re.match(r"-\w*t|--t", o) for o in options) \
+            and all(value[:1] != "-" for value, _ in line[-2:]):
+        return line[-1:]
+    return line
 
-    def told(word, known, here):
-        """The words a shell may make of this one, UNTOLD in place of what the text does not tell."""
-        values, i = [""], 0
-        while i < len(word):
-            named = NAMED.match(word, i)
-            if named:
-                more, i = known.get(named[1] or named[2], [UNTOLD]), named.end()
-            elif word.startswith("$(", i):
-                end = shell["closing"](word, i + 2)
-                inner, i = word[i + 2:end].strip(), end + 1
-                more = [os.path.join(known["TMPDIR"][0], "mktemp")] if re.match(r"mktemp\b", inner) else \
-                    [here] if re.match(r"pwd$|git rev-parse --show-toplevel\b", inner) else [UNTOLD]
-            elif word[i] in "$`":
-                end = word.find("}" if word.startswith("${", i) else "`", i + 1) if word[i:i + 2] != "$" else i
-                more, i = [UNTOLD], len(word) if end < 0 else end + 1
-            else:
-                end = min(n for n in (word.find("$", i), word.find("`", i), len(word)) if n >= 0)
-                more, i = [word[i:end]], end
-            values = [value + one for value in values for one in more]
-            if len(values) > 50:
-                return [UNTOLD]
-        return values
 
-    def targets(name, words):
-        """Which of a file tool's words it writes to."""
-        if name == "find":
-            starts = next((i for i, w in enumerate(words) if w[:1] == "-"), len(words))
-            return words[:starts] if {"-delete", *WRITERS} & set(words) else []
-        found, flags, skip = [], "", False
-        for w in words:
-            if skip:
-                skip = False
-            elif w.startswith("--"):
-                flags += "i" if w.startswith("--in-place") else ""
-            elif w[:1] == "-" and len(w) > 1:
-                flags += w[1:]
-                skip = w[-1] in WRITERS[name]
-            elif w:
-                found.append(w)
-        if name in ("sed", "perl"):  # the first word is the script, but for -e or -f
-            return [] if "i" not in flags else found if {"e", "f"} & set(flags) else found[1:]
-        if name in ("cp", "ln", "install", "rsync") and (name == "rsync" or "t" not in flags):
-            return found[-1:]
-        return found[1:] if name in ("chmod", "chown") else \
-            [w[3:] for w in found if w.startswith("of=")] if name == "dd" else found
+def told(word, known):
+    """The path of this word by the variables `known`, or the temporary folder that holds it (`/tmp/run-$n.log`): one
+    of nobody's checkouts but those made for a moment. None for a relative glob, which stays in a folder the command
+    names. ValueError otherwise."""
+    word = os.path.expanduser(word) if word[:2] == "~/" else word
+    word = NAMED.sub(lambda m: known.get(m[1] or m[2], m[0]), MKTEMP.sub("/tmp/mktemp", word))
+    path = re.split(r"[$`*?\[{]", word, maxsplit=1)[0]
+    if path == word and os.path.isabs(path):
+        return path
+    if ".." not in word and path != word:
+        if not os.path.isabs(word) and not set("$`") & set(word):
+            return None
+        roots = ("/tmp", "/var/folders", os.environ.get("TMPDIR") or "/tmp", os.path.expanduser("~/.cache"))
+        folder = os.path.realpath(path.rpartition("/")[0]) if path[:1] == "/" else ""
+        if any((folder + "/").startswith(os.path.realpath(root) + "/") for root in roots):
+            return folder
+    raise ValueError
 
-    def walk(text, here, known, depth):
-        words, files = [], []
 
-        def end():
-            nonlocal here
-            line, out = list(words), list(files)
-            del words[:], files[:]
-            if line[:1] == ["[["]:  # its `>` compares
-                return
-            while line and (line[0] in shell["LEADING"] or line[0] in ("export", "local", "readonly", "declare")
-                            or shell["ASSIGNMENT"].match(line[0])):
-                name, given, value = line.pop(0).partition("=")
-                if given:
-                    known[name.rstrip("+")] = [UNTOLD] if name[-1] == "+" else told(value, known, here)
-            if line[:1] == ["for"] and line[2:3] == ["in"]:
-                known[line[1]] = [one for w in line[3:] for one in told(w, known, here)] or [UNTOLD]
-            if line and os.path.basename(line[0]) in RUNNERS:
-                line = line[next((i for i, w in enumerate(line) if os.path.basename(w) in WRITERS
-                                  or w in shell["SHELLS"]), len(line)):]
-            name = os.path.basename(line[0]) if line else ""
-            if name == "cd" and len(line) > 1:
-                here = os.path.join(here, os.path.expanduser(line[-1]))
-            elif name in WRITERS or name == "find":
-                out += targets(name, line[1:])
-            elif name in shell["SHELLS"]:
-                script = shell["script_of"]([(w,) for w in line])
-                if script:
-                    walk(script[0], here, dict(known), depth + 1)
-            for word in out:
-                if "$" in word or "`" in word:
-                    paths.extend(p if p[:1] == UNTOLD else os.path.join(here, os.path.expanduser(p))
-                                 for p in told(word, known, here))
-
-        if depth > 3:
-            raise ValueError
-        for token in shell["tokens"](shell["without_heredocs"](text)):
-            if token[0] == "word":
-                words.append(token[1])
-            elif token[0] == "write":
-                files.append(token[1])
-            elif token[0] == "inner":
-                walk(token[1], here, dict(known), depth + 1)
-            else:
-                end()
-        end()
-
+def written(command):
+    """The paths a command writes to through a variable, a glob or a brace, or None when its text does not plainly tell
+    one: the record is then in doubt. No shell is evaluated (claude-plugins#368): a variable is told only when the whole
+    command gives it once, in a plain assignment outside any `if`, loop, function or subshell, a literal or `mktemp`'s
+    answer, or when it is HOME or TMPDIR and is never given. A variable that is only read is no matter; what a program
+    not in WRITERS writes is not seen."""
+    if not isinstance(command, str) or not suspect(command):
+        return []
+    if len(command) > READ_AT_MOST:
+        return None
     try:
-        walk(command, cwd, {"HOME": [os.path.expanduser("~")], "TMPDIR": [os.environ.get("TMPDIR") or "/tmp"],
-                            "PWD": [cwd]}, 0)
-        found = []
-        for path in dict.fromkeys(paths):
-            if path[:1] == UNTOLD:
-                return None
-            parts = os.path.normpath(path).replace(UNTOLD, "*").split(os.sep)
-            open_from = next((i for i, part in enumerate(parts) if "*" in part), len(parts))
-            for n in range(open_from, len(parts)):
-                if any(iglob(os.sep.join(parts[:n + 1] + [".git"]))):
-                    return None
-            found.append(os.sep.join(parts[:open_from]) or os.sep)
-        return found
-    except Exception:  # a command this reading fails on is one it cannot tell
+        shell, known, paths = load("repo-checks.py"), {}, []
+        text = shell["without_heredocs"](command)
+
+        def given(name):  # how often the text says its name but to read it: an assignment, `read`, `for`, `unset`
+            return len(re.findall(r"(?<![\w$-])(?<!\$\{)%s(?!\w)" % name, text))
+
+        for name, value in (("HOME", os.path.expanduser("~")), ("TMPDIR", os.environ.get("TMPDIR") or "/tmp")):
+            if not given(name):
+                known[name] = value
+
+        def read(text, nested, depth=0):
+            if depth > 5:
+                raise ValueError
+            line, files, before = [], [], ""
+            tokens = shell["tokens"](text) + [("op", ";"), ("op", ";")]
+            for n, (kind, *token) in enumerate(tokens[:-1]):
+                if kind == "inner":
+                    read(token[0], True, depth + 1)
+                elif kind != "op":
+                    (line if kind == "word" else files).append(tuple(token[:2]))
+                else:
+                    nested = nested or token[0] in "()" or bool(line) and line[0][0] in NESTS
+                    found = [] if line[:1] == [("[[", False)] else files
+                    gives = []
+                    while line and (line[0][0] in shell["LEADING"] or shell["ASSIGNMENT"].match(line[0][0])):
+                        gives.append(line.pop(0)[0])
+                    for word, literal in found + targets(line, shell, text != command):
+                        if not literal and word != "{}":
+                            paths.append(told(word, known))
+                    after = token[0] + (tokens[n + 1][1] if tokens[n + 1][0] == "op" else "")
+                    plain = before[-1:] != "|" and (after[0] not in "|&" or after in ("||", "&&"))
+                    if plain and not line and not nested:
+                        for name, _, value in (one.partition("=") for one in gives):
+                            value = "/tmp/mktemp" if MKTEMP.fullmatch(value) else \
+                                os.path.expanduser(value) if name + "=~/" in text else value
+                            if given(name) == 1 and not set(OPEN) & set(value):
+                                known[name] = value
+                    before = token[0] if line or gives or files else before + token[0]
+                    line, files = [], []
+
+        read(text, False)
+        return [path for path in paths if path]
+    except Exception:  # a path not told, or a command this reading fails on
         return None
 
 
@@ -551,11 +543,11 @@ def pre(hook, sid):
     tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
     if not (isinstance(cwd, str) and os.path.isabs(cwd)):
         return
-    committing(hook, sid)
     paths = None if UNSEEN_DIR.search(tool_input.get("command") if isinstance(tool_input.get("command"), str) else "") \
-        else written(tool_input.get("command"), cwd)
+        else written(tool_input.get("command"))
     if paths is None:
-        mark(sid, [UNSEEN])
+        mark(sid, [UNSEEN])  # first: whatever stops the rest leaves the doubt
+    committing(hook, sid)
     _, done = recorded(sid)
     states = {}
     for top in checkouts_named(cwd, tool_input.get("command"), paths or ()):

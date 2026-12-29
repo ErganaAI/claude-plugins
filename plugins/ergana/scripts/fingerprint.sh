@@ -47,29 +47,54 @@ files() {
   if [ "${1:-}" = -z ]; then grep -zv '/$'; else grep -v '/"\{0,1\}$'; fi
   [ $? -le 1 ]
 }
-# hidden: what git diff does not show of the checkout's own state, and nothing when there is none: the staged content
-# that is neither HEAD's nor the file's on disk, the fingerprint of each submodule with changes of its own (the diff
-# only says "-dirty"), and the edits of the files marked skip-worktree or assume-unchanged. --empty leaves it out: the
-# rules check reads the same diff, so it would have nothing to judge.
-hidden() {
-  git -c core.quotePath=false status --porcelain=v2 --untracked-files=no --no-renames --ignore-submodules=none \
-    >"$names" || return 1
-  sed -n 's/^1 [^.][^.] N\.\.\. [0-7]* \([0-7]* \)[0-7]* [0-9a-f]* /\1/p' "$names" || return 1
-  # a name git quotes is no folder: an error, so never unchanged
-  sed -n -e 's/^1 .. S.M. [0-7]* [0-7]* [0-7]* [0-9a-f]* [0-9a-f]* //p' \
-    -e 's/^1 .. S..U [0-7]* [0-7]* [0-7]* [0-9a-f]* [0-9a-f]* //p' "$names" >"$paths" || return 1
-  while IFS= read -r sub; do /bin/sh "$self" --timed "$top/$sub" </dev/null || return 1; done <"$paths"
-  git ls-files -v --stage >"$names" && LC_ALL=C sed -n 's/^[Sa-z] //p' "$names" >"$paths" || return 1
-  [ -s "$paths" ] || return 0
-  # an index of the marked files alone, with no mark; a sparse checkout's files that are not on disk are no deletion
-  absent=
-  [ "$(git config --type=bool core.sparseCheckout)" != true ] || absent=--diff-filter=d
-  GIT_INDEX_FILE=$state.index
-  export GIT_INDEX_FILE
-  git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --index-info <"$paths" &&
-    git -c core.fsmonitor=false diff --binary --no-ext-diff --no-textconv $absent
+# setting <key> <value>: a git setting for every git started from here on, over the repository's own (git 2.31).
+setting() {
+  n=${GIT_CONFIG_COUNT:-0}
+  export "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2" GIT_CONFIG_COUNT=$((n + 1))
 }
-case $0 in /*) self=$0 ;; *) self=$PWD/$0 ;; esac
+# content [option] <base>: the diff from the base, the untracked files, and what the diff leaves out.
+content() {
+  git diff --binary --no-ext-diff --no-textconv "$@" &&
+    git ls-files --others --exclude-standard >"$tmp/names" && files <"$tmp/names" &&
+    git ls-files --others --exclude-standard -z >"$tmp/names" && files -z <"$tmp/names" >"$tmp/paths" &&
+    xargs -0 git hash-object -- <"$tmp/paths" && hidden
+}
+# hidden: the edits git diff does not show, and nothing when there is none: those inside a submodule (the diff only says
+# "-dirty") and those of the files marked skip-worktree or assume-unchanged. Staged content that differs from the disk is
+# not here: the rules check judges the file on disk, so staging or committing the rest would ask for it again
+# (own-work.py sees it). --empty leaves all this out: the check reads the same diff, so it would have nothing to judge.
+# No program the repository's config names runs from these reads, and nothing is fetched, as in own-work.py.
+hidden() (
+  export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none GIT_OPTIONAL_LOCKS=0
+  setting core.fsmonitor false
+  setting core.hooksPath /dev/null
+  setting core.splitIndex false
+  setting core.quotePath false
+  git ls-files -v --stage >"$tmp/index" || exit 1
+  sed -n '/^. 160000 /p' "$tmp/index" | cut -f2- >"$tmp/subs"
+  while IFS= read -r sub; do
+    case $sub in '"'*) exit 1 ;; esac # a name git quotes: not read, never unchanged
+    [ -e "$sub/.git" ] || continue
+    (
+      tmp=$tmp/sub
+      mkdir -p "$tmp" && cd "./$sub" || exit 1
+      git config --name-only --get-regexp '^filter\..*\.(clean|process)$' >"$tmp/filters"
+      [ $? -le 1 ] || exit 1
+      while IFS= read -r key; do setting "$key" '' && setting "${key%.*}.required" false; done <"$tmp/filters"
+      content --ignore-submodules=dirty HEAD
+    ) </dev/null >"$tmp/held" || exit 1
+    [ ! -s "$tmp/held" ] || { printf '%s\n' "$sub" && cat "$tmp/held"; } || exit 1
+  done <"$tmp/subs"
+  LC_ALL=C sed -n 's/^[Sa-z] \(1[02]\)/\1/p' "$tmp/index" >"$tmp/marked" && [ -s "$tmp/marked" ] || exit 0
+  # an index of the marked files alone, without those not on disk (a sparse checkout's): the ids of the others are
+  # compared with their files', byte for byte, so git reads no blob and runs no filter
+  export GIT_INDEX_FILE="$tmp/alone"
+  rm -f "$GIT_INDEX_FILE"
+  git update-index --index-info <"$tmp/marked" && git ls-files -z --deleted >"$tmp/names" &&
+    git update-index -z --force-remove --stdin <"$tmp/names" && git ls-files -z >"$tmp/names" &&
+    xargs -0 git hash-object --no-filters -- <"$tmp/names" >"$tmp/ids" && git ls-files --stage >"$tmp/marked" &&
+    paste -d ' ' "$tmp/ids" "$tmp/marked" | awk '$1 != $3'
+)
 cd "${1:-.}" 2>/dev/null || exit 1
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top" || exit 1
 if [ -n "$key" ]; then
@@ -97,16 +122,10 @@ else
   base=$(git rev-parse --verify -q HEAD) || exit 1
   shown=$base
 fi
-state=$(mktemp) && names=$(mktemp) && paths=$(mktemp) || exit 1
-trap 'rm -f "$state" "$names" "$paths" "$state.index"' EXIT
-{
-  printf '%s\n%s\n' "$top" "$shown" &&
-    git diff --binary --no-ext-diff --no-textconv "$base" &&
-    git ls-files --others --exclude-standard >"$names" && files <"$names" &&
-    git ls-files --others --exclude-standard -z >"$names" && files -z <"$names" >"$paths" &&
-    xargs -0 git hash-object -- <"$paths" && hidden
-} >"$state" 2>/dev/null || exit 1
-sum=$({ shasum -a 256 2>/dev/null || sha256sum; } <"$state" | cut -c1-64)
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+{ printf '%s\n%s\n' "$top" "$shown" && content "$base"; } >"$tmp/state" 2>/dev/null || exit 1
+sum=$({ shasum -a 256 2>/dev/null || sha256sum; } <"$tmp/state" | cut -c1-64)
 case $sum in *[!0-9a-f]* | "") exit 1 ;; esac
 [ ${#sum} -eq 64 ] || exit 1
 printf '%s\n' "$sum"

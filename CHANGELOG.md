@@ -5,8 +5,8 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.52.3 (2026-12-29)
 
 - Ergana no longer misses some of a session's own changes when it decides whether to ask for the rules check, such as a file written in another folder through a variable (`echo x > $folder/file`).
-- It now also sees staged content that differs from the file, further edits in a submodule, and edits to files that git was told to skip.
-- A command that only reads through a variable, or writes to a temporary folder, still asks for nothing.
+- It now also sees further edits in a submodule, and edits to files that git was told to skip.
+- When a command does not plainly say where it writes, Ergana no longer takes the session's folders for unchanged. A command that only reads, or writes to a temporary folder, still asks for nothing.
 
 ## 0.52.2 (2026-12-29)
 

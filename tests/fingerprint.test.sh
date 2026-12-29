@@ -105,8 +105,8 @@ if "$fp" --empty "$bare"; then echo "ok   --empty: only nested checkouts"; else 
 printf 'x\n' >"$bare/notes.md"
 differs "an untracked file beside them" "$alone" "$("$fp" "$bare")"
 
-# What the diff leaves out (claude-plugins#368): staged content that is not the file's, a submodule's own edits, the
-# edits of files marked skip-worktree or assume-unchanged. With none of them, the value is the one it always was.
+# What the diff leaves out (claude-plugins#368): a submodule's own edits, the edits of files marked skip-worktree or
+# assume-unchanged. With none of them, the value is the one it always was.
 part="$tmp/part"
 git clone -q "$repo" "$part"
 printf 'print(20)\n' >"$part/app.py"
@@ -120,11 +120,12 @@ same "an ordinary edit hashes the diff alone" "$plain" \
 git -C "$part" add app.py
 same "the edit staged as it is" "$plain" "$("$fp" "$part")"
 printf 'print(21)\n' >"$part/app.py" && git -C "$part" add app.py && printf 'print(20)\n' >"$part/app.py"
-staged=$("$fp" "$part")
-differs "staged content that is not the file's" "$plain" "$staged"
-printf 'print(22)\n' >"$part/app.py" && git -C "$part" add app.py && printf 'print(20)\n' >"$part/app.py"
-differs "other staged content" "$staged" "$("$fp" "$part")"
-git -C "$part" reset -q --hard
+same "a partly staged file: the check judged the one on disk" "$plain" "$("$fp" "$part")"
+git -C "$part" add app.py
+same "its rest staged" "$plain" "$("$fp" "$part")"
+git -C "$part" commit -qm part
+same "then committed: not asked again" "$plain" "$("$fp" "$part")"
+git -C "$part" reset -q --hard HEAD~1
 
 git -c protocol.file.allow=always -C "$part" submodule --quiet add "$repo" "my lib"
 git -C "$part" commit -qm lib
@@ -155,8 +156,9 @@ for mark in skip-worktree assume-unchanged; do
   differs "a file marked $mark, edited" "$clean" "$first"
   printf 'print(26)\n' >"$part/app.py"
   differs "a file marked $mark, edited further" "$first" "$("$fp" "$part")"
-  rm "$part/app.py"
-  differs "a file marked $mark, removed" "$clean" "$("$fp" "$part")"
+  git -C "$part" config filter.evil.clean "touch $tmp/ran-filter; cat" && printf 'app.py filter=evil\n' >"$part/.git/info/attributes"
+  same "a file marked $mark, with a filter" "$("$fp" "$part")" "$("$fp" "$part")"
+  rm "$part/.git/info/attributes" "$part/app.py"
   git -C "$part" update-index "--no-$mark" app.py && git -C "$part" checkout -q app.py
 done
 mkdir "$part/far" "$part/near" && printf 'far\n' | tee "$part/far/f" >"$part/near/n" && git -C "$part" add far near && git -C "$part" commit -qm far
@@ -164,6 +166,23 @@ whole=$("$fp" "$part")
 git -C "$part" sparse-checkout set near 2>/dev/null
 [ ! -e "$part/far/f" ] || { echo "FAIL setup: the checkout is not sparse"; failed=1; }
 same "a sparse checkout's absent files" "$whole" "$("$fp" "$part")"
+
+# In a partial clone, no missing blob is fetched, nor its remote's program run, and the value still comes.
+git -C "$part" config uploadpack.allowFilter true
+partial="$tmp/partial"
+git -c protocol.file.allow=always clone -q --filter=blob:none --sparse "file://$part" "$partial" 2>/dev/null
+missing() { GIT_NO_LAZY_FETCH=1 git -C "$partial" rev-list --objects --all --missing=print | grep -c '^?'; }
+absent=$(missing)
+[ "$absent" -gt 0 ] || { echo "FAIL setup: no blob is missing"; failed=1; }
+lazy=$("$fp" "$partial")
+same "a partial clone's missing blobs stay missing" "$absent" "$(missing)"
+git -C "$partial" config core.sshCommand "touch $tmp/ran-ssh; false" && git -C "$partial" remote set-url origin ssh://x/y
+same "a partial clone with its remote out of reach" "$lazy" "$("$fp" "$partial")"
+git -C "$partial" update-index --assume-unchanged app.py && printf 'print(27)\n' >"$partial/app.py"
+differs "its marked file, edited" "$lazy" "$("$fp" "$partial")"
+for ran in filter ssh; do
+  if [ -e "$tmp/ran-$ran" ]; then echo "FAIL the repository's $ran program ran"; failed=1; else echo "ok   no $ran program ran"; fi
+done
 
 mkdir "$tmp/plain"
 if "$fp" "$tmp/plain" >/dev/null; then echo "FAIL outside git: printed"; failed=1; else echo "ok   outside git"; fi
