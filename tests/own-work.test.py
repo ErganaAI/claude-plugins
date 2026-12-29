@@ -372,6 +372,50 @@ found = after_a_pull("git -C $d worktree add -q -b feat ../$n-feat; w=../$n-feat
                      "git -C $d pull -q --ff-only", pulled="true")
 check("a reflog of origin's main with a push left out is not claimed unchanged", "changed" not in found, found)
 
+# The same with a tracked file already edited before the session (claude-plugins#338): the fingerprint then hashes the
+# base, which a pull moves. Only that edit, exactly as it was, on a HEAD that only pulled, is no change of the session's.
+git(seed, "fetch", "-q", "origin")
+git(seed, "reset", "-q", "--hard", "origin/main")
+with open(os.path.join(seed, "big.txt"), "w") as f:
+    f.write("".join("line %d\n" % n for n in range(40)))
+git(seed, "add", "big.txt")
+git(seed, "commit", "-qm", "big")
+git(seed, "push", "-q", "origin", "HEAD:main")
+
+
+def edited_before(shared):
+    with open(os.path.join(shared, "big.txt"), "a") as f:
+        f.write("an edit from before the session\n")
+
+
+PULL = "git -C $d pull -q --ff-only"
+for name, words, pulled in (
+        ("another session's pull", "git -C $d log -1", PULL),
+        ("the session's own pull", PULL, "true"),
+        ("a write fully undone after a pull", "echo x > $d/r.txt; rm $d/r.txt", PULL)):
+    found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
+    check("a tracked file edited before: %s leaves it as it started" % name,
+          found.get("changed") is False and found.get("empty") is False, found)
+TOUCHED = ("sed -i.bak 's/^line 1$/theirs/' %s/big.txt; git -C %s commit -qm theirs big.txt; "
+           "git -C %s push -q origin HEAD:main; " % (seed, seed, seed))
+for name, words, pulled in (
+        ("the session's edit of that file after a pull", "echo mine >> $d/big.txt", PULL),
+        ("the session's edit of that file before a pull", "echo mine >> $d/big.txt; " + PULL, "true"),
+        ("that edit undone after a pull", "git -C $d checkout -q big.txt", PULL),
+        ("an edit of another tracked file after a pull", "echo mine >> $d/a.txt", PULL),
+        ("a new file after a pull", "echo mine > $d/r.txt", PULL),
+        ("a commit of that edit after a pull", "git -C $d commit -qam mine", PULL),
+        ("a commit of that edit, then a pull", "git -C $d commit -qam mine; git -C $d pull -q --rebase", "true"),
+        ("a commit beside that edit, rebased by a pull and pushed", "git -C $d commit -q --allow-empty -m mine; "
+         "git -C $d pull -q --rebase --autostash; git -C $d push -q origin HEAD:main", "true"),
+        ("a commit beside that edit after a pull, pushed", "git -C $d commit -q --allow-empty -m mine; "
+         "git -C $d push -q origin HEAD:main", PULL),
+        ("a rebase that keeps that edit", "git -C $d fetch -q; git -C $d rebase -q --autostash origin/main", "true"),
+        ("a reset that keeps that edit", "git -C $d fetch -q; git -C $d reset -q --keep origin/main", "true"),
+        ("a pull that touches that file", "git -C $d log -1", TOUCHED + PULL + " --autostash")):
+    found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
+    check("a tracked file edited before: %s is not claimed unchanged" % name, "changed" not in found, found)
+
 # A signed commit in the pulled history: the signature program the checkout's config names never runs from the hook.
 signature = os.path.join(TMP, "signature-program-ran")
 verifier = os.path.join(TMP, "verifier.sh")

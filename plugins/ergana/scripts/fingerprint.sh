@@ -12,6 +12,8 @@
 # It prints the 64 hex digits, or nothing and exits 1: outside a git repository, before the first
 # commit, or after 5 s (when perl is there to time it). Nothing of the repository leaves the
 # machine but the hash.
+# With --from <sha> first, that sha is hashed in place of the merge base when there is a diff from it: the fingerprint
+# these very edits had when the base was <sha>, so own-work.py can tell a pull from a change (claude-plugins#338).
 # With --key first, it prints the checkout's key instead: the cksum of its top level's path, which
 # names the files the done gate keeps per checkout (sent/, cleared/), since one session's agents can
 # work in several checkouts, worktrees nested in its own included (2 Dec 2026).
@@ -32,10 +34,11 @@ elif command -v perl >/dev/null 2>&1; then
   exec perl -e 'setpgrp(0, 0); $SIG{ALRM} = sub { kill "KILL", -$$ }; alarm shift;
     exit(system(@ARGV) >> 8)' 5 /bin/sh "$0" --timed "$@"
 fi
-empty= key=
+empty= key= from=
 case ${1:-} in
   --empty) empty=1 && shift ;;
   --key) key=1 && shift ;;
+  --from) from=${2:?} && shift 2 ;;
 esac
 # files [-z]: the untracked paths read, without the folders of nested checkouts ("dir/", or "dir/"
 # quoted for a name git quotes); no line left is no error.
@@ -63,7 +66,7 @@ if base=$(git merge-base HEAD origin/HEAD 2>/dev/null) && [ -n "$base" ]; then
   # whatever that base is (as --empty judges it): a pull or a fetch that only moves the base is no
   # change, so the base is hashed as "-" (0.21.8). A diff keeps its base, since a rebase changes it.
   # A git error here is not "no diff": the base stays, and the diff below fails on its own.
-  shown=$base
+  shown=${from:-$base}
   git diff --quiet --no-ext-diff --no-textconv "$base" 2>/dev/null && shown=-
 else
   # The HEAD fallback keeps its base: there, a commit shows only as a base that moved.

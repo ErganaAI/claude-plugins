@@ -172,10 +172,17 @@ printf 'x' >"$shared/web/screenshots/b.png"
 differs "a new untracked file after the pull" "$begin" "$("$fp" "$shared")"
 rm "$shared/web/screenshots/b.png"
 printf 'print(10)\n' >"$shared/app.py"
+was=$(git -C "$shared" rev-parse HEAD)
 edited=$("$fp" "$shared")
 differs "an edit after the pull" "$begin" "$edited"
 printf 'print(11)\n' >"$other/README" && git -C "$other" add README && git -C "$other" commit -qm eleven &&
   git -C "$other" push -q origin HEAD
 git -C "$shared" stash -q && git -C "$shared" pull -q --ff-only && git -C "$shared" stash pop -q
 differs "the same edit on a moved base" "$edited" "$("$fp" "$shared")"
+# --from <the earlier base>: the earlier fingerprint for the same edit only, and nothing changes with no diff
+same "--from: the same edit on a moved base" "$edited" "$("$fp" --from "$was" "$shared")"
+printf 'print(12)\n' >"$shared/app.py"
+differs "--from: another edit on a moved base" "$edited" "$("$fp" --from "$was" "$shared")"
+git -C "$shared" checkout -q app.py
+same "--from: no diff" "$("$fp" "$shared")" "$("$fp" --from "$was" "$shared")"
 exit $failed

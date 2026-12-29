@@ -315,19 +315,34 @@ def only_pulled(sid, top, was, now):
     return False
 
 
+def fingerprint_from(top, base):
+    """The checkout's fingerprint as its edits gave it when its base was `base` (fingerprint.sh --from), or None."""
+    try:
+        r = subprocess.run(["/bin/sh", os.path.join(HERE, "fingerprint.sh"), "--from", base, top], capture_output=True,
+                           text=True, timeout=GIT_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
 def as_started(sid, top, fingerprint):
     """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
     a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
     HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
-    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`). An edit
+    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
+    file edited before the start then gives another fingerprint, since the pull moved the base it hashes, so the same
+    edits on the start's HEAD are compared too (claude-plugins#338). An edit
     fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged."""
-    if kept("own", sid).split("\n")[0] != "complete" or not re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") \
-            or kept("start", sid) != fingerprint:
+    begun = kept("start", sid)
+    if kept("own", sid).split("\n")[0] != "complete" \
+            or not all(re.fullmatch(r"[0-9a-f]{64}", f or "") for f in (fingerprint, begun)):
         return False
     was, now = kept("own", sid + ".head").split("\n"), head_of(top)
     if now is None:
         return False
-    return now[1] <= set(was[1:]) if now[0] == was[0] else only_pulled(sid, top, was, now)
+    if now[0] == was[0]:
+        return fingerprint == begun and now[1] <= set(was[1:])
+    return only_pulled(sid, top, was, now) and (fingerprint == begun or fingerprint_from(top, was[0]) == begun)
 
 
 def checkouts_named(cwd, command):
@@ -712,7 +727,8 @@ def has_work(sid, top, hook):
         return False
     if kept("own", sid).split("\n")[0] != "complete":
         return True  # resumed with no record: its start may have been kept after its first work
-    return hook["fingerprints"](top, until())[0] != kept("start", sid)
+    fingerprint = hook["fingerprints"](top, until())[0]
+    return fingerprint != kept("start", sid) and not as_started(sid, top, fingerprint)
 
 
 def one_unjudged(sid, cwd):
