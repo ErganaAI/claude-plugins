@@ -614,8 +614,8 @@ def braces(word, live, depth=0):
 
 def tokens(text):
     """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), ("inner", what
-    a `$(...)` or backquotes hold), which comes before the word it is in, and ("write",) for a redirection to a file
-    (/dev/ apart). Other redirections and comments are left out. A
+    a `$(...)` or backquotes hold), which comes before the word it is in, and ("write", its value) for a redirection to
+    a file (/dev/ apart). Other redirections and comments are left out. A
     word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
     makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
     braces)."""
@@ -634,7 +634,7 @@ def tokens(text):
                 target = "".join(word)
                 if ">" in redirect and not target.startswith("/dev/") \
                         and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
-                    out.append(("write",))
+                    out.append(("write", target))
             else:
                 word, words = "".join(word), None
                 if known:

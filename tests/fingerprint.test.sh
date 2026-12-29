@@ -105,6 +105,66 @@ if "$fp" --empty "$bare"; then echo "ok   --empty: only nested checkouts"; else 
 printf 'x\n' >"$bare/notes.md"
 differs "an untracked file beside them" "$alone" "$("$fp" "$bare")"
 
+# What the diff leaves out (claude-plugins#368): staged content that is not the file's, a submodule's own edits, the
+# edits of files marked skip-worktree or assume-unchanged. With none of them, the value is the one it always was.
+part="$tmp/part"
+git clone -q "$repo" "$part"
+printf 'print(20)\n' >"$part/app.py"
+plain=$("$fp" "$part")
+{
+  git -C "$part" rev-parse --show-toplevel && git -C "$part" merge-base HEAD origin/HEAD &&
+    git -C "$part" diff --binary HEAD
+} >"$tmp/value"
+same "an ordinary edit hashes the diff alone" "$plain" \
+  "$({ shasum -a 256 2>/dev/null || sha256sum; } <"$tmp/value" | cut -c1-64)"
+git -C "$part" add app.py
+same "the edit staged as it is" "$plain" "$("$fp" "$part")"
+printf 'print(21)\n' >"$part/app.py" && git -C "$part" add app.py && printf 'print(20)\n' >"$part/app.py"
+staged=$("$fp" "$part")
+differs "staged content that is not the file's" "$plain" "$staged"
+printf 'print(22)\n' >"$part/app.py" && git -C "$part" add app.py && printf 'print(20)\n' >"$part/app.py"
+differs "other staged content" "$staged" "$("$fp" "$part")"
+git -C "$part" reset -q --hard
+
+git -c protocol.file.allow=always -C "$part" submodule --quiet add "$repo" "my lib"
+git -C "$part" commit -qm lib
+clean=$("$fp" "$part")
+git -C "$part/my lib" fetch -q
+same "a submodule that only fetched" "$clean" "$("$fp" "$part")"
+printf 'print(23)\n' >"$part/my lib/app.py"
+dirty=$("$fp" "$part")
+differs "a submodule edited" "$clean" "$dirty"
+same "a submodule left as it was, by a relative path" "$dirty" \
+  "$(cd "$here/plugins/ergana/scripts" && ./fingerprint.sh "$part")"
+printf 'print(24)\n' >"$part/my lib/app.py"
+differs "a submodule already edited, edited further" "$dirty" "$("$fp" "$part")"
+git -C "$part/my lib" checkout -q app.py
+printf 'new\n' >"$part/my lib/new.md"
+added=$("$fp" "$part")
+differs "a submodule's untracked file" "$clean" "$added"
+printf 'newer\n' >"$part/my lib/new.md"
+differs "a submodule's untracked file, edited" "$added" "$("$fp" "$part")"
+rm "$part/my lib/new.md"
+same "a submodule restored" "$clean" "$("$fp" "$part")"
+
+for mark in skip-worktree assume-unchanged; do
+  git -C "$part" update-index "--$mark" app.py
+  same "a file marked $mark, not edited" "$clean" "$("$fp" "$part")"
+  printf 'print(25)\n' >"$part/app.py"
+  first=$("$fp" "$part")
+  differs "a file marked $mark, edited" "$clean" "$first"
+  printf 'print(26)\n' >"$part/app.py"
+  differs "a file marked $mark, edited further" "$first" "$("$fp" "$part")"
+  rm "$part/app.py"
+  differs "a file marked $mark, removed" "$clean" "$("$fp" "$part")"
+  git -C "$part" update-index "--no-$mark" app.py && git -C "$part" checkout -q app.py
+done
+mkdir "$part/far" "$part/near" && printf 'far\n' | tee "$part/far/f" >"$part/near/n" && git -C "$part" add far near && git -C "$part" commit -qm far
+whole=$("$fp" "$part")
+git -C "$part" sparse-checkout set near 2>/dev/null
+[ ! -e "$part/far/f" ] || { echo "FAIL setup: the checkout is not sparse"; failed=1; }
+same "a sparse checkout's absent files" "$whole" "$("$fp" "$part")"
+
 mkdir "$tmp/plain"
 if "$fp" "$tmp/plain" >/dev/null; then echo "FAIL outside git: printed"; failed=1; else echo "ok   outside git"; fi
 git init -q "$tmp/empty"

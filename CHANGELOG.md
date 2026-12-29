@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.52.3 (2026-12-29)
+
+- Ergana no longer misses some of a session's own changes when it decides whether to ask for the rules check, such as a file written in another folder through a variable (`echo x > $folder/file`).
+- It now also sees staged content that differs from the file, further edits in a submodule, and edits to files that git was told to skip.
+- A command that only reads through a variable, or writes to a temporary folder, still asks for nothing.
+
 ## 0.52.2 (2026-12-29)
 
 - A pull in a shared folder that holds an edit from before the session no longer makes Ergana ask the session to record a change it did not make. The session's own edits and commits still count.

@@ -5,7 +5,8 @@
 # the top level's path and the base's sha (base: `git merge-base HEAD origin/HEAD`, else HEAD; "-"
 # in place of a merge base with no diff from it, so a pull that only moves the base changes nothing),
 # one per line, then `git diff --binary <base>` (committed on the branch and not committed yet),
-# then the untracked files git does not ignore: their names, then their blob hashes. A write
+# then the untracked files git does not ignore: their names, then their blob hashes, then what that diff
+# leaves out, nothing in an ordinary checkout (`hidden`, claude-plugins#368). A write
 # outside the checkout, or to an ignored file, leaves it as it was, and so does any work in another
 # checkout nested in it (DR-0032.D1): a worktree under .claude/worktrees or a repository that no
 # exclude lists is an untracked folder, "dir/", which is left out (git hash-object cannot read it).
@@ -46,6 +47,29 @@ files() {
   if [ "${1:-}" = -z ]; then grep -zv '/$'; else grep -v '/"\{0,1\}$'; fi
   [ $? -le 1 ]
 }
+# hidden: what git diff does not show of the checkout's own state, and nothing when there is none: the staged content
+# that is neither HEAD's nor the file's on disk, the fingerprint of each submodule with changes of its own (the diff
+# only says "-dirty"), and the edits of the files marked skip-worktree or assume-unchanged. --empty leaves it out: the
+# rules check reads the same diff, so it would have nothing to judge.
+hidden() {
+  git -c core.quotePath=false status --porcelain=v2 --untracked-files=no --no-renames --ignore-submodules=none \
+    >"$names" || return 1
+  sed -n 's/^1 [^.][^.] N\.\.\. [0-7]* \([0-7]* \)[0-7]* [0-9a-f]* /\1/p' "$names" || return 1
+  # a name git quotes is no folder: an error, so never unchanged
+  sed -n -e 's/^1 .. S.M. [0-7]* [0-7]* [0-7]* [0-9a-f]* [0-9a-f]* //p' \
+    -e 's/^1 .. S..U [0-7]* [0-7]* [0-7]* [0-9a-f]* [0-9a-f]* //p' "$names" >"$paths" || return 1
+  while IFS= read -r sub; do /bin/sh "$self" --timed "$top/$sub" </dev/null || return 1; done <"$paths"
+  git ls-files -v --stage >"$names" && LC_ALL=C sed -n 's/^[Sa-z] //p' "$names" >"$paths" || return 1
+  [ -s "$paths" ] || return 0
+  # an index of the marked files alone, with no mark; a sparse checkout's files that are not on disk are no deletion
+  absent=
+  [ "$(git config --type=bool core.sparseCheckout)" != true ] || absent=--diff-filter=d
+  GIT_INDEX_FILE=$state.index
+  export GIT_INDEX_FILE
+  git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --index-info <"$paths" &&
+    git -c core.fsmonitor=false diff --binary --no-ext-diff --no-textconv $absent
+}
+case $0 in /*) self=$0 ;; *) self=$PWD/$0 ;; esac
 cd "${1:-.}" 2>/dev/null || exit 1
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top" || exit 1
 if [ -n "$key" ]; then
@@ -74,13 +98,13 @@ else
   shown=$base
 fi
 state=$(mktemp) && names=$(mktemp) && paths=$(mktemp) || exit 1
-trap 'rm -f "$state" "$names" "$paths"' EXIT
+trap 'rm -f "$state" "$names" "$paths" "$state.index"' EXIT
 {
   printf '%s\n%s\n' "$top" "$shown" &&
     git diff --binary --no-ext-diff --no-textconv "$base" &&
     git ls-files --others --exclude-standard >"$names" && files <"$names" &&
     git ls-files --others --exclude-standard -z >"$names" && files -z <"$names" >"$paths" &&
-    xargs -0 git hash-object -- <"$paths"
+    xargs -0 git hash-object -- <"$paths" && hidden
 } >"$state" 2>/dev/null || exit 1
 sum=$({ shasum -a 256 2>/dev/null || sha256sum; } <"$state" | cut -c1-64)
 case $sum in *[!0-9a-f]* | "") exit 1 ;; esac

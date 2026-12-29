@@ -196,6 +196,58 @@ found = listed(sid="s20")
 check("a variable inside the path, in a `bash -c`, claims no checkout unchanged", "changed" not in found[0], found)
 os.remove(os.path.join(other, "new.txt"))
 
+# So is a write through a variable, with no `cd` or `-C` (claude-plugins#368); one the command itself tells is read.
+with open(os.path.join(TMP, "where"), "w") as f:
+    f.write("../other")
+HIDDEN = "d=$(cat ../where); "
+WRITES = ("echo x > $d/new.txt", 'echo x >>"$d/new.txt"', "chmod +x $d/a.txt", "cp a.txt $d/", "cp -t $d a.txt || touch ../other/new.txt",
+          "echo x | tee -a ${d}/new.txt >/dev/null", "sed -i.bak -e 's/a/b/' $d/a.txt", "rm \"$d/a.txt\"",
+          "if true; then touch $d/new.txt; fi", "bash -c \"echo x > $d/new.txt\"", "echo a.txt | xargs -I{} cp {} $d/new.txt",
+          "find $d -name a.txt -delete", "for f in $d/a.txt; do echo x > $f; done", "echo x > ../$(basename $d)/new.txt",
+          "(echo x; echo y) 2>/dev/null > `cat ../where`/new.txt", "dd if=a.txt of=$d/new.txt")
+for n, words in enumerate(WRITES):
+    sid = "w%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(HIDDEN + words, sid=sid)
+    status = subprocess.run(["git", "-C", other, "status", "--porcelain"], capture_output=True, text=True).stdout
+    found = listed(sid=sid)
+    check("a write through a variable claims no checkout unchanged: %s" % words,
+          status and "changed" not in found[0], (status, found))
+    git(other, "reset", "-q", "--hard")
+    git(other, "clean", "-qfd")
+READS = ("cat $d/a.txt; ls $d; grep x \"$d/a.txt\" 2>/dev/null; wc -l < $d/a.txt", "cp $d/a.txt ../outside/",
+         "for f in $d/*; do echo \"$f\"; done", "sed -n 1p $d/a.txt; sed -e \"s/a/$d/\" a.txt", "bash -c '[[ a > $0 ]]' b; true",
+         "awk '{ if ($1 > $2) print }' a.txt", "echo 'rm $d/a.txt'; echo \"cp a $d\"", "cat <<E\nrm $d/a.txt > $d/b\nE",
+         "echo x > $TMPDIR/f; echo x > \"$HOME/outside/$d.txt\"; echo x >&2", "t=$(mktemp -d); echo x > $t/f; rm -r \"$t\"",
+         "o=../outside; for i in 1 2; do echo x > $o/run-$i.log; done; rm $o/run-$d.log; true", "mkdir -p $d", "echo x >/dev/null $d")
+for n, words in enumerate(READS):
+    sid = "r%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(HIDDEN + words, sid=sid)
+    found = listed(sid=sid)
+    check("a read, or a write outside any checkout, leaves it unchanged: %s" % words.replace("\n", " "),
+          len(found) == 1 and found[0].get("changed") is False, found)
+for n, words in enumerate(("n=other; echo x > ../$n/new.txt", "for n in outside other; do echo x > ../$n/new.txt; done",
+                           "echo x > $HOME/other/new.txt", "cd ../outside; echo x > $PWD/../other/new.txt")):
+    sid = "t%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(words, sid=sid)
+    found = listed(sid=sid)
+    check("a write through a variable the command tells lists its checkout, changed: %s" % words,
+          len(found) == 2 and found[0].get("changed") is False and found[1].get("changed") is True, found)
+    os.remove(os.path.join(other, "new.txt"))
+
+# A file marked skip-worktree or assume-unchanged, whose edits git's status leaves out: a write there is a change.
+for mark in ("skip-worktree", "assume-unchanged"):
+    git(other, "update-index", "--" + mark, "a.txt")
+    hook("start", {"session_id": mark, "cwd": other, "source": "startup"})
+    bash("cat a.txt", sid=mark, cwd=other)
+    check("a read of a file marked %s changes nothing" % mark, listed(sid=mark, cwd=other)[0].get("changed") is False)
+    bash("echo x >> a.txt", sid=mark, cwd=other)
+    check("a write to a file marked %s makes it changed" % mark, listed(sid=mark, cwd=other)[0].get("changed") is True)
+    git(other, "update-index", "--no-" + mark, "a.txt")
+    git(other, "checkout", "-q", "a.txt")
+
 # The checkout the session stands in is then compared with its state at the session's start (server#3270), files from
 # before included; a write there, another checkout's start or a record with no start says nothing.
 with open(os.path.join(mine, "before.txt"), "w") as f:
@@ -418,6 +470,22 @@ for name, words, pulled in (
         ("a pull that touches that file", "git -C $d log -1", TOUCHED + PULL + " --autostash")):
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s is not claimed unchanged" % name, "changed" not in found, found)
+
+# The reflog's times are whole seconds: HEAD that came back to the start's commit within its second may have moved since.
+def in_the_second():
+    """Shell words that date git's next moves in the second the next checkout's session starts in."""
+    head = os.path.join(DATA, "own", "p%d.head" % (PULLED[0] + 1))
+    return ("export GIT_COMMITTER_DATE=\"@$(%s -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime))' %s) +0000\"; "
+            % (sys.executable, head))
+
+
+THEN_PULL = "; unset GIT_COMMITTER_DATE; git -C $d pull -q --ff-only"
+found = after_a_pull(in_the_second() + "git -C $d commit -q --allow-empty -m mine; git -C $d push -q origin HEAD:mine-%d; "
+                     "git -C $d reset -q --hard HEAD~1" % PULLED[0] + THEN_PULL, pulled="true")
+check("a commit in the start's own second, reset before a pull, is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull(in_the_second() + "git -C $d stash -q; git -C $d stash pop -q" + THEN_PULL, pulled="true",
+                     setup=edited_before)
+check("a stash in the start's own second leaves it as it started", found.get("changed") is False, found)
 
 # That second fingerprint keeps to the caller's time: none is started with too little left, and one cut leaves no process.
 slow = os.path.join(TMP, "slow")
