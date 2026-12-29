@@ -87,7 +87,8 @@ fi
 # answers through, so a stop during work costs the agent no turn. Only an exact {"through":true} lets the stop go and
 # writes nothing (never `cleared`: a stop that was not due must be asked again once the change lands); an exact
 # {"through":false} refuses; anything else (no network, a timeout, an older Ergana that refuses the field, an
-# answer that is not that) is today's local rule: the stop passes when the checkout is as the session started it,
+# answer that is not that) is today's local rule: the stop passes when the checkout is as the session started it
+# (the same fingerprint, or only a pull since then: own-work.py as-started, in what is left of the 15 seconds),
 # else it is refused once per fingerprint. The call gets what is left of this hook's 15 seconds minus a margin;
 # under 4 seconds left it is not made (a hook that is killed lets the stop through).
 verdict=
@@ -102,7 +103,16 @@ if [ -n "$left" ] && [ "$left" -ge 4 ] && command -v python3 >/dev/null 2>&1; th
   verdict=$(printf '%s' "$input" | python3 -I "$here/ergana-hook.py" check_done "$left" at_stop=true "fingerprint=$sum" $started 2>/dev/null)
 fi
 [ "$verdict" = '{"through":true}' ] && exit 0
-[ "$verdict" = '{"through":false}' ] || [ "$(cat "$data/start/$session" 2>/dev/null)" != "$sum" ] || exit 0
+as_started() {
+  [ "$(cat "$data/start/$session" 2>/dev/null)" != "$sum" ] || return 0
+  now=$(date +%s 2>/dev/null)
+  case "$started_at$now" in '' | *[!0-9]*) return 1 ;; esac
+  left=$((13 - (now - started_at)))
+  [ "$left" -ge 1 ] || return 1
+  [ "$left" -le 5 ] || left=5
+  [ "$(python3 -I "$here/own-work.py" as-started "$session" "$PWD" "$sum" "$left" 2>/dev/null)" = yes ]
+}
+[ "$verdict" = '{"through":false}' ] || ! as_started || exit 0
 find "$data/refused" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 printf '%s\n' "$sum" >"$data/refused/$session" 2>/dev/null || exit 0
 refuse

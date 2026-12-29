@@ -392,6 +392,7 @@ PULL = "git -C $d pull -q --ff-only"
 for name, words, pulled in (
         ("another session's pull", "git -C $d log -1", PULL),
         ("the session's own pull", PULL, "true"),
+        ("a pull between a stash and its pop", "git -C $d stash -q; " + PULL + "; git -C $d stash pop -q", "true"),
         ("a write fully undone after a pull", "echo x > $d/r.txt; rm $d/r.txt", PULL)):
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s leaves it as it started" % name,
@@ -412,9 +413,42 @@ for name, words, pulled in (
          "git -C $d push -q origin HEAD:main", PULL),
         ("a rebase that keeps that edit", "git -C $d fetch -q; git -C $d rebase -q --autostash origin/main", "true"),
         ("a reset that keeps that edit", "git -C $d fetch -q; git -C $d reset -q --keep origin/main", "true"),
+        ("a move of HEAD told as a stash's", "git -C $d fetch -q; git -C $d update-ref -m 'reset: moving to HEAD' HEAD "
+         "origin/main; git -C $d checkout -q HEAD landed.txt", "true"),
         ("a pull that touches that file", "git -C $d log -1", TOUCHED + PULL + " --autostash")):
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s is not claimed unchanged" % name, "changed" not in found, found)
+
+# That second fingerprint keeps to the caller's time: none is started with too little left, and one cut leaves no process.
+slow = os.path.join(TMP, "slow")
+os.makedirs(slow)
+with open(os.path.join(slow, "git"), "w") as f:
+    f.write("#!/bin/sh\necho $$ >>%s/pids\nexec sleep 20\n" % slow)
+os.chmod(os.path.join(slow, "git"), 0o755)
+TIMED = ("import sys, time; g = {'__name__': 'own_work', '__file__': sys.argv[1]}; "
+         "exec(compile(open(sys.argv[1]).read(), sys.argv[1], 'exec'), g); at = time.monotonic(); "
+         "sys.addaudithook(lambda e, a: e == 'subprocess.Popen' and sys.stderr.write('started ')); "
+         "print(g['fingerprint_from'](sys.argv[2], 'HEAD', at + float(sys.argv[3])), time.monotonic() - at)")
+
+
+def timed(seconds):
+    r = subprocess.run([sys.executable, "-I", "-c", TIMED, SCRIPT, mine, str(seconds)], capture_output=True, text=True,
+                       env=env(PATH=slow + os.pathsep + os.environ.get("PATH", "")), timeout=30)
+    said, _, took = r.stdout.strip().partition(" ")
+    pids = open(os.path.join(slow, "pids")).read().split() if os.path.exists(os.path.join(slow, "pids")) else []
+    return said, float(took or 99), pids, r.stderr
+
+
+def alive(pid):
+    return subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] not in "Z"
+
+
+said, took, pids, err = timed(0.1)
+check("no fingerprint is started with too little time left", said == "None" and not err, (said, err))
+said, took, pids, err = timed(1.5)
+check("a slow fingerprint stops at the caller's time", said == "None" and err == "started " and took < 2.8, (said, took, pids, err))
+time.sleep(0.3)
+check("a fingerprint cut leaves no process", pids and not any(map(alive, pids)), pids)
 
 # A signed commit in the pulled history: the signature program the checkout's config names never runs from the hook.
 signature = os.path.join(TMP, "signature-program-ran")

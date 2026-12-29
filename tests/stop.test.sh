@@ -153,6 +153,30 @@ git -C "$nohead" switch -q -c feature
 printf 'b\n' >>"$nohead/app.py" && git -C "$nohead" commit -qam agent
 reset
 expect no-origin-head-committed-on-a-branch "$(run "$nohead" false)" "$en"
+# An edit from before the session, then a pull that touches other files (claude-plugins#338): with no answer of Ergana,
+# the stop goes through. The session's own edit or commit there is refused, and so is a checkout whose start is unknown.
+begin() {
+  reset
+  git -C "$clone" fetch -q && git -C "$clone" reset -q --hard origin/HEAD && printf 'before\n' >>"$clone/app.py" && sleep 1.1
+  mkdir -p "$tmp/data/own" && echo complete >"$tmp/data/own/s1" && "$fp" "$clone" >"$tmp/data/start/s1"
+  git -C "$clone" rev-parse HEAD >"$tmp/data/own/s1.head"
+  echo l >>"$origin/landed" && git -C "$origin" add landed && git -C "$origin" commit -qm landed
+}
+begin && git -C "$clone" pull -q --ff-only
+expect an-edit-from-before-then-a-pull "$(run "$clone" false)" ""
+expect an-edit-from-before-then-a-pull-from-a-subfolder "$(run "$clone/sub" false)" ""
+printf 'mine\n' >>"$clone/app.py"
+expect an-edit-of-the-same-file-after-a-pull "$(run "$clone" false)" "$en"
+begin && git -C "$clone" pull -q --ff-only && echo n >"$clone/notes.md"
+expect a-new-file-after-a-pull "$(run "$clone" false)" "$en"
+rm "$clone/notes.md"
+begin && git -C "$clone" pull -q --ff-only && git -C "$clone" commit -q --allow-empty -m mine
+expect a-commit-after-a-pull "$(run "$clone" false)" "$en"
+begin && git -C "$clone" commit -qam mine && git -C "$clone" pull -q --rebase
+expect a-commit-then-a-pull "$(run "$clone" false)" "$en"
+begin && git -C "$clone" pull -q --ff-only && echo partial >"$tmp/data/own/s1"
+expect a-pull-with-no-record-from-the-start "$(run "$clone" false)" "$en"
+git -C "$clone" reset -q --hard origin/HEAD
 # No workspace signed in for the repository on this machine (0.21.5): no check can run, nothing is gated.
 reset
 echo d >"$repo/i"
