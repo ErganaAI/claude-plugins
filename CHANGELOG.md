@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.52.1 (2026-12-29)
+
+- A rules check run before a merge now reads the worktree where the session worked, even when the main folder holds old files that were never committed. Before, it read those files instead.
+
 ## 0.52.0 (2026-12-28)
 
 - The tokens a change used now reach Ergana even while an older session is still open on the same computer. Before, it could block every count. Nothing counted since 0.50.0 is lost.

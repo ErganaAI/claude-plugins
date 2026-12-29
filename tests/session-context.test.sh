@@ -404,4 +404,22 @@ has video-before-later "$(started linked)" "$offer"
 hasnt video-after-later "$(started listed)" "$offer"
 hasnt video-after-later-worktree "$(started linked)" "$offer"
 has video-later-elsewhere "$(started other)" "$offer"
+
+# The start's fingerprint is kept for the session's life: resumed after 30 days, its work since is not its start (server#3737)
+aged="$tmp/aged" && mkdir -p "$aged/start"
+for id in abc-1 other; do echo first >"$aged/start/$id" && touch -t 202001010000 "$aged/start/$id"; done
+CLAUDE_PLUGIN_DATA=$aged started listed resume >/dev/null
+[ "$(cat "$aged/start/abc-1")" = first ] && echo "ok   start-kept-at-an-old-resume" || { echo "FAIL start-kept-at-an-old-resume"; failed=1; }
+[ ! -e "$aged/start/other" ] && echo "ok   other-old-starts-removed" || { echo "FAIL other-old-starts-removed"; failed=1; }
+# gone all the same (another session's start removed it), it is not written from what the session did since
+start_is() { if [ -e "$aged/start/abc-1" ]; then got=kept; else got=none; fi; [ $got = "$2" ] && echo "ok   $1" || { echo "FAIL $1: $got"; failed=1; }; }
+mkdir -p "$aged/own" && echo complete >"$aged/own/abc-1"
+for source in resume compact; do
+  rm -f "$aged/start/abc-1" && CLAUDE_PLUGIN_DATA=$aged started listed "$source" >/dev/null
+  start_is "no-late-start-at-$source" none
+done
+CLAUDE_PLUGIN_DATA=$aged started listed startup >/dev/null
+start_is a-start-is-kept-at-startup kept
+rm "$aged/start/abc-1" "$aged/own/abc-1" && CLAUDE_PLUGIN_DATA=$aged started listed resume >/dev/null
+start_is a-session-with-no-record-keeps-one-at-resume kept
 exit $failed

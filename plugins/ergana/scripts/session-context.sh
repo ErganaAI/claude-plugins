@@ -151,11 +151,16 @@ fi
 # the plugin's data folder: after a refused stop, the agent's check_done sends it (ergana-tools.sh),
 # so a session that changed nothing in the repository finishes without a check (server
 # docs/done-gate.md, A1). Written after the lines above, so a slow repository never costs them.
-# Files older than 30 days are removed.
+# Files older than 30 days are removed, never this session's own. A resumed or compacted
+# session whose start is gone gets none (own-work.py's record says that it began before): its work so far is no start.
 data=${CLAUDE_PLUGIN_DATA:-}
 if [ -n "$data" ] && [ -n "$cwd" ] && mkdir -p "$data/start" 2>/dev/null; then
+  [ ! -s "$data/start/$id" ] || touch "$data/start/$id" 2>/dev/null
   find "$data/start" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
-  if [ ! -s "$data/start/$id" ]; then
+  began=
+  printf '%s' "$input" | grep -Eq '[{,]"source":"(resume|compact)"' &&
+    [ "$(head -n 1 "$data/own/$id" 2>/dev/null)" = complete ] && began=1
+  if [ -z "$began" ] && [ ! -s "$data/start/$id" ]; then
     sum=$("$(cd "$(dirname "$0")" && pwd)/fingerprint.sh" "$cwd") &&
       printf '%s' "$sum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' &&
       printf '%s\n' "$sum" >"$data/start/$id"

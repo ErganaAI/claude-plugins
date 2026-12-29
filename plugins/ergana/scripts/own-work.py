@@ -37,8 +37,9 @@ Each says its branch and origin (never a path), `changed`, and, unless the recor
 is given for the cwd's, its fingerprint (fingerprint.sh, the given one for the cwd's) and whether it has nothing to
 check; once the time given is spent, "unknown" and not empty.
 
-`unjudged` (and ergana-hook.py, for a stop in a clean checkout, server#3737) looks at the other worktrees this session
-committed in: see `unjudged`'s own words. Python 3.9, standard library only.
+`unjudged` (from a checkout with none of this session's work, `has_work`; and ergana-hook.py, for a stop in a clean one,
+server#3737) looks at the other worktrees this session committed in: see `unjudged`'s own words. Python 3.9, standard
+library only.
 """
 import hashlib
 import json
@@ -340,6 +341,22 @@ def checkouts_named(cwd, command):
     return list(dict.fromkeys(filter(None, map(checkout_top, sorted(found)))))
 
 
+def settle_pending(sid, until):
+    """The calls whose post has not come (yet), settled: what moved since is changed, all of it once `until` is past."""
+    try:
+        pending = os.listdir(calls(sid))
+    except OSError:
+        pending = []
+    for name in filter(ID.fullmatch, pending):
+        path = os.path.join(calls(sid), name)
+        # never written back (its post may remove it meanwhile): what moved is recorded, so not compared again
+        if settle(sid, path, until)[1] == {}:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def calls(sid):
     return os.path.join(data(), "own", sid + ".calls")
 
@@ -526,18 +543,7 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
     own = checkout_of(cwd, max(until, time.monotonic() + 1))
     if own is None:
         return None
-    try:
-        pending = os.listdir(calls(sid))
-    except OSError:
-        pending = []
-    for name in filter(ID.fullmatch, pending):  # a call whose post has not come (yet): what moved since is changed
-        path = os.path.join(calls(sid), name)
-        # never written back (its post may remove it meanwhile): what moved is recorded, so not compared again
-        if settle(sid, path, until - 1)[1] == {}:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+    settle_pending(sid, until - 1)
     complete, done = recorded(sid)
     # the one the last stop was refused for comes first of the others: it is the one Ergana then names
     asked = kept("due", sid + ".stop")
@@ -686,14 +692,37 @@ def refuse(sid, found):
         write("refused", "%s.%s" % (sid, found["key"]), found["entry"]["fingerprint"])
 
 
+def has_work(sid, top, hook):
+    """Whether a check of this checkout could show work of this session: it holds something to check, and this session
+    committed there what origin's default branch does not have yet, or changed it since its start. Files left there from
+    before are not its work (server#3737: a main folder's old untracked files were judged in place of the worktree that
+    landed). Any doubt says yes. Each reading has its own time: a slow one never hides what another said."""
+    def until():
+        return time.monotonic() + 5
+    if hook["fingerprints"](top, until(), "unread")[1]:
+        return False
+    sha = made(sid).get(top)
+    if sha:
+        ahead = hook["git"](top, ["rev-list", "HEAD", "--not", "origin/HEAD"], until())
+        if ahead is None or sha in ahead.split("\n"):
+            return True
+    settle_pending(sid, until())
+    complete, done = recorded(sid)
+    if complete and top not in done:
+        return False
+    if kept("own", sid).split("\n")[0] != "complete":
+        return True  # resumed with no record: its start may have been kept after its first work
+    return hook["fingerprints"](top, until())[0] != kept("start", sid)
+
+
 def one_unjudged(sid, cwd):
-    """The checkout a check started from a clean one is for: the one the last stop was refused for, else the only one
-    left to check, those pushed first. None when there is none, or no telling which."""
-    until = time.monotonic() + 5
+    """The checkout a check started from one with none of this session's work is for: the one the last stop was refused
+    for, else the only one left to check, those pushed first. None when there is none, or no telling which."""
     hook = load("ergana-hook.py")
-    own = hook["checkout_of"](cwd, until)
-    if own is None or not takes("begin_check", sid, cwd):
+    own = hook["checkout_of"](cwd, time.monotonic() + 5)
+    if own is None or not takes("begin_check", sid, cwd) or has_work(sid, own[0], hook):
         return None
+    until = time.monotonic() + 5
     left = [found for found in unjudged(sid, own, until, hook) if found["state"] != "checked"]
     if time.monotonic() >= until:
         return None  # some were not read
