@@ -159,6 +159,40 @@ git -C "$tmp/apart" checkout -q -b apart && echo 'x = 1' >"$tmp/apart/apart.py" 
   git -C "$tmp/apart" commit -q -m apart
 again && own "$tmp/apart" "+$tmp/apart" "$(made "$tmp/apart")"
 hasnt another-repository-is-never-judged "$(pre begin_check '{"x":1}')" 'apart.py'
-again && echo 'y = 1' >"$hub/here.py"
+again && own "$hub" "$tmp/one" "$(made "$tmp/one")" && echo 'y = 1' >"$hub/here.py"
 has a-folder-with-work-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"here.py"'
+# files left in the folder since before the session are not its work: its worktree is judged. Its own work there is
+found_so() { mkdir -p "$tmp/data/start" && "$fp" "$hub" >"$tmp/data/start/s1"; }
+one_only() { again && own "$@" "$tmp/one" "$(made "$tmp/one")"; }
+found_so && one_only "$hub"
+out=$(pre begin_check '{"x":1}')
+has files-from-before-the-session-give-way-to-its-worktree "$out" '"path":"one.py"'
+hasnt files-from-before-the-session-are-not-judged "$out" 'here.py'
+again && own "$hub"
+has files-from-before-are-judged-with-no-worktree-left "$(pre begin_check '{"x":1}')" '"path":"here.py"'
+one_only "$hub" && echo 'z = 1' >"$hub/new.py"
+has a-folder-changed-since-the-start-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"new.py"'
+one_only
+has a-folder-the-session-never-changed-gives-way "$(pre begin_check '{"x":1}')" '"path":"one.py"'
+one_only '?'
+has a-folder-the-record-cannot-tell-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"new.py"'
+rm "$hub/new.py"
+one_only "$hub" && sed -i.bak 1s/complete/partial/ "$tmp/data/own/s1" && rm "$tmp/data/own/s1.bak"
+has a-start-kept-by-a-resumed-session-is-not-trusted "$(pre begin_check '{"x":1}')" '"path":"here.py"'
+# a command of the session there that did not end yet, or was interrupted, counts
+one_only && (cd "$hub" && printf '{"session_id":"s1","cwd":"%s","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"python3 gen.py"}}' "$hub" |
+  python3 -I "$scripts/own-work.py" pre) && echo 'g = 1' >"$hub/gen.py"
+has a-command-with-no-end-counts "$(pre begin_check '{"x":1}')" '"path":"gen.py"'
+rm -rf "$hub/gen.py" "$tmp/data/own/s1.calls"
+# its commit there counts until origin's default branch has it, or the folder left it
+git -C "$hub" checkout -q -b mine && echo 'm = 1' >"$hub/mine.py" && git -C "$hub" add mine.py && git -C "$hub" commit -q -m mine
+found_so && one_only "$hub" "$(made "$hub")"
+has a-folder-the-session-committed-in-is-judged-itself "$(pre begin_check '{"x":1}')" '"path":"mine.py"'
+line=$(made "$hub") && git -C "$hub" checkout -q main && found_so && one_only "$hub" "$line"
+has a-folder-that-left-its-commit-gives-way "$(pre begin_check '{"x":1}')" '"path":"one.py"'
+# a clean folder gives way even when its fingerprint takes too long
+rm "$hub/here.py" && mkdir "$tmp/slow" && git=$(command -v git)
+printf '#!/bin/sh\ncase "$PWD $*" in "%s diff"*) sleep 1.8 ;; esac\nexec "%s" "$@"\n' "$hub" "$git" >"$tmp/slow/git" && chmod +x "$tmp/slow/git"
+one_only "$hub"
+has a-slow-clean-folder-gives-way "$(PATH="$tmp/slow:$PATH" "$scripts/due-checkout.sh" begin s1 "$hub" ag1)" "$tmp/one"
 exit $failed
