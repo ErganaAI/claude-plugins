@@ -322,7 +322,7 @@ for t in report_step open_change check_done report_session_tokens; do
   has "connector-$t-denied" "$out" '"permissionDecision":"deny"'
   has "connector-$t-names-the-plugins" "$out" "Call mcp__plugin_ergana_ergana__$t instead: mcp__claude_ai_Ergana__$t is a Claude.ai connector's copy"
 done
-for t in begin_simulation record_simulation; do
+for t in begin_simulation record_simulation begin_review record_review; do
   has "connector-$t-denied" "$(copy Ergana "$t" ergana:simulate)" '"permissionDecision":"deny"'
 done
 has connector-other-name-denied "$(copy Ergana_AI begin_check ergana:check)" 'mcp__claude_ai_Ergana_AI__begin_check is a Claude.ai'

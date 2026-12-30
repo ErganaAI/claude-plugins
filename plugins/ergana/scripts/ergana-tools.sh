@@ -42,6 +42,8 @@
 # - begin_simulation and record_simulation (0.46.0) are for the ergana:simulate subagent only; simulation-input.py
 #   builds their whole input: the subagent's own id and type and, for record_simulation, what it used, whatever the
 #   agent typed. They come back approved for the same reason as the three below;
+# - begin_review and record_review are for the ergana:reviewer subagent only, in the same way: review-input.py builds
+#   their whole input, the digests of the change's files and the proof of the code handed over included;
 # - check_done, begin_check and record_check also come back approved (permissionDecision "allow", 0.25.1),
 #   once every refusal above has passed: Claude Code's auto mode refuses a call whose input a hook changed
 #   after its review, so the done gate could never be passed there. Only these three, as an approval skips the
@@ -69,7 +71,7 @@ if [ "${1:-}" = connector ]; then
     sed -E 's/^"tool_name":"mcp__(.*)__([A-Za-z0-9_-]+)"$/\1 \2/')
   if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then
     case ${copy#* } in
-      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | report_session_tokens | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
+      before_edit | session_state | session_agent | subagent_stop | report_pack_checks | report_pack_tools | answer_pack_install | report_repo_checks | report_repo_setup | answer_repo_checks | report_session_tokens | session_process | check_done | begin_check | record_check | begin_simulation | record_simulation | begin_review | record_review | report_step | next_step | record_step | report | open_change | report_change | abandon_change | get_messages) ;;
       *) exit 0 ;;
     esac
   fi
@@ -114,6 +116,13 @@ case $tool in
     command -v python3 >/dev/null 2>&1 || deny "Ergana's simulation needs python3 on this machine."
     printf '%s' "$input" | python3 -I "$(dirname "$0")/simulation-input.py" "$tool" ||
       deny "Ergana's plugin could not build this simulation call. Try again."
+    exit 0 ;;
+  begin_review | record_review)
+    printf '%s' "$outer" | grep -Eq '[{,]"agent_type":"ergana:reviewer"' ||
+      deny "Ergana's $tool is for the ergana:reviewer subagent only: start that subagent as Ergana's review instructions say."
+    command -v python3 >/dev/null 2>&1 || deny "Ergana's review needs python3 on this machine."
+    printf '%s' "$input" | python3 -I "$(dirname "$0")/review-input.py" "$tool" ||
+      deny "Ergana's plugin could not build this review call. Try again."
     exit 0 ;;
 esac
 # A check tool is never sent with the agent's own values.
