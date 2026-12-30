@@ -342,6 +342,18 @@ check("no-name-is-sent", "typed" not in json.dumps(sent) and home not in json.du
 # A person's own file whose name ends another one's is not what a copy wrote.
 did(repo, ("Bash", {"command": f"cp /x/xelsewhere.py {repo}/"}))
 check("a-name-inside-another-is-not-that-file", "elsewhere.py" in os.listdir(repo) and len(begin(repo)[0]["unread"]) == 1)
+# Written through a brace, and a stray file whose name is in every command.
+write(repo, "lib/b.py", "x = 1\n")
+did(repo, ("Bash", {"command": "echo x | tee lib/{a,b}.py"}))
+check("a-file-written-through-a-brace-is-found", len(begin(repo)[0]["unread"]) == 2)
+os.unlink(os.path.join(repo, "lib/b.py"))
+write(repo, "out", "not ours\n")
+did(repo, *[("Bash", {"command": f"timeout 9 make checkout-{n} > $LOGS/{n}.output && cp $A/{n} $B/"}) for n in range(8_000)],
+    ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+began = time.time()
+sent = begin(repo)[0]
+check("a-stray-short-name-costs-nothing", isinstance(sent, dict) and len(sent["unread"]) == 2 and time.time() - began < 15, sent)
+os.unlink(os.path.join(repo, "out"))
 # A long session: its last write is found behind thousands of commands that name none of these files.
 did(repo, *[("Bash", {"command": f"cp /x/{n}.txt $OUT/{n}.txt && cat <<'E' > /tmp/{n}\n{'x' * 900}\nE"}) for n in range(8_000)],
     ("Write", {"file_path": os.path.join(repo, "typed.py")}))
@@ -457,6 +469,14 @@ commit(tree, **{"w.py": "w = 1\n"})
 sent, text = begin(repo, checkout=tree)
 check("another-checkout-is-reviewed", (sent["branch"], sent["files"]) == ("aside", expected(tree, "w.py")), sent)
 check("no-local-path-is-sent", home not in json.dumps(sent), sent)
+
+# Claude Code puts a longer answer in a file of its own, which the Reviewer may not open: the instructions count too.
+repo = repository()
+commit(repo, **{"near.py": "".join(f"value_{n:05} = {n:05}\n" for n in range(1_600))})
+sent, text = begin(repo)
+check("one-part-comes-inline", 35_000 > len(text) > 30_000 and len(sent["parts"]) == 1 and proves(sent, text), len(text))
+text = answered(repo, "begin_review", {"run_id": RUN, "instructions": "THE BRIEF " * 1_500})
+check("a-long-brief-puts-it-in-a-file", len(text) < 20_000 and "part-1.md" in text and proves(sent, text), len(text))
 
 # Past 40,000 characters, in files it opens one by one.
 repo = repository()

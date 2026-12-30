@@ -16,11 +16,12 @@ Ergana names it (`base`). From that checkout's commits, never its uncommitted fi
 - `parts`: the SHA-256 of the code hidden at the end of each part of those files' diff;
 - `unread`, for an Ergana that takes it (server-fields.py): one digest per file this Reviewer is due for and could not
   read, too large or not committed. Of the files git does not know, only those this session wrote (`wrote`).
-PostToolUse (`answered`): the diff goes to the Reviewer after Ergana's answer, inline up to 40,000 characters, else in
+PostToolUse (`answered`): the diff goes to the Reviewer after Ergana's answer, inline up to 40,000 characters in all, else in
 files of $CLAUDE_PLUGIN_DATA/review/<session>.<agent>/ that only it may open (review-gate.py). They are deleted once the
 review is recorded, or after a day. Ergana gets no path and no code.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -186,9 +187,13 @@ def wrote(names, top, hook):
         return found
     until = time.monotonic() + WROTE_SECONDS
     bases = {os.path.basename(name) for name in left}
-    # As a transcript writes them: a long session's other lines cost no more than this search.
-    named = re.compile("|".join(re.escape(json.dumps(base, ensure_ascii=False)[1:-1]) for base in bases)
-                       .encode("utf-8", "surrogateescape"))
+    own["load"] = functools.lru_cache(maxsize=None)(own["load"])  # one reading of the shell's grammar, not one a command
+    # A command names a file whole, or through a brace; its line is searched first, as the transcript writes it.
+    names = [re.escape(base) for base in {os.path.basename(name) for name in left}]
+    brace = r"\{[^{}\s\"]*,[^{}\s\"]*\}"
+    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(names)})(?![\w-])|{brace}")
+    raw = [re.escape(json.dumps(os.path.basename(name), ensure_ascii=False)[1:-1]) for name in left]
+    in_line = re.compile("|".join([*raw, brace]).encode("utf-8", "surrogateescape"))
 
     def tell(folder, path, command=None):
         full = os.path.normpath(os.path.join(folder, path))
@@ -211,7 +216,7 @@ def wrote(names, top, hook):
                 if time.monotonic() > until:
                     raise Refused(f"{len(left):,} files git does not know lie here, and telling which ones this session"
                                   " wrote took too long: commit those of the change, and remove or ignore the others")
-                if b'"tool_use"' not in line or not named.search(line):
+                if b'"tool_use"' not in line or not in_line.search(line):
                     continue
                 try:
                     row = json.loads(line)
@@ -222,6 +227,8 @@ def wrote(names, top, hook):
                             tell(cwd, typed.get("file_path") or typed["notebook_path"])
                         elif used["name"] in ("Bash", "Monitor"):
                             command = typed["command"]
+                            if not named.search(command):
+                                continue
                             paths = own["written_plainly"](command)
                             if paths is None:
                                 paths = [each[1] for each in REDIRECTED.findall(command)]
@@ -573,15 +580,16 @@ def answered(hook):
     parts = [os.path.join(folder, f"part-{number}.md") for number in range(1, run["parts"] + 1)]
     if str(hook.get("tool_name")).endswith("__begin_review") and structured.get("run_id"):
         write_private(os.path.join(folder, "top"), run["top"].encode("utf-8", "surrogateescape"))
-        if len(parts) == 1:
-            with open(parts[0], encoding="utf-8") as handle:
-                code = handle.read()
-        else:
+        said = "\n\n".join([text, "\n".join(run["said"]), ""])
+        with open(parts[0], encoding="utf-8") as handle:
+            code = handle.read()
+        # Claude Code keeps a longer answer in a file of its own, which the Reviewer may not open.
+        if len(parts) > 1 or len(said) + len(code) > work["BATCH_CHARS"]:
             code = (
-                f"The code to review is in {len(parts)} files. Open each one with Read, to its last line, which holds"
-                " its code:\n" + "\n".join(parts)
+                f"The code to review is in {len(parts)} file{'s'[:len(parts) > 1]}. Open each one with Read, to its last"
+                " line, which holds its code:\n" + "\n".join(parts)
             )
-        work["emit"]("\n\n".join([text, "\n".join(run["said"]), code]))
+        work["emit"](said + code)
     elif str(hook.get("tool_name")).endswith("__record_review") and structured.get("recorded") is True:
         kept = os.path.join(reviewed, f"{run['change']}.{run['reviewer']}")
         unread = structured.get("unread")
