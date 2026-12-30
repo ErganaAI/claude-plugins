@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.53.1 (2026-12-30)
+
+- Ergana's Reviewer now starts even when the call names a model, as a hook of your own may ask of every agent. The name is left out, the Reviewer runs on its own model, and the session is told so.
+
 ## 0.53.0 (2026-12-30)
 
 - Ergana has a Reviewer of its own, started when its review instructions ask for it. Ergana can then prove that every file of the change was handed to it.

@@ -3,7 +3,8 @@
 stdin; no output means no opinion.
 
 - Agent: a Reviewer starts with the prompt Ergana's instructions give and nothing else. What its caller believes about
-  the change is not evidence, and another model or an isolated copy would not be the review Ergana holds the proof of.
+  the change is not evidence, and an isolated copy would not be the review Ergana holds the proof of. A model named in
+  the call, which a person's own hook may ask of every agent, is left out: the Reviewer runs on its own.
 - SendMessage: nobody writes to a Reviewer once it runs.
 - Read, Edit and Write by anyone else: never the folder a Reviewer is handed its code in.
 - In the Reviewer itself: Read, Grep and Glob in the change's checkout; Read alone in the folder of the code it was
@@ -44,10 +45,13 @@ QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 BARE = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~-]*")
 
 
-def decide(decision, reason, **more):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                             "permissionDecisionReason": reason, **more}}, separators=(",", ":")))
+def answer(**fields):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}}, separators=(",", ":")))
     sys.exit(0)
+
+
+def decide(decision, reason, **more):
+    answer(permissionDecision=decision, permissionDecisionReason=reason, **more)
 
 
 def deny(reason):
@@ -106,9 +110,12 @@ def launch(asked):
         deny("Ergana's Reviewer starts with this prompt and nothing else: a line `change_id: <the change's id>`, a line"
              " `reviewer: general` or `reviewer: security` and, when the change is in another folder than this"
              " session's, a line `checkout: <that folder's absolute path>`.")
-    more = sorted(name for name, value in asked.items() if name not in LAUNCH and value not in (None, "", False))
+    more = sorted(name for name, value in asked.items() if name not in LAUNCH | {"model"} and value not in (None, "", False))
     if more:
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
+    if asked.get("model"):
+        answer(updatedInput={name: value for name, value in asked.items() if name != "model"},
+               additionalContext="Ergana's Reviewer runs on its own model: the one this call named was left out.")
 
 
 def git_read(command, top, cwd, own):
