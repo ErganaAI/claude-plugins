@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.56.0 (2026-12-30)
+
+- Ergana no longer has rule packs: a push runs no pack check, shows no pack line, and no install is offered at session start.
+
 ## 0.55.0 (2026-12-30)
 
 - When a review starts, the plugin can tell Ergana which files the Reviewer could not read: too large, or not committed. A new file counts only when the session wrote it.

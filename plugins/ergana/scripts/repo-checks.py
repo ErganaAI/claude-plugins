@@ -16,18 +16,18 @@ be sent, no setup offered. There is no fallback to another branch.
     check.<name>.dir = <folder>            optional: the command runs there, with the files under it only
 
 Other lines are not this script's. Callers load it by its path (with `__file__`) and use `read`, `plan` (one check's command for a
-list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `line_of` (the
-commits and the pushes of a command line, #276), `commits`, `carries` and `committed` (what such a push takes), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
+list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
+commits of a command line), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
 question dialog: `asked` and `answered` read their answer (DR-0492.D1).
 
 What Ergana is told goes through ergana-hook.py (fresh headers, DR-0059.D1): the repository's remote URL, names,
 results, durations, a count, a commit and its date; never a command, an output, a file name or a path. Each run of
 a commit's checks is sent by a detached process (report_repo_checks), so the commit never waits. At session start
-`probe` sends how many checks the default branch declares (report_repo_setup) while pack-install.py probes the rule
-packs, and prints one of the two answers, the packs' first; with neither, when pack-install.py's probe says so, the
-offer of the demo video tool (demo-video/demo-video.py). The person's waiting Ideation jobs, which the same probe
-counts, get their own line before it. A failure is written to checks/report.log in the
+`probe` sends how many checks the default branch declares (report_repo_setup) while it asks plugin_settings, and prints
+the answer to the report; with none, when the settings say so, the offer of the demo video tool
+(demo-video/demo-video.py). The person's waiting Ideation jobs, which the settings count, get their own line before it.
+A failure is written to checks/report.log in the
 plugin's data folder, never shown. Python 3.9, standard library only.
 """
 import hashlib
@@ -353,30 +353,6 @@ WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
 READ = {"git", "cd", "pushd", "popd", "eval"}
 ADDS = ("add", "stage")
 DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
-#: What a push's checks need to judge a commit before it runs (#276): every command of the line up to the push is one of these,
-#: used in a way that changes no file and no branch. Anything else, and the line is not judged. STEADY and STEADY_GIT: those
-#: that do not fail in ordinary use, so what follows their `&&` runs.
-STEADY = {"echo", "printf", "export", "set", "true", ":", "pwd", "date", "sleep", "cd"}
-QUIET = STEADY | {"grep", "egrep", "fgrep", "rg", "which", "type", "test", "[", "[[", "ls", "cat", "head", "tail", "wc", "jq",
-                  "basename", "dirname"}
-FILTERS = {"cat", "head", "tail", "wc"}  # steady behind a pipe
-STEADY_GIT = {"add", "stage", "commit", "push", "status", "log", "show", "branch", "checkout", "switch"}
-QUIET_GIT = {"status", "log", "show", "diff", "rev-parse", "rev-list", "ls-files", "ls-remote", "describe", "merge-base"}
-BRANCH_READS = {"--show-current", "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv"}
-#: git's settings (`-c`) and variables that change nothing of what a commit takes.
-QUIET_SETTINGS = ("user.", "color.", "advice.", "gpg.", "commit.gpgsign=", "core.hookspath=", "core.editor=", "core.pager=")
-MOVING_VARIABLE = re.compile(r"GIT_(?!AUTHOR_|COMMITTER_|EDITOR|SEQUENCE_EDITOR|PAGER|SSH|TERMINAL_PROMPT|TRACE)\w*\+?=")
-#: The options of `git add`, `git commit` and `git push` with which what is taken is known.
-ADD_OPTIONS = re.compile(r"-[Aufv]+|--(all|update|force|verbose|)")
-COMMIT_OPTIONS = re.compile(
-    r"-[aqvsnoieS]*([mFCct].*|S.*|u(no|all|normal)?)?|--(all|quiet|verbose|signoff|no-verify|only|include|edit|no-edit|amend|"
-    r"allow-empty|allow-empty-message|reset-author|no-gpg-sign|gpg-sign(=.*)?|no-signoff|no-status|status|)"
-    r"|--(message|file|reuse-message|reedit-message|fixup|squash|author|date|template|cleanup|trailer)(=.*)?", re.DOTALL)
-PUSH_OPTIONS = re.compile(r"-[ufqvn46]+|--(set-upstream|force|force-with-lease(=.*)?|force-if-includes|quiet|verbose|no-verify|"
-                          r"progress|porcelain|tags|follow-tags|atomic|thin|no-thin|dry-run|push-option=.*)")
-PUSH_VALUES = {"-o", "--push-option"}
-#: How a push names the current branch without its name.
-CURRENT_BRANCH = re.compile(r"\$\(\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD)\s*\)")
 #: Programs that only print or search the words they are given, and those of which it is only sure when they come
 #: first: elsewhere such a word may be another program's value (`sudo -u claude git commit`).
 PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "man", "which", "whereis", "tldr",
@@ -871,58 +847,33 @@ def script_of(values):
     return None
 
 
-def line_of(command, base):
-    """{"commits", "pushes"} of a command line, each in order. A commit: {"folder", "base", "all", "include", "paths",
-    "unknown", "adds"}, `adds` being the `git add`s before it, each (folder, words after `add`), None for what
-    the text does not tell. A push: {"folder", "words", as `expanded` gives them, "commits", those before it, "branch", the one
-    the line made or None, "sure", whether every command up to it is known, runs, and changes neither files nor branches
-    but by these adds and commits}. `folder` is None for one the text shows without telling its folder."""
-    line = {"adds": [], "commits": [], "pushes": [], "sure": True, "branch": None, "base": base}
+def commits(command, base):
+    """The commits of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
+    `adds` being the `git add`s before it, each (folder, words after `add`), None for what the text does not tell.
+    `folder` is None for one the text shows without telling its folder."""
+    line = {"adds": [], "commits": [], "base": base}
     if isinstance(command, str):
         read_line(command, base, line)
-    return {"commits": line["commits"], "pushes": line["pushes"]}
-
-
-def commits(command, base):
-    """The commits of `line_of`."""
-    return line_of(command, base)["commits"]
+    return line["commits"]
 
 
 def read_line(command, base, line, depth=0, read=True):
-    """Adds to `line` (line_of) what this command holds. `read` is False behind a program that is not read through:
+    """Adds to `line` (commits) what this command holds. `read` is False behind a program that is not read through:
     nothing is placed."""
-    def unsure():
-        line["sure"] = False
-
     if depth > 3:
-        unsure()
         return
-    here, outer, words, steady, piped = base, [], [], True, False
+    here, outer, words = base, [], []
 
     def segment():
-        nonlocal here, steady
+        nonlocal here
         if not words:
             return
-        for word in words:
-            if word[0] not in LEADING:
-                break
-            if word[0] not in "{}":  # an `if`, a loop, a `!`: what it holds may not run, or run twice
-                unsure()
-        if any(MOVING_VARIABLE.match(word[0]) for word in words):
-            unsure()
-        first = next((os.path.basename(w) for w in (word[0] for word in words)
-                      if w not in LEADING and not ASSIGNMENT.match(w)), "")
         values, followed = unwrapped(list(words))
         del words[:]
-        steady = first == "" or first in STEADY or (piped and first in FILTERS)
         if not values:
-            if not followed and first not in QUIET:
-                unsure()
             return
         followed = followed and read
         name = os.path.basename(values[0][0])
-        if not followed or not (name in QUIET or name in ("git", "eval") or (name in SHELLS and script_of(values))):
-            unsure()
         if name == "cd":
             args = [v for v in values[1:] if v[0] == "-" or not v[0].startswith("-")]
             here = folder_after(here, args[0], here) if args else os.path.expanduser("~")
@@ -935,157 +886,51 @@ def read_line(command, base, line, depth=0, read=True):
         elif name == "eval":
             told = followed and all(v[2] is not None for v in values)
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
-            if not told:
-                unsure()
             read_line(text, here, line, depth + 1, told)
             if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
                 here = None
         elif name == "git":
-            steady = (verb := git_words(values, followed)) in STEADY_GIT or verb == "diff" and not any(
-                v[2] is None or re.match("--(q|ex|che|no-in)", v[0]) for v in values)  # those fail when something differs
+            git_words(values, followed)
 
     def git_words(values, followed):
-        """Reads one git command; its verb, or None."""
+        """Reads one git command."""
         where, i = here, 1
         while i < len(values) and (values[i][0].startswith("-") or values[i][2] is None):
             option = values[i][0]
             if option in GLOBAL_PRINTS:
-                return None
+                return
             if option in GLOBAL_VALUES and i + 1 < len(values):
                 if option == "-C":
                     where = folder_after(where, values[i + 1], here)
-                elif not values[i + 1][0].lower().startswith(QUIET_SETTINGS):
-                    unsure()
                 i += 2
             elif option in GLOBAL_FLAGS:
                 i += 1
             else:  # another repository, or options held in a variable
                 followed = False
-                unsure()
                 i += 2 if option in GLOBAL_ELSEWHERE else 1
         verb = values[i][0] if i < len(values) else None
         where = where if followed else None
         after = expanded(values[i + 1:])
-        given = [word for word, _ in after]
-        if verb in ADDS or verb == "commit":
-            # a glob the shell expands: it does not cross a folder, as git's own does
-            if any(v[2] is not None and not v[1] and re.search(r"[*?\[]", v[0]) for v in values[i + 1:]) \
-                    or not known_options(given, verb):
-                unsure()
-        elif (verb, given[:1]) in (("checkout", ["-b"]), ("switch", ["-c"])) and len(after) == 2 and after[1][1]:
-            line["branch"] = given[1]
-        elif verb == "branch":
-            if not BRANCH_READS.issuperset(given):
-                unsure()
-        elif verb not in QUIET_GIT and verb != "push" or any(w.startswith("--output") for w in given):
-            unsure()
         if verb in ADDS:
             line["adds"].append((where, add_words(after)))
         elif verb == "commit":
             line["commits"].append(dict(commit_options(after), folder=where, base=line["base"], adds=list(line["adds"])))
-        elif verb == "push":
-            line["pushes"].append({"folder": where, "words": after, "commits": list(line["commits"]),
-                                   "branch": line["branch"], "sure": line["sure"]})
-        return verb
 
-    operator = ""
     for token in tokens(without_heredocs(command)):
-        before, operator = operator, token[1] if token[0] == "op" else ""
         if token[0] == "word":
             words.append(token[1:])
             continue
         if token[0] == "write":
-            unsure()
             continue
         if token[0] == "inner":  # it runs first, from the folder reached so far
             read_line(token[1], here, line, depth + 1, read)
             continue
         segment()
-        piped = "|" in (operator, before) and token[1] in "|&"
-        if operator in ("|", "&") and before == operator:  # `||`: what follows may not run; `&&`: it does after success
-            line["sure"] = held and operator == "&" and steady
-            operator = ""
-        elif operator == "&" and before != "|":  # alone: in the background, unless it is the first of `&&`
-            held = line["sure"]
-            unsure()
-        elif operator == "|":
-            held = line["sure"]
         if token[1] == "(":
             outer.append(here)
         elif token[1] == ")" and outer:
             here = outer.pop()
     segment()
-
-
-def known_options(words, verb):
-    """Whether every option of this `git add` or `git commit` leaves what it takes known (a dry run takes nothing)."""
-    known, valued = (COMMIT_OPTIONS, COMMIT_VALUES) if verb == "commit" else (ADD_OPTIONS, ())
-    i = 0
-    while i < len(words) and words[i] != "--":
-        word = words[i]
-        if word.startswith("-") and not known.fullmatch(word):
-            return False
-        short = re.fullmatch(r"-[aqvsnoie]*[mFCct]", word) if verb == "commit" else None
-        i += 2 if word in valued or short else 1
-    return True
-
-
-def carries(push, branch, exists):
-    """Whether a push of `line_of` takes this checkout's HEAD, where the commits before it land: None when its words do not
-    tell. `exists` says whether a local branch of that name is there already."""
-    names, i, words = [], 0, []
-    for word, told in push["words"]:
-        if not told and not CURRENT_BRANCH.fullmatch(word):
-            return None
-        words.append(word if told else "HEAD")
-    if "-d" in words or "--delete" in words:
-        return False
-    while i < len(words):
-        word = words[i]
-        if not word.startswith("-"):
-            names.append(word)
-        elif word not in PUSH_VALUES and not PUSH_OPTIONS.fullmatch(word):
-            return None
-        i += 2 if word in PUSH_VALUES else 1
-    takes = len(names) < 2  # no refspec: the current branch
-    for spec in names[1:]:
-        source, colon, target = spec.lstrip("+").partition(":")
-        source = source[len("refs/heads/"):] if source.startswith("refs/heads/") else source
-        if source in ("HEAD", "@", push["branch"] or branch):
-            takes = True
-        elif not (exists(source) if source else colon and target):  # `:name` deletes; anything else is not known
-            return None
-    return takes
-
-
-def rewrites(top):
-    """Whether one of the repository's own git hooks runs around a commit and may change what it takes (a formatter)."""
-    status, out = git(top, "rev-parse", "--git-path", "hooks")
-    folder = os.path.join(top, os.fsdecode(out).strip())
-    return status != 0 or any(os.access(os.path.join(folder, name), os.X_OK) for name in ("pre-commit", "post-commit"))
-
-
-def committed(top, found_commits, ends):
-    """(the files, from the root, that these commits take in the checkout at `top`; whether those are all of them: not when
-    the text does not tell, git fails, a git hook may change them, or a merge is being concluded, whose files are not the
-    push's own)."""
-    files = set()
-    for one in found_commits:
-        try:
-            there = checkout(one["folder"]) if one["folder"] else None
-            if there is not None and there[0] != top:
-                continue
-            if there is None or git(top, "rev-parse", "--quiet", "--verify", "MERGE_HEAD")[0] == 0 \
-                    or rewrites(top):
-                return set(), False
-            more, told = taken(top, one, ends)
-        except Failed as error:
-            print("repo-checks: %s" % error, file=sys.stderr)
-            return set(), False
-        if not told:
-            return set(), False
-        files |= more
-    return files, True
 
 
 def may_have_list(folder):
@@ -1554,12 +1399,11 @@ RESULTS = {"pass": "passed", "fail": "failed", "slow": "timed_out", "missing": "
 MAX_DURATION_MS = 90000
 #: A remote that is a URL or `host:path`: a folder of this machine used as origin is never sent.
 REMOTE = re.compile(r"(?:https?|ssh|git)://[^/\s]+/\S+|(?:[\w.-]+@)?[\w.-]{2,}:(?!//)[^\s\\]+")
-#: The whole session-start report, from its first call: the pack probe's own limit.
+#: The whole session-start report, from its first call.
 PROBE_SECONDS = 5
-#: pack-install.py probe's exit code when the demo video tool may be offered (it holds the same number).
-VIDEO_OFFER = 10
-#: pack-install.py probe's first line when Ideation jobs wait for the person.
-IDEATION_JOBS = re.compile(r"ideation_jobs=([0-9]+)\n")
+#: Of those, the settings' call may take these, and the demo video offer keeps these from a slow setup report.
+SETTINGS_SECONDS = 3
+VIDEO_SECONDS = 0.5
 SEND_SECONDS = 20
 MAX_LOG = 65536
 
@@ -1699,33 +1543,53 @@ def video_offer(raw, ends):
         return None
 
 
-def probe(raw):
-    """The rule packs' probe and the checks' report at once; one of their answers is printed, the packs' first. With
-    neither due, the demo video tool's offer. The waiting Ideation jobs' line comes first, whatever offer is due."""
-    ends = time.monotonic() + PROBE_SECONDS
-    packs = None
+def settings_answer(process, ends):
+    """plugin_settings' answer as a dict, {} when it says nothing, failed or is not there by `ends` (logged)."""
     try:
-        packs = subprocess.Popen([sys.executable, "-I", script("pack-install.py"), "probe"], stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        packs.stdin.write(raw.encode())
-        packs.stdin.close()
+        out, err = process.communicate(timeout=max(ends - time.monotonic(), 0.1))
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()  # not communicate: the headers helper may still hold the pipes
+        log("plugin_settings: no answer in time")
+        return {}
+    if process.returncode != 0:
+        log("plugin_settings: %s" % err.decode("utf-8", "replace").strip())
+        return {}
+    try:
+        said = json.loads(out) if out.strip() else {}
+    except ValueError:
+        said = None
+    if not isinstance(said, dict):
+        log("plugin_settings: unreadable answer")
+        return {}
+    return said
+
+
+def probe(raw):
+    """The settings' question and the checks' report at once, so that neither delays or loses the other's line: the
+    waiting Ideation jobs' line first, then the report's answer, else the demo video tool's offer."""
+    started = time.monotonic()
+    ends = started + PROBE_SECONDS
+    asked = None
+    try:
+        asked = subprocess.Popen([sys.executable, "-I", script("ergana-hook.py"), "plugin_settings",
+                                  str(SETTINGS_SECONDS)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+        asked.stdin.write(raw.encode())
+        asked.stdin.close()
+        asked.stdin = None  # communicate would flush it
     except OSError as error:
-        log("pack probe: %s" % error)
-    said = setup(raw, ends)
-    offered, video = "", False
-    if packs:
-        offered = packs.stdout.read().decode("utf-8", "replace")
-        video = packs.wait() == VIDEO_OFFER
-    jobs = IDEATION_JOBS.match(offered)
-    if jobs:
-        offered = offered[jobs.end():]
+        log("plugin_settings: %s" % error)
+    said = setup(raw, ends - VIDEO_SECONDS)
+    settings = settings_answer(asked, started + SETTINGS_SECONDS) if asked else {}
+    news, ideation = settings.get("news"), settings.get("ideation")
+    jobs = ideation.get("jobs_waiting") if isinstance(ideation, dict) else None
+    if type(jobs) is int and jobs > 0:  # never a boolean
         print("Ergana: %s for this person. When the person's current work allows, call Ergana's take_idea_job: it gives "
-              "the instructions." % ("1 Ideation job waits" if jobs[1] == "1" else jobs[1] + " Ideation jobs wait"))
-    if offered.strip():
-        sys.stdout.write(offered)
-    elif said:
+              "the instructions." % ("1 Ideation job waits" if jobs == 1 else "%d Ideation jobs wait" % jobs))
+    if said:
         print(said)
-    elif video:
+    elif isinstance(news, dict) and news.get("video_offer") is True:  # an older Ergana says nothing of news
         offer = video_offer(raw, ends)
         if offer:
             print(offer)

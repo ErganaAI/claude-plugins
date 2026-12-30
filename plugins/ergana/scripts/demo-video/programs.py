@@ -9,7 +9,7 @@ nothing is downloaded outside `install()`.
 "Later" in the checkout's git folder.
 
 `check`, `offer` and `install` return (exit code, lines to print), or (exit code, one line saying what failed). An
-expected failure is a `Failure` value, never an exception (DR-0432.D1). Loaded by its path, as packs.py is. Python 3.9,
+expected failure is a `Failure` value, never an exception (DR-0432.D1). Loaded by its path. Python 3.9,
 standard library only.
 """
 import collections

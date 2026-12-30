@@ -3,11 +3,8 @@
 # hook beside check-readonly.sh. A command with none of these words exits 0 at once, with no subprocess (a shell
 # `case` on the hook input's text); the others go to ergana-hook.py, which sorts them with fixed patterns, sends
 # only the kind and the checkout's branch, origin and root hash (never the command line) and prints Ergana's answer.
-# On a push it also runs the checks of the rule packs on (pack-checks.py), and on a commit the repository's own
-# checks (repo-checks.py, DR-0490.D1): the 90 s here and in hooks.json are the whole step's time limit; past it the
-# push or the commit goes through with a warning (DR-0405.D1), a check that already failed still refusing. A commit
-# waits for Ergana 20 s at most, and its checks run 60 s at most.
-# A push after a commit on the same line gets its rule packs' checks too, on the files about to be committed (#276).
+# On a commit it also runs the repository's own checks (repo-checks.py, DR-0490.D1): the 90 s here and in hooks.json
+# are the whole step's time limit. A commit waits for Ergana 20 s at most, and its checks run 60 s at most.
 input=$(cat)
 case $input in
   *commit* | *push* | *"pr create"*) ;;
