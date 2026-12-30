@@ -339,10 +339,41 @@ sent, _ = begin(repo)
 check("those-it-wrote-are-unread", sorted(sent["unread"]) == unread(
     repo, "typed.py", "agent's.py", "app/shell.py", "copied/in.py", "moved.py", "é.py"), sent["unread"])
 check("no-name-is-sent", "typed" not in json.dumps(sent) and home not in json.dumps(sent), sent)
+# A person's own file whose name ends another one's is not what a copy wrote.
+did(repo, ("Bash", {"command": f"cp /x/xelsewhere.py {repo}/"}))
+check("a-name-inside-another-is-not-that-file", "elsewhere.py" in os.listdir(repo) and len(begin(repo)[0]["unread"]) == 1)
+# A long session: its last write is found behind thousands of commands that name none of these files.
+did(repo, *[("Bash", {"command": f"cp /x/{n}.txt $OUT/{n}.txt && cat <<'E' > /tmp/{n}\n{'x' * 900}\nE"}) for n in range(8_000)],
+    ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+began = time.time()
+sent, _ = begin(repo)
+check("a-long-session-s-last-write-is-found", len(sent["unread"]) == 2 and time.time() - began < 15, (time.time() - began, sent["unread"]))
 os.unlink(os.path.join(home, "s1.jsonl"))
 check("a-transcript-that-is-gone-refuses-nothing", len(begin(repo)[0]["unread"]) == 1)
 did(repo)
 os.unlink(os.path.join(home, "s1", "subagents", "agent-W1.jsonl"))
+
+# Its own reading, when it cannot end: said, never taken for "none". And a file gone since git listed it.
+script = {"__name__": "x", "__file__": os.path.join(SCRIPTS, "review-input.py")}
+with open(script["__file__"], encoding="utf-8") as handle:
+    exec(compile(handle.read(), script["__file__"], "exec"), script)
+did(repo, ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+script["WROTE_SECONDS"] = -1
+hook_ = {"session_id": "s1", "transcript_path": os.path.join(home, "s1.jsonl")}
+try:
+    told = script["wrote"](["typed.py", "scratch.py"], repo, hook_)
+except script["Refused"] as error:
+    told = str(error)
+check("a-reading-cut-short-is-said", isinstance(told, str) and "2 files" in told, told)
+script["wrote"] = lambda *_: {"gone-since.py"}
+here_ = os.getcwd()
+os.chdir(repo)
+try:
+    gone = script["not_committed"](git(repo, "rev-parse", "main"), repo, hook_)
+except OSError as error:
+    gone = error
+os.chdir(here_)
+check("a-file-gone-since-is-no-file", gone == [], gone)
 
 # A file too large, alone or not, and a submodule whose own files moved.
 commit(repo, **{"huge.py": "x = 1\n" * 200_000})

@@ -43,7 +43,7 @@ ABSENT = ("000000", "0" * 40)
 FOLDER_SECONDS = 24 * 3600
 READ_SECONDS = 30 * 24 * 3600
 SHOWN = 30
-WROTE_SECONDS = 15  # of the 60 a call has: a transcript may be a gigabyte
+WROTE_SECONDS = 20  # of the 60 a call has: a transcript may be a gigabyte
 #: Where a command sends its output, for one too long or too hidden to be read whole (own-work.py, `written`).
 REDIRECTED = re.compile(r"""(?:>[>|]?|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'$`;|&<>()]+)\1""")
 
@@ -185,6 +185,10 @@ def wrote(names, top, hook):
     if not left or not placed:
         return found
     until = time.monotonic() + WROTE_SECONDS
+    bases = {os.path.basename(name) for name in left}
+    # As a transcript writes them: a long session's other lines cost no more than this search.
+    named = re.compile("|".join(re.escape(json.dumps(base, ensure_ascii=False)[1:-1]) for base in bases)
+                       .encode("utf-8", "surrogateescape"))
 
     def tell(folder, path, command=None):
         full = os.path.normpath(os.path.join(folder, path))
@@ -192,7 +196,7 @@ def wrote(names, top, hook):
         if command and os.path.isdir(full):  # `cp x.py folder/`
             below = os.path.relpath(full, top)
             found.update(name for name in left if os.path.dirname(name) == ("" if below == "." else below)
-                         and os.path.basename(name) in command)
+                         and re.search(rf"(?<![\w.-]){re.escape(os.path.basename(name))}(?![\w-])", command))
         elif full.startswith(top + "/") and full[len(top) + 1 :] in left:
             found.add(full[len(top) + 1 :])
 
@@ -202,9 +206,12 @@ def wrote(names, top, hook):
             continue
         with os.fdopen(handle, "rb") as lines:
             for line in lines:
-                if found == left or time.monotonic() > until:
+                if found == left:
                     return found
-                if b'"tool_use"' not in line:
+                if time.monotonic() > until:
+                    raise Refused(f"{len(left):,} files git does not know lie here, and telling which ones this session"
+                                  " wrote took too long: commit those of the change, and remove or ignore the others")
+                if b'"tool_use"' not in line or not named.search(line):
                     continue
                 try:
                     row = json.loads(line)
@@ -232,7 +239,10 @@ def not_committed(start, top, hook):
     here = {path: after for path, _, _, after in changed("HEAD", submodules="dirty")}
     unknown = check["split_z"](git("-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"))
     for path in wrote([name for name in unknown if name and not name.endswith("/")], top, hook):
-        mode = os.lstat(path).st_mode
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:  # gone since git listed it
+            continue
         here[path] = ("120000" if stat.S_ISLNK(mode) else "100755" if mode & 0o100 else "100644", ABSENT[1])
     if not here:
         return []
