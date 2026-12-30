@@ -259,6 +259,8 @@ CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
 GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
     r"|--paginate|-p|-P))*)\s+(commit|push)(?:\s.*)?")
+#: `git checkout <x>` alone is left out: x may be a file.
+SWITCH = re.compile(r"git\s+(?:switch(?:\s+(?:-c|-C|--create))?|checkout\s+-[bB])\s+(?!-)(" + PLAIN_DIR + r")(?:\s+[^\s-]\S*)?")
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
@@ -278,10 +280,12 @@ def classify_shell(command, base):
     """(kind, directory, branch or None) of a shell command that commits, pushes or opens a pull request, or None.
     Fixed anchored patterns on each segment (split on && ; || |): `git [global options, -C dir] commit|push`,
     `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
-    else `base`, each relative to the one before; a directory that is not a literal path gives None."""
+    else `base`, each relative to the one before; a directory that is not a literal path gives None. The branch is
+    `--head`'s, or the one the line switches to there first: this hook runs before it."""
     if not isinstance(command, str):
         return None
     here = base
+    switched = {}
     for segment in SEGMENTS.split(unquoted(command)):
         segment = segment.strip()
         m = CD.fullmatch(segment)
@@ -291,12 +295,16 @@ def classify_shell(command, base):
         if re.fullmatch(r"cd(\s.*)?", segment):
             here = None  # a directory the hook cannot read from the text
             continue
+        m = SWITCH.fullmatch(segment)
+        if m:
+            switched[here] = m.group(1) if m.group(1) != "Q" else None
+            continue
         m = GIT_SHELL.fullmatch(segment)
         if m:
             where = here
             for d in GIT_C.findall(m.group(1)):
                 where = None if where is None else os.path.normpath(os.path.join(where, d))
-            return (m.group(2), where, None) if where else None
+            return (m.group(2), where, switched.get(where)) if where else None
         m = GH_PR.fullmatch(segment)
         if m:
             head = GH_HEAD.search(m.group(1) or "")

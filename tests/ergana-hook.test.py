@@ -766,6 +766,16 @@ for name, command, cwd, kind, top, branch, origin in [
      "git@github.com:acme/work.git"),
     ("shell-commit-options", "git -c user.name=x --no-pager commit -m x", work, "commit", work, "feat/work",
      "git@github.com:acme/work.git"),
+    ("shell-commit-new-branch", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "commit", work,
+     "feat/new", "git@github.com:acme/work.git"),
+    ("shell-commit-checkout-b", "git checkout -b feat/new\ngit commit -m x", work, "commit", work, "feat/new",
+     "git@github.com:acme/work.git"),
+    ("shell-commit-switch-elsewhere", "git switch -c feat/new; git -C other commit -m x", work, "commit", other,
+     "feat/other", "https://github.com/acme/other.git"),
+    ("shell-commit-checkout-file", "git checkout app.py && git commit -m x", work, "commit", work, "feat/work",
+     "git@github.com:acme/work.git"),
+    ("shell-commit-switch-back", "git switch - && git commit -m x", work, "commit", work, "feat/work",
+     "git@github.com:acme/work.git"),
 ]:
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
