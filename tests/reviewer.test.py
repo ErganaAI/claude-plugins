@@ -342,6 +342,14 @@ check("no-name-is-sent", "typed" not in json.dumps(sent) and home not in json.du
 # A person's own file whose name ends another one's is not what a copy wrote.
 did(repo, ("Bash", {"command": f"cp /x/xelsewhere.py {repo}/"}))
 check("a-name-inside-another-is-not-that-file", "elsewhere.py" in os.listdir(repo) and len(begin(repo)[0]["unread"]) == 1)
+# Names the transcript writes escaped, and one that starts another file's name; the subagent's own file counts each time.
+for name, command in (('quo"te.py', "echo x > 'quo\"te.py'"), ("two words.py", "echo x > 'two words.py'"), ("dash-end.py", "touch dash-end.py")):
+    write(repo, name, "x = 1\n")
+    did(repo, ("Bash", {"command": command}))
+    check(f"a-hard-name-is-found: {name}", len(begin(repo)[0]["unread"]) == 2)
+    did(repo, ("Bash", {"command": f"echo x > /tmp/z{len(name)}{name.split('.')[0][-2:]}.pyc"}))
+    check(f"and-not-by-a-longer-one: {name}", len(begin(repo)[0]["unread"]) == 1)
+    os.unlink(os.path.join(repo, name))
 # Written through a brace, and a stray file whose name is in every command.
 write(repo, "lib/b.py", "x = 1\n")
 did(repo, ("Bash", {"command": "echo x | tee lib/{a,b}.py"}))
@@ -531,6 +539,20 @@ for name, tool, typed, want in (
     ("list-outside", "Glob", {"pattern": "/etc/*"}, "deny"),
 ):
     check(name, gate(tool, typed) == want, gate(tool, typed))
+# A short change behind a long brief: one file, which its own Reviewer opens and nobody else, gone once it has answered.
+small = repository()
+commit(small, **{"near.py": "near = 1\n" * 3_000})
+for agent, kind in (("G3", "general"), ("G4", "security")):
+    begin(small, kind, agent)
+    text = answered(small, "begin_review", {"run_id": RUN, "instructions": "THE BRIEF " * 3_000}, agent)
+    files = re.findall(r"^(/\S*part-\d+\.md)$", text, re.M)
+    check(f"one-file-for-{kind}", len(files) == 1 and "is in 1 file." in text and not codes(text), text[-400:])
+    check(f"{kind}-opens-it", gate("Read", {"file_path": files[0]}, agent, cwd=small) == "allow")
+    check(f"no-git-command-opens-it-for-{kind}", gate("Bash", {"command": f"git diff /dev/null {files[0]}"}, agent, cwd=small) == "deny")
+check("the-other-one-does-not", gate("Read", {"file_path": files[0]}, "G3", cwd=small) == "deny")
+recorded(small, agent="G4")
+check("that-file-is-deleted-once-recorded", not os.path.exists(files[0]))
+check("and-the-other-one-s-is-kept", os.path.exists(files[0].replace("s1.G4", "s1.G3")))
 data, env["CLAUDE_PLUGIN_DATA"] = os.path.join(repo, "data"), os.path.join(repo, "data")  # a home folder under git
 begin(repo, agent="G1")
 begin(repo, agent="G2")
