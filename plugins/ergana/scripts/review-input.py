@@ -171,6 +171,10 @@ def own_git(folder, top, branch):
     for name, text in kept.items():
         write_private(os.path.join(apart_, name), text.encode("utf-8", "surrogateescape"))
     apart(apart_, "read-tree", "HEAD")
+    # The review is of commits: the files on disk count as HEAD's, or a sparse checkout and a filter's files (Git LFS)
+    # would show changes that nobody made.
+    names = apart(apart_, "ls-files", "-z")
+    apart(apart_, "-C", top, f"--work-tree={top}", "update-index", "-z", "--skip-worktree", "--stdin", data=names)
 
 
 def copied(blobs, store):
@@ -220,6 +224,8 @@ def diffs_of(files, store):
             apart(store, *any_name, "update-index", "-z", "--index-info", data=listed, side=f"side-{number}")
             trees.append(text_of(apart(store, *any_name, "write-tree", side=f"side-{number}")).strip())
         except Refused as error:
+            if "took too long" in str(error):
+                raise
             raise Refused(f"one of git's objects is damaged: its content is not what its name says ({error})") from None
     flags = [flag for flag in check["DIFF_FLAGS"] if flag not in ("-M", "--irreversible-delete")]
     drivers = f"core.attributesFile={check['DRIVERS_FILE']}"
@@ -368,6 +374,9 @@ def begin(typed, own, hook):
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder, mode=0o700)
     own_git(folder, top, branch)
+    partial = line_of("config", "--get-regexp", r"^remote\..*\.promisor$")
+    if partial:  # fetches at once what is missing: read one by one, each would take a connection
+        git("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", start, head)
     store = os.path.join(folder, "store")
     diffs = diffs_of([each[:4] for each in fresh], store)
     shutil.rmtree(store)
@@ -391,7 +400,7 @@ def begin(typed, own, hook):
         more = f" and {len(paths) - SHOWN} more" if len(paths) > SHOWN else ""
         return [f"{what}: {', '.join(map(visible, paths[:SHOWN]))}{more}."] if paths else []
 
-    loose = [name[3:] for name in check["split_z"](git("status", "--porcelain", "-z", "--no-renames")) if len(name) > 3]
+    loose = [name[3:] for name in check["split_z"](git("-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--no-renames")) if len(name) > 3]
     said = [
         f"The change: {branch}, from {start} (origin/{base}) to {head}, in {visible(top)}.",
         *listed("Read by an earlier review as they are now, so not handed again",
@@ -400,6 +409,7 @@ def begin(typed, own, hook):
                 " security Reviewer): `git diff` shows them", [each[0] for each in files if each not in mine]),
         *listed("Too large to be handed over: say in a finding that nobody read them", large),
         *listed("Not committed, so not part of this review", loose),
+        *(["This clone is partial: your git commands cannot show the older contents it lacks."] if partial else []),
     ]
     texts = [sealed(body, number, len(bodies), code) for number, (body, code) in enumerate(zip(bodies, codes), 1)]
     for number, text in enumerate(texts, 1):
@@ -454,9 +464,7 @@ def answered(hook):
             os.makedirs(reviewed, mode=0o700, exist_ok=True)
             read = read_before(reviewed, run["change"], run["reviewer"]) | set(run["digests"])
             write_private(kept, "\n".join(sorted(read)).encode())
-        for path in parts:
-            if os.path.exists(path):
-                os.unlink(path)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def answer(**fields):

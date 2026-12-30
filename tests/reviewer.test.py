@@ -569,6 +569,10 @@ for settings, command in (({"core.hooksPath": "tools"}, "git status"), ({"core.h
 for name in ("top", "run.json", "git/config"):
     path = os.path.join(data, "review", "s1.G1", name)
     check(f"nobody-else-writes-the-review-s-{name}", gate("Write", {"file_path": path}, agent=None, kind=None) == "deny")
+os.symlink(os.path.join(data, "review"), os.path.join(repo, "link"))
+for name in ("top", "git/config", "part-1.md"):
+    path = os.path.join(repo, "link", "s1.G1", name)
+    check(f"nor-through-a-link-{name}", gate("Write", {"file_path": path}, agent=None, kind=None) == "deny")
 write(repo, "é.md", "ÉCRIT\n")
 commit(repo)
 begin(repo, agent="G1")
@@ -581,4 +585,36 @@ if os.path.exists(handed_ := os.path.join(data, "review", "s1.G1", "PART-1.MD"))
 for tool in ("Write", "Edit", "Read"):
     check(f"nobody-else-opens-the-handed-code-{tool}", gate(tool, {"file_path": handed}, agent=None, kind=None) == "deny")
     check(f"another-part-file-is-left-alone-{tool}", gate(tool, {"file_path": os.path.join(repo, "part-1.md")}, agent=None, kind=None) is None)
+
+# What a clone holds only in part: fetched at once for the review, said for the rest.
+full = repository(**{f"f{n}.py": f"v = {n}\n" for n in range(12)})
+commit(full, **{f"f{n}.py": f"w = {n}\n" for n in range(12)})
+git(full, "config", "uploadpack.allowFilter", "true")
+git(full, "config", "uploadpack.allowAnySHA1InWant", "true")
+clone, calls = os.path.join(home, "partial"), os.path.join(home, "calls")
+write(home, "fake-ssh", f"#!/bin/sh\necho x >> {calls}\nexec git-upload-pack {full}\n")
+os.chmod(os.path.join(home, "fake-ssh"), 0o755)
+subprocess.run(["git", "clone", "-q", "--filter=blob:none", "-b", "work", f"file://{full}", clone], env=env, check=True)
+git(clone, "config", "core.sshCommand", os.path.join(home, "fake-ssh"))
+git(clone, "config", "ssh.variant", "simple")
+git(clone, "remote", "set-url", "origin", "git@github.com:acme/part.git")
+sent, text = begin(clone, agent="Y", base="main")
+with open(calls, encoding="utf-8") as handle:
+    connections = len(handle.readlines())
+check("a-partial-clone-fetches-at-once", isinstance(sent, dict) and "-v = 7" in text and connections <= 3, (connections, sent))
+check("and-says-that-it-is-partial", "partial" in text, text[:900])
+
+# The Reviewer's git compares commits, never the files on disk, which a sparse checkout or a filter makes differ.
+repo = repository(**{"in/a.py": "a = 1\n", "out/b.py": "b = 1\n"})
+commit(repo, **{"in/a.py": "a = 2\n"})
+git(repo, "sparse-checkout", "set", "in")
+begin(repo, agent="G1")
+for command in ("git status --short", "git diff", "git diff HEAD~1 --stat"):
+    gate("Bash", {"command": command})
+    done = subprocess.run(["sh", "-c", commands[command]], cwd=repo, env=env, capture_output=True, text=True)
+    check(f"no-change-that-nobody-made: {command}", done.returncode == 0 and "b.py" not in done.stdout, done)
+with open(os.path.join(data, "review", "s1.G1", "run.json"), encoding="utf-8") as handle:
+    check("the-review-is-there-until-recorded", json.load(handle)["reviewer"] == "general")
+recorded(repo, agent="G1")
+check("then-nothing-of-it-is-kept", not os.path.exists(os.path.join(data, "review", "s1.G1")))
 sys.exit(1 if failed else 0)
