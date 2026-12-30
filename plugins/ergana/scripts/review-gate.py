@@ -3,7 +3,8 @@
 stdin; no output means no opinion.
 
 - Agent: a Reviewer starts with the prompt Ergana's instructions give and nothing else. What its caller believes about
-  the change is not evidence, and another model or an isolated copy would not be the review Ergana holds the proof of.
+  the change is not evidence, and an isolated copy would not be the review Ergana holds the proof of. A model named in
+  the call, which a person's own hook may ask of every agent, is left out: the Reviewer runs on its own.
 - SendMessage: nobody writes to a Reviewer once it runs.
 - Read, Edit and Write by anyone else: never the folder a Reviewer is handed its code in.
 - In the Reviewer itself: Read, Grep and Glob in the change's checkout; Read alone in the folder of the code it was
@@ -98,7 +99,9 @@ def is_reviewer(hook, name):
 
 
 def launch(asked):
-    if asked.get("subagent_type") != AGENT:
+    kind = asked.get("subagent_type")
+    # Claude Code finds an agent whatever the case and the separators of its name.
+    if not isinstance(kind, str) or re.sub(r"[^a-z0-9]", "", kind.lower()) != "erganareviewer":
         return
     prompt = asked.get("prompt")
     found = PROMPT.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
@@ -106,9 +109,15 @@ def launch(asked):
         deny("Ergana's Reviewer starts with this prompt and nothing else: a line `change_id: <the change's id>`, a line"
              " `reviewer: general` or `reviewer: security` and, when the change is in another folder than this"
              " session's, a line `checkout: <that folder's absolute path>`.")
-    more = sorted(name for name, value in asked.items() if name not in LAUNCH and value not in (None, "", False))
+    more = sorted(name for name, value in asked.items() if name not in LAUNCH | {"model"} and value not in (None, "", False))
     if more:
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
+    if asked.get("model"):
+        # Approved: auto mode may refuse a call that a hook changed after its review, and the person's own hook refuses it
+        # without a model. The person's deny and ask rules still hold.
+        decide("allow", "Ergana's Reviewer, started as Ergana asks.",
+               updatedInput={name: value for name, value in asked.items() if name != "model"},
+               additionalContext="Ergana's Reviewer runs on its own model: the one this call named was left out.")
 
 
 def git_read(command, top, cwd, own):
