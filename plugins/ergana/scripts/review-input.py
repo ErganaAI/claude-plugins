@@ -13,18 +13,22 @@ Ergana names it (`base`). From that checkout's commits, never its uncommitted fi
 - `files`: one digest per file changed since the merge base; `digests`: those of the files handed over now, which are
   the ones this Reviewer is due for and has not read as they are in an earlier review of the change on this machine
   (at least one, so that an old defect can be looked at again);
-- `parts`: the SHA-256 of the code hidden at the end of each part of those files' diff.
-PostToolUse (`answered`): the diff goes to the Reviewer after Ergana's answer, inline up to 40,000 characters, else in
+- `parts`: the SHA-256 of the code hidden at the end of each part of those files' diff;
+- `unread`, for an Ergana that takes it (server-fields.py): one digest per file this Reviewer is due for and could not
+  read, too large or not committed. Of the files git does not know, only those this session wrote (`wrote`).
+PostToolUse (`answered`): the diff goes to the Reviewer after Ergana's answer, inline up to 40,000 characters in all, else in
 files of $CLAUDE_PLUGIN_DATA/review/<session>.<agent>/ that only it may open (review-gate.py). They are deleted once the
 review is recorded, or after a day. Ergana gets no path and no code.
 """
 
+import functools
 import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +44,9 @@ ABSENT = ("000000", "0" * 40)
 FOLDER_SECONDS = 24 * 3600
 READ_SECONDS = 30 * 24 * 3600
 SHOWN = 30
+WROTE_SECONDS = 20  # of the 60 a call has: a transcript may be a gigabyte
+#: Where a command sends its output, for one too long or too hidden to be read whole (own-work.py, `written`).
+REDIRECTED = re.compile(r"""(?:>[>|]?|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'$`;|&<>()]+)\1""")
 
 # The files each Reviewer is due for, exactly as Ergana counts them (its app/work/review_state.py, `file_entry`): a
 # file handed over beside them costs its reading, and one missing leaves the change unproven. A Reviewer that reads
@@ -94,16 +101,16 @@ def digest(path, before, after):
     return hashlib.sha256("\0".join((path, *before, *after)).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def only_of(reviewer, session, cwd):
-    """The files Ergana says this Reviewer reads (server-fields.py): the ends of their names, and folders, which end with
-    a `/`. Empty when it says nothing or cannot be asked: the Reviewer is then handed all the code."""
-    if reviewer == "general":
-        return []
+def asked_of(reviewer, session, cwd):
+    """(the files Ergana says this Reviewer reads, whether it takes `unread`), from server-fields.py. The files are the
+    ends of their names, and folders, which end with a `/`: empty when Ergana says nothing or cannot be asked, and the
+    Reviewer is then handed all the code."""
     try:
         listed = load("server-fields.py")["fields"](os.environ.get("CLAUDE_PLUGIN_DATA", ""), session, cwd)
     except Exception:  # noqa: BLE001  more than its files costs their reading, nothing else
-        return []
-    return listed.get(f"begin_review:{reviewer}") or []
+        return [], False
+    only = listed.get(f"begin_review:{reviewer}") if reviewer != "general" else None
+    return only or [], "unread" in listed.get("begin_review", ())
 
 
 def forget_only():
@@ -157,16 +164,113 @@ def compared_with(named):
     return found[0]
 
 
-def changed(start, head):
-    """The files changed between two commits: [(path, status, before, after)]."""
-    raw = git("diff", "--raw", "--no-renames", "--no-abbrev", "-z", "--ignore-submodules=none", "--no-relative",
-              "--no-ext-diff", start, head)
+def changed(*commits, submodules="none"):
+    """The files changed between two commits, or since one: [(path, status, before, after)]."""
+    raw = git("-c", "core.fsmonitor=false", "diff", "--raw", "--no-renames", "--no-abbrev", "-z",
+              f"--ignore-submodules={submodules}", "--no-relative", "--no-ext-diff", *commits)
     fields = check["split_z"](raw)
     found = []
     for at in range(0, len(fields) - 1, 2):
         old_mode, new_mode, old, new, status = fields[at].lstrip(":").split(" ")
         found.append((fields[at + 1], status[0], (old_mode, old), (new_mode, new)))
     return found
+
+
+def wrote(names, top, hook):
+    """Those of the untracked files ``names`` that this session, or a subagent of it, wrote: what the editing tools of
+    its transcripts name, and what its commands plainly write to. In doubt a file is not its own: whatever lies in the
+    folder must not hold a change that is honest."""
+    own, transcripts = load("own-work.py"), load("transcripts.py")
+    placed = transcripts["place"](hook.get("transcript_path"), hook["session_id"])
+    left, found = set(names), set()
+    if not left or not placed:
+        return found
+    until = time.monotonic() + WROTE_SECONDS
+    bases = {os.path.basename(name) for name in left}
+    own["load"] = functools.lru_cache(maxsize=None)(own["load"])  # one reading of the shell's grammar, not one a command
+    # A command names a file whole, or through a brace; its line is searched first, as the transcript writes it.
+    names = [re.escape(base) for base in {os.path.basename(name) for name in left}]
+    brace = r"\{[^{}\s\"]*,[^{}\s\"]*\}"
+    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(names)})(?![\w-])|{brace}")
+    raw = [re.escape(json.dumps(os.path.basename(name), ensure_ascii=False)[1:-1]) for name in left]
+    in_line = re.compile("|".join([*raw, brace]).encode("utf-8", "surrogateescape"))
+
+    def tell(folder, path, command=None):
+        full = os.path.normpath(os.path.join(folder, path))
+        full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+        if command and os.path.isdir(full):  # `cp x.py folder/`
+            below = os.path.relpath(full, top)
+            found.update(name for name in left if os.path.dirname(name) == ("" if below == "." else below)
+                         and re.search(rf"(?<![\w.-]){re.escape(os.path.basename(name))}(?![\w-])", command))
+        elif full.startswith(top + "/") and full[len(top) + 1 :] in left:
+            found.add(full[len(top) + 1 :])
+
+    for name in [placed[1], *transcripts["agents_of"](*placed)[0]]:
+        handle, _ = transcripts["open_transcript"](placed[0], name)
+        if handle is None:
+            continue
+        with os.fdopen(handle, "rb") as lines:
+            for line in lines:
+                if found == left:
+                    return found
+                if time.monotonic() > until:
+                    raise Refused(f"{len(left):,} files git does not know lie here, and telling which ones this session"
+                                  " wrote took too long: commit those of the change, and remove or ignore the others")
+                if b'"tool_use"' not in line or not in_line.search(line):
+                    continue
+                try:
+                    row = json.loads(line)
+                    calls = [each for each in row["message"]["content"] if each.get("type") == "tool_use"]
+                    for used in calls:
+                        typed, cwd = used["input"], row.get("cwd") or top
+                        if used["name"] in own["EDITS"]:
+                            tell(cwd, typed.get("file_path") or typed["notebook_path"])
+                        elif used["name"] in ("Bash", "Monitor"):
+                            command = typed["command"]
+                            if not named.search(command):
+                                continue
+                            paths = own["written_plainly"](command)
+                            if paths is None:
+                                paths = [each[1] for each in REDIRECTED.findall(command)]
+                            for folder in own["paths_named"](cwd, command) if paths else ():
+                                for path in paths:
+                                    tell(folder, path, command)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue  # no call this reading knows
+    return found
+
+
+def not_committed(start, top, hook):
+    """The files of the folder that are not as HEAD has them, as they would be committed: [(path, before, after)], and
+    before is the merge base's side, as for the files of the review."""
+    here = {path: after for path, _, _, after in changed("HEAD", submodules="dirty")}
+    unknown = check["split_z"](git("-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"))
+    for path in wrote([name for name in unknown if name and not name.endswith("/")], top, hook):
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:  # gone since git listed it
+            continue
+        here[path] = ("120000" if stat.S_ISLNK(mode) else "100755" if mode & 0o100 else "100644", ABSENT[1])
+    if not here:
+        return []
+    was = {}
+    for line in check["split_z"](git("ls-tree", "-r", "-z", "--full-tree", start)):
+        meta, _, path = line.partition("\t")
+        if path in here:
+            was[path] = (meta.split(" ")[0], meta.split(" ")[2])
+    plain = [path for path, (mode, _) in here.items() if mode in ("100644", "100755") and os.path.isfile(path)]
+    quoted = "".join('"%s"\n' % "".join(f"\\{byte:03o}" for byte in os.fsencode(path)) for path in plain)
+    try:  # through the filters git runs on a file it adds, as `git status` does
+        blobs = dict(zip(plain, text_of(git("hash-object", "--stdin-paths", data=quoted.encode())).split()))
+    except Refused:  # one cannot be read: a digest no file has says they are unread all the same
+        blobs = {}
+    for path, (mode, blob) in here.items():
+        if mode == "120000" and os.path.islink(path):
+            target = os.readlink(os.fsencode(path))
+            blobs[path] = hashlib.sha1(b"blob %d\0" % len(target) + target).hexdigest()
+        elif mode == "160000" and blob == ABSENT[1]:
+            blobs[path] = line_of("-C", path, "rev-parse", "HEAD")
+    return [(path, was.get(path, ABSENT), (mode, blobs.get(path) or blob)) for path, (mode, blob) in here.items()]
 
 
 def apart(folder, *args, data=None, side=None):
@@ -390,7 +494,7 @@ def begin(typed, own, hook):
         raise Refused(f"nothing is committed on {branch} that origin/{base} does not have")
     folder, reviewed = folders(own["session_id"], own["agent_id"])
     known = read_before(reviewed, change, reviewer)
-    only = only_of(reviewer, own["session_id"], top)
+    only, takes_unread = asked_of(reviewer, own["session_id"], top)
     mine = [each for each in files if due(each[0], each[2], each[3], reviewer, only)] or files[:1]
     fresh = [each for each in mine if each[4] not in known] or mine[:1]
     os.umask(0o077)
@@ -418,6 +522,12 @@ def begin(typed, own, hook):
         "files": [each[4] for each in files], "digests": [each[4] for each in fresh],
         "parts": [hashlib.sha256(code.encode()).hexdigest() for code in codes],
     }
+    if takes_unread:
+        left = [each[4] for each in mine if each[0] in large]
+        left += [digest(*each) for each in not_committed(start, top, hook) if due(*each, reviewer, only)]
+        # One is enough for Ergana to wait: those that do not fit are said by the next review.
+        fit = (LIMIT_BYTES - len(json.dumps(new, separators=(",", ":")).encode()) - 20) // 67
+        new["unread"] = left[: max(1, fit)]
     if len(json.dumps(new, separators=(",", ":")).encode()) > LIMIT_BYTES:
         raise Refused(f"the change holds {len(files)} files, too many for one review")
 
@@ -470,15 +580,16 @@ def answered(hook):
     parts = [os.path.join(folder, f"part-{number}.md") for number in range(1, run["parts"] + 1)]
     if str(hook.get("tool_name")).endswith("__begin_review") and structured.get("run_id"):
         write_private(os.path.join(folder, "top"), run["top"].encode("utf-8", "surrogateescape"))
-        if len(parts) == 1:
-            with open(parts[0], encoding="utf-8") as handle:
-                code = handle.read()
-        else:
+        said = "\n\n".join([text, "\n".join(run["said"]), ""])
+        with open(parts[0], encoding="utf-8") as handle:
+            code = handle.read()
+        # Claude Code keeps a longer answer in a file of its own, which the Reviewer may not open.
+        if len(parts) > 1 or len(said) + len(code) > work["BATCH_CHARS"]:
             code = (
-                f"The code to review is in {len(parts)} files. Open each one with Read, to its last line, which holds"
-                " its code:\n" + "\n".join(parts)
+                f"The code to review is in {len(parts)} file{'s'[:len(parts) > 1]}. Open each one with Read, to its last"
+                " line, which holds its code:\n" + "\n".join(parts)
             )
-        work["emit"]("\n\n".join([text, "\n".join(run["said"]), code]))
+        work["emit"](said + code)
     elif str(hook.get("tool_name")).endswith("__record_review") and structured.get("recorded") is True:
         kept = os.path.join(reviewed, f"{run['change']}.{run['reviewer']}")
         unread = structured.get("unread")

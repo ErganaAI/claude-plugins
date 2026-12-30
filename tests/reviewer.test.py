@@ -260,6 +260,163 @@ blob = git(repo, "rev-parse", "HEAD:a.py")
 git(repo, "replace", blob, git(repo, "hash-object", "-w", "--stdin", input=b"nothing to see\n"))
 check("a-replaced-object-hides-nothing", "+    return 3" in begin(repo)[1])
 
+# What no Reviewer could read is told to an Ergana that takes it: too large, or not committed.
+def takes(*names, **files):
+    """What server-fields.py keeps of an Ergana whose begin_review takes these fields."""
+    listed(**files)
+    with open(os.path.join(data, fields_file.NAME), "r+", encoding="utf-8") as handle:
+        kept = json.load(handle)
+        kept["fields"]["begin_review"] = list(names)
+        handle.seek(0)
+        json.dump(kept, handle)
+        handle.truncate()
+
+
+def did(repo, *calls, agent=None):
+    """The session's transcript, or its subagent's, with these tool calls: (tool, input)."""
+    name = os.path.join("s1", "subagents", f"agent-{agent}.jsonl") if agent else "s1.jsonl"
+    os.makedirs(os.path.dirname(os.path.join(home, name)), exist_ok=True)
+    with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+        for tool, typed in calls:
+            content = [{"type": "tool_use", "id": "t", "name": tool, "input": typed}]
+            handle.write(json.dumps({"type": "assistant", "cwd": repo, "message": {"role": "assistant", "content": content}},
+                                    ensure_ascii=False) + "\n")
+
+
+def unread(repo, *paths, start="main"):
+    """The digests these files get once they are committed as they are."""
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "later")
+    found = expected(repo, *paths, start=start)
+    git(repo, "reset", "-q", "HEAD~1")
+    return found
+
+
+repo = repository(**{"gone.py": "g\n", "run.sh": "r\n", "link.py": "l\n", "back.py": "b = 1\n", ".gitattributes": "crlf.py text eol=crlf\n",
+                     "crlf.py": "c = 1\n"})
+commit(repo, **{"a.py": "a = 2\n", "back.py": "b = 2\n"})
+write(repo, "a.py", "a = 3\n")
+listed()
+check("an-older-ergana-is-told-nothing-new", "unread" not in begin(repo, unread=["f" * 64])[0])
+git(repo, "checkout", "-q", "a.py")
+takes("unread")
+check("nothing-unread-says-so", begin(repo, unread=["f" * 64])[0]["unread"] == [])
+write(repo, "a.py", "a = 3\n")
+write(repo, "back.py", "b = 1\n")  # as before the change: the commit reviewed is not what is here
+write(repo, "crlf.py", "c = 2\r\n")
+write(repo, "staged.py", "s = 1\n")
+git(repo, "add", "staged.py")
+os.unlink(os.path.join(repo, "gone.py"))
+os.chmod(os.path.join(repo, "run.sh"), 0o755)
+os.unlink(os.path.join(repo, "link.py"))
+os.symlink("/nowhere", os.path.join(repo, "link.py"))
+write(repo, "notes.md", "n\n")
+git(repo, "add", "notes.md")
+sent, _ = begin(repo)
+code_ = ("a.py", "back.py", "crlf.py", "staged.py", "gone.py", "run.sh", "link.py")
+check("what-is-not-committed-has-its-digest", sorted(sent["unread"]) == unread(repo, *code_, "notes.md"), sent["unread"])
+git(repo, "add", "-A")
+check("and-only-the-files-that-reviewer-reads", sorted(begin(repo, "security", "A2")[0]["unread"]) == unread(repo, *code_))
+git(repo, "add", "-A")
+takes("unread", wcag=[".tsx"])
+check("a-reviewer-of-screens-waits-for-no-other-file", begin(repo, "wcag", "A2")[0]["unread"] == [])
+
+# Of the files git does not know, only those this session wrote: whatever else lies there holds nobody.
+repo = repository()
+commit(repo, **{"a.py": "a = 2\n"})
+takes("unread")
+for name in ("scratch.py", "typed.py", "agent's.py", "app/shell.py", "copied/in.py", "moved.py", "é.py", "read.py", "elsewhere.py"):
+    write(repo, name, "x = 1\n")
+did(repo)
+check("a-file-this-session-did-not-write-is-not-its-own", begin(repo)[0]["unread"] == [])
+did(repo, ("Write", {"file_path": os.path.join(repo, "typed.py"), "content": "x"}),
+    ("Bash", {"command": "cd app && cat > shell.py <<'E'\nx = 1\nE"}), ("Bash", {"command": "cp /x/in.py copied/"}),
+    ("Bash", {"command": f"mv /x/y.py {repo}/moved.py"}), ("Write", {"file_path": os.path.join(repo, "é.py")}),
+    ("Read", {"file_path": os.path.join(repo, "read.py")}), ("Bash", {"command": "cat read.py scratch.py > /dev/null"}),
+    ("Write", {"file_path": "/other/elsewhere.py"}), ("Bash", {"command": "echo $(ls) > $OUT/scratch.py"}))
+did(repo, ("Write", {"file_path": os.path.join(repo, "agent's.py")}), agent="W1")
+sent, _ = begin(repo)
+check("those-it-wrote-are-unread", sorted(sent["unread"]) == unread(
+    repo, "typed.py", "agent's.py", "app/shell.py", "copied/in.py", "moved.py", "é.py"), sent["unread"])
+check("no-name-is-sent", "typed" not in json.dumps(sent) and home not in json.dumps(sent), sent)
+# A person's own file whose name ends another one's is not what a copy wrote.
+did(repo, ("Bash", {"command": f"cp /x/xelsewhere.py {repo}/"}))
+check("a-name-inside-another-is-not-that-file", "elsewhere.py" in os.listdir(repo) and len(begin(repo)[0]["unread"]) == 1)
+# Names the transcript writes escaped, and one that starts another file's name; the subagent's own file counts each time.
+for name, command in (('quo"te.py', "echo x > 'quo\"te.py'"), ("two words.py", "echo x > 'two words.py'"), ("dash-end.py", "touch dash-end.py")):
+    write(repo, name, "x = 1\n")
+    did(repo, ("Bash", {"command": command}))
+    check(f"a-hard-name-is-found: {name}", len(begin(repo)[0]["unread"]) == 2)
+    did(repo, ("Bash", {"command": f"echo x > /tmp/z{len(name)}{name.split('.')[0][-2:]}.pyc"}))
+    check(f"and-not-by-a-longer-one: {name}", len(begin(repo)[0]["unread"]) == 1)
+    os.unlink(os.path.join(repo, name))
+# Written through a brace, and a stray file whose name is in every command.
+write(repo, "lib/b.py", "x = 1\n")
+did(repo, ("Bash", {"command": "echo x | tee lib/{a,b}.py"}))
+check("a-file-written-through-a-brace-is-found", len(begin(repo)[0]["unread"]) == 2)
+os.unlink(os.path.join(repo, "lib/b.py"))
+write(repo, "out", "not ours\n")
+did(repo, *[("Bash", {"command": f"timeout 9 make checkout-{n} > $LOGS/{n}.output && cp $A/{n} $B/"}) for n in range(8_000)],
+    ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+began = time.time()
+sent = begin(repo)[0]
+check("a-stray-short-name-costs-nothing", isinstance(sent, dict) and len(sent["unread"]) == 2 and time.time() - began < 15, sent)
+os.unlink(os.path.join(repo, "out"))
+# A long session: its last write is found behind thousands of commands that name none of these files.
+did(repo, *[("Bash", {"command": f"cp /x/{n}.txt $OUT/{n}.txt && cat <<'E' > /tmp/{n}\n{'x' * 900}\nE"}) for n in range(8_000)],
+    ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+began = time.time()
+sent, _ = begin(repo)
+check("a-long-session-s-last-write-is-found", len(sent["unread"]) == 2 and time.time() - began < 15, (time.time() - began, sent["unread"]))
+os.unlink(os.path.join(home, "s1.jsonl"))
+check("a-transcript-that-is-gone-refuses-nothing", len(begin(repo)[0]["unread"]) == 1)
+did(repo)
+os.unlink(os.path.join(home, "s1", "subagents", "agent-W1.jsonl"))
+
+# Its own reading, when it cannot end: said, never taken for "none". And a file gone since git listed it.
+script = {"__name__": "x", "__file__": os.path.join(SCRIPTS, "review-input.py")}
+with open(script["__file__"], encoding="utf-8") as handle:
+    exec(compile(handle.read(), script["__file__"], "exec"), script)
+did(repo, ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+script["WROTE_SECONDS"] = -1
+hook_ = {"session_id": "s1", "transcript_path": os.path.join(home, "s1.jsonl")}
+try:
+    told = script["wrote"](["typed.py", "scratch.py"], repo, hook_)
+except script["Refused"] as error:
+    told = str(error)
+check("a-reading-cut-short-is-said", isinstance(told, str) and "2 files" in told, told)
+script["wrote"] = lambda *_: {"gone-since.py"}
+here_ = os.getcwd()
+os.chdir(repo)
+try:
+    gone = script["not_committed"](git(repo, "rev-parse", "main"), repo, hook_)
+except OSError as error:
+    gone = error
+os.chdir(here_)
+check("a-file-gone-since-is-no-file", gone == [], gone)
+
+# A file too large, alone or not, and a submodule whose own files moved.
+commit(repo, **{"huge.py": "x = 1\n" * 200_000})
+check("a-file-too-large-is-unread", begin(repo)[0]["unread"] == expected(repo, "huge.py"))
+sub = os.path.join(repo, "sub")
+subprocess.run(["git", "init", "-q", sub], env=env, check=True)
+commit(sub, **{"s.py": "s = 1\n"})
+git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "sub")
+git(repo, "commit", "-qm", "sub")
+write(sub, "s.py", "s = 2\n")
+check("a-submodule-s-own-dirty-file-is-not-the-change-s", begin(repo)[0]["unread"] == expected(repo, "huge.py"))
+commit(sub)
+sent = begin(repo)[0]
+check("a-submodule-moved-is-unread", len(sent["unread"]) == 2 and digest(
+    "sub", ("000000", "0" * 40), ("160000", git(sub, "rev-parse", "HEAD"))) in sent["unread"], sent["unread"])
+repo = repository()
+commit(repo, **{f"many/{n}.py": f"{n}\n" for n in range(1_700)})
+for n in range(1_700):
+    write(repo, f"many/{n}.py", "later\n")
+sent = begin(repo)[0]
+check("more-than-fits-is-cut-and-still-said", isinstance(sent, dict) and 0 < len(sent["unread"]) < 1_700, str(sent)[:300])
+listed()
+
 # Renamed, deleted, mode only, a link in the place of a file, a name that is no UTF-8, binary files.
 repo = repository(**{"old.py": "o = 1\n" * 9, "gone.py": "g\n", "run.sh": "r\n", "link.py": "l = 1\n"})
 git(repo, "mv", "old.py", "new.py")
@@ -321,6 +478,14 @@ sent, text = begin(repo, checkout=tree)
 check("another-checkout-is-reviewed", (sent["branch"], sent["files"]) == ("aside", expected(tree, "w.py")), sent)
 check("no-local-path-is-sent", home not in json.dumps(sent), sent)
 
+# Claude Code puts a longer answer in a file of its own, which the Reviewer may not open: the instructions count too.
+repo = repository()
+commit(repo, **{"near.py": "".join(f"value_{n:05} = {n:05}\n" for n in range(1_600))})
+sent, text = begin(repo)
+check("one-part-comes-inline", 35_000 > len(text) > 30_000 and len(sent["parts"]) == 1 and proves(sent, text), len(text))
+text = answered(repo, "begin_review", {"run_id": RUN, "instructions": "THE BRIEF " * 1_500})
+check("a-long-brief-puts-it-in-a-file", len(text) < 20_000 and "part-1.md" in text and proves(sent, text), len(text))
+
 # Past 40,000 characters, in files it opens one by one.
 repo = repository()
 commit(repo, **{"big.py": "".join(f"value_{n} = {n}\n" for n in range(6_000)), "long.py": "x = '" + "y" * 5_000 + "'\n"})
@@ -374,6 +539,20 @@ for name, tool, typed, want in (
     ("list-outside", "Glob", {"pattern": "/etc/*"}, "deny"),
 ):
     check(name, gate(tool, typed) == want, gate(tool, typed))
+# A short change behind a long brief: one file, which its own Reviewer opens and nobody else, gone once it has answered.
+small = repository()
+commit(small, **{"near.py": "near = 1\n" * 3_000})
+for agent, kind in (("G3", "general"), ("G4", "security")):
+    begin(small, kind, agent)
+    text = answered(small, "begin_review", {"run_id": RUN, "instructions": "THE BRIEF " * 3_000}, agent)
+    files = re.findall(r"^(/\S*part-\d+\.md)$", text, re.M)
+    check(f"one-file-for-{kind}", len(files) == 1 and "is in 1 file." in text and not codes(text), text[-400:])
+    check(f"{kind}-opens-it", gate("Read", {"file_path": files[0]}, agent, cwd=small) == "allow")
+    check(f"no-git-command-opens-it-for-{kind}", gate("Bash", {"command": f"git diff /dev/null {files[0]}"}, agent, cwd=small) == "deny")
+check("the-other-one-does-not", gate("Read", {"file_path": files[0]}, "G3", cwd=small) == "deny")
+recorded(small, agent="G4")
+check("that-file-is-deleted-once-recorded", not os.path.exists(files[0]))
+check("and-the-other-one-s-is-kept", os.path.exists(files[0].replace("s1.G4", "s1.G3")))
 data, env["CLAUDE_PLUGIN_DATA"] = os.path.join(repo, "data"), os.path.join(repo, "data")  # a home folder under git
 begin(repo, agent="G1")
 begin(repo, agent="G2")

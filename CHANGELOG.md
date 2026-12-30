@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.55.0 (2026-12-30)
+
+- When a review starts, the plugin can tell Ergana which files the Reviewer could not read: too large, or not committed. A new file counts only when the session wrote it.
+- Ergana gets a digest of each file, no path and no code. Nothing is sent, and nothing changes, until your Ergana takes it.
+- A review no longer fails when its instructions and the code are too long together for one answer: the code then comes in a file the Reviewer opens.
+
 ## 0.54.0 (2026-12-30)
 
 - Ergana can add a Reviewer without a new version of the plugin. When Ergana does not know a Reviewer's name, it refuses it: nothing is handed over or counted as read.

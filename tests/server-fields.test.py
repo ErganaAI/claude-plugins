@@ -33,9 +33,9 @@ def check(name, cond, detail=""):
 
 
 NEW = {"begin_check": ["session_id", "existing_code", "files"], "record_check": ["session_id", "tokens", "verdicts"],
-       "report_session_tokens": ["session_id", "total", "minutes"]}
+       "report_session_tokens": ["session_id", "total", "minutes"], "begin_review": ["files", "unread"]}
 OLD = {"begin_check": ["session_id", "files"], "record_check": ["session_id", "verdicts"],
-       "report_session_tokens": ["session_id", "total"]}
+       "report_session_tokens": ["session_id", "total"], "begin_review": ["files"]}
 
 
 class Fake:
@@ -99,7 +99,7 @@ def forget():
 
 got = fields()
 check("new-server: the fields it lists", got == {"begin_check": ["existing_code"], "record_check": ["tokens"],
-                                              "report_session_tokens": ["minutes"]}, got)
+                                              "report_session_tokens": ["minutes"], "begin_review": ["unread"]}, got)
 check("new-server: one tools/list call, no tool called", [c["method"] for c in srv.calls] == ["tools/list"], srv.calls)
 fields()
 check("new-server: the answer is kept", len(srv.calls) == 1, len(srv.calls))
@@ -123,18 +123,18 @@ srv.calls.append(None)
 forget()
 srv.props = OLD
 got = fields()
-check("old-server: no new field", got == {"begin_check": [], "record_check": [], "report_session_tokens": []}, got)
+check("old-server: no new field", got == {"begin_check": [], "record_check": [], "report_session_tokens": [], "begin_review": []}, got)
 
 # Which files each Reviewer reads (review-input.py): Ergana's to say, in begin_review's `_meta`.
 forget()
 srv.more = [{"name": "begin_review", "inputSchema": {"properties": {}}, "_meta": {"ergana/reviewerFiles": {
     "wcag": [".tsx", "web/"], "empty": [], "bad": "x", "worse": [".a", 1], "../up": [".b"]}}}]
 got = fields()
-check("reviewers-files: the well-formed ones", {k: v for k, v in got.items() if k.startswith("begin_review")}
+check("reviewers-files: the well-formed ones", {k: v for k, v in got.items() if k.startswith("begin_review:")}
       == {"begin_review:wcag": [".tsx", "web/"]}, got)
 srv.more = [{"name": "begin_review", "_meta": {"ergana/reviewerFiles": [1]}}]
 forget()
-check("reviewers-files: another shape says nothing", not any(k.startswith("begin_review") for k in fields()))
+check("reviewers-files: another shape says nothing", not any(k.startswith("begin_review:") for k in fields()))
 srv.more = []
 del srv.calls[-2:]
 
