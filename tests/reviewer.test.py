@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -438,6 +439,33 @@ for kind in ("blob", "tree", "commit", "tag"):
     reason, text = begin(repo, agent="O")
     check(f"a-forged-object-is-refused-{kind}", isinstance(reason, str) and "damaged" in reason, reason)
 
+# The same object in two packs, one of them forged: git shows either, by the order it reads them in.
+repo = repository()
+decoy = next(text_ for n in range(99) if hashlib.sha1(b"blob %d\0" % len(text_ := f"n = {n}\n") + text_.encode()).hexdigest() > "f")
+commit(repo, **{"a0.py": decoy, "evil.py": "BACKDOOR = 1\n"})
+packs = os.path.join(repo, ".git", "objects", "pack")
+names = {path_: git(repo, "rev-parse", f"HEAD:{path_}") for path_ in ("a0.py", "evil.py")}
+objects = [line.split()[0] for line in git(repo, "rev-list", "--objects", "--all").splitlines() if names["a0.py"] not in line]
+subprocess.run(["git", "pack-objects", "-q", os.path.join(packs, "pack")], cwd=repo, env=env, check=True, capture_output=True,
+               input="".join(f"{each}\n" for each in objects).encode())
+for sha in names.values():
+    os.unlink(os.path.join(repo, ".git", "objects", sha[:2], sha[2:]))
+body, entries = b"PACK" + struct.pack(">II", 2, 2), []
+for path_, content in (("a0.py", decoy.encode()), ("evil.py", b"NICE_ONE = 1\n")):
+    entries.append((bytes.fromhex(names[path_]), len(body)))
+    body += bytes([0x30 | len(content)]) + zlib.compress(content)
+body += hashlib.sha1(body).digest()
+entries.sort()
+index = b"".join(struct.pack(">I", sum(sha[0] <= n for sha, _ in entries)) for n in range(256))
+index += b"".join(struct.pack(">I", at) + sha for sha, at in entries) + body[-20:]
+for name, content in (("pack-f.pack", body), ("pack-f.idx", index + hashlib.sha1(index).digest())):
+    with open(os.path.join(packs, name), "wb") as handle:
+        handle.write(content)
+    os.utime(os.path.join(packs, name), (1, 1))
+check("the-forged-pack-fools-git", "NICE_ONE" in git(repo, "diff", "main", "HEAD"))
+sent, text = begin(repo, agent="K")
+check("a-forged-pack-shows-no-other-code", "NICE_ONE" not in text and ("BACKDOOR" in text or "damaged" in str(sent)), text[-600:])
+
 # Two names git tells apart and a decoder does not. macOS takes no such name on disk, so they go straight to the index.
 repo = repository()
 for text_, name in (("EVIL = 1\n", "x\ufffd.py".encode()), ("NICE = 1\n", b"x\xff.py")):
@@ -517,6 +545,36 @@ for keys, command in ((("gpg.program",), "git log -1 --format='%G?'"), (("gpg.pr
     check(f"no-program-of-{keys[0]}-runs: {command}", allowed == "allow" and done.returncode == 0 and not os.path.exists(ran), done)
     if os.path.exists(ran):
         os.unlink(ran)
+# Whatever another agent writes in the repository's configuration.
+write(repo, "tools/post-index-change", f"#!/bin/sh\necho x >> {ran}\n")
+os.chmod(os.path.join(repo, "tools", "post-index-change"), 0o755)
+write(home, "a.py", "TOPSECRET\n")
+for settings, command in (({"core.hooksPath": "tools"}, "git status"), ({"core.hooksPath": "tools"}, "git diff HEAD~1"),
+                          ({"remote.x.url": ".", "remote.x.promisor": "true", "remote.x.uploadpack": program}, f"git show {'ab' * 20}"),
+                          ({"core.worktree": home}, "git diff"), ({"core.worktree": home}, f"git -C {repo} diff HEAD")):
+    os.utime(os.path.join(repo, "README.md"), (5, 5))
+    for key, value in settings.items():
+        git(repo, "config", key, value)
+    allowed = gate("Bash", {"command": command})
+    done = subprocess.run(["sh", "-c", commands.get(command, "false")], cwd=repo, env=env, capture_output=True, stdin=subprocess.DEVNULL)
+    if "core.worktree" in settings:
+        reason = begin(repo, agent="V")[0]
+        check("a-checkout-moved-by-configuration", isinstance(reason, str) or reason is None, reason)
+    for key in settings:
+        subprocess.run(["git", "config", "--file", os.path.join(repo, ".git", "config"), "--unset", key], env=env, check=True)
+    check(f"no-configuration-is-read-{list(settings)[0]}: {command}",
+          allowed == "allow" and not os.path.exists(ran) and b"TOPSECRET" not in done.stdout, done)
+    if os.path.exists(ran):
+        os.unlink(ran)
+for name in ("top", "run.json", "git/config"):
+    path = os.path.join(data, "review", "s1.G1", name)
+    check(f"nobody-else-writes-the-review-s-{name}", gate("Write", {"file_path": path}, agent=None, kind=None) == "deny")
+write(repo, "é.md", "ÉCRIT\n")
+commit(repo)
+begin(repo, agent="G1")
+command = "git show HEAD:é.md"
+check("a-name-with-an-accent", gate("Bash", {"command": command}) == "allow" and "ÉCRIT" in subprocess.run(
+    ["sh", "-c", commands[command]], cwd=repo, env=env, capture_output=True, text=True).stdout)
 if os.path.exists(handed_ := os.path.join(data, "review", "s1.G1", "PART-1.MD")):  # a disk that ignores case, as macOS's
     for path in (handed_, os.path.join(data, "REVIEW", "s1.G1", "part-1.md")):
         check(f"nobody-else-opens-the-handed-code-as-{path[-20:]}", gate("Write", {"file_path": path}, agent=None, kind=None) == "deny")

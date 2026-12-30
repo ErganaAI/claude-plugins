@@ -285,7 +285,7 @@ def generated_by_attribute(base, paths, top):
 
 def base_heads(shas):
     """{sha: first 8,000 bytes of the blob} through one ``git cat-file --batch``; a sha that is no
-    blob (a submodule) has none. An object whose content is not its sha's is refused: git shows it as it is."""
+    blob (a submodule) has none."""
     shas = sorted(shas)
     heads = {}
     if not shas:
@@ -314,24 +314,18 @@ def base_heads(shas):
     writer.start()
     for sha in shas:
         header = proc.stdout.readline().split()
-        if len(header) != 3:
+        if len(header) != 3 or header[1] != b"blob":
             continue
         size = int(header[2])
         keep = proc.stdout.read(min(size, HEAD_BYTES))
-        real = (hashlib.sha1 if len(sha) == 40 else hashlib.sha256)(b"%s %d\0" % (header[1], size) + keep)
         left = size - len(keep)
         while left > 0:
             chunk = proc.stdout.read(min(left, 1 << 20))
             if not chunk:
                 break
             left -= len(chunk)
-            real.update(chunk)
         proc.stdout.read(1)  # the newline after the content
-        if real.hexdigest() != sha:
-            proc.kill()
-            raise Refused(f"git's object {sha} is damaged: its content is not the one its name says")
-        if header[1] == b"blob":
-            heads[sha] = keep
+        heads[sha] = keep
     writer.join()
     proc.wait()
     return heads

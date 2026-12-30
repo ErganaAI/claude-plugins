@@ -3,10 +3,10 @@
 
 Usage: python3 -I review-input.py <begin_review|record_review|answered>, the hook's input on stdin.
 
-PreToolUse, through ergana-tools.sh: the call's whole input is built here, over anything the agent typed. An agent
-gives begin_review the change, its Reviewer (`general` or `security`), the branch the change is compared with when
-Ergana names it (`base`) and the change's folder when it is not the session's (`checkout`, never sent). From that
-checkout's commits, never its uncommitted files, come:
+PreToolUse, through ergana-tools.sh: the call's whole input is built here, over anything the agent typed. The change,
+its Reviewer (`general` or `security`) and the change's folder when it is not the session's (`checkout`, never sent)
+come from the prompt the subagent was started with; the agent gives only the branch the change is compared with, when
+Ergana names it (`base`). From that checkout's commits, never its uncommitted files, come:
 - `repo`, `branch` and `base`: its origin, its branch, and the branch it is compared with: the one named, else the
   default branch of origin. Unknown, the review is refused with what to run: a review against the wrong commit would
   prove nothing;
@@ -25,7 +25,9 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -143,17 +145,89 @@ def changed(start, head):
     return found
 
 
-def diffs_of(files, start, head):
-    """{path: its diff}, the changed functions whole. A binary file of a known kind is named, not shown."""
+def apart(folder, *args, data=None, side=None):
+    """What git answers in a git folder of ours, with no configuration but its defaults."""
+    environ = {"PATH": os.environ.get("PATH", os.defpath), "HOME": folder, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    if side:
+        environ["GIT_INDEX_FILE"] = os.path.join(folder, side)
+    return check["run"](["git", f"--git-dir={folder}", "-c", "core.quotePath=false", *args], cwd=folder, env=environ, data=data)
+
+
+def own_git(folder, top, branch):
+    """The git folder the Reviewer's reads run in (review-gate.py): the checkout's history, none of its configuration."""
+    apart_ = os.path.join(folder, "git")
+    os.makedirs(apart_)
+    apart(apart_, "init", "-q", "--bare", "--template=")
+    refs = [line for line in text_of(git("for-each-ref", "--format=%(objectname) %(refname)")).splitlines()
+            if " refs/replace/" not in line]
+    kept = {"packed-refs": "".join(f"{line}\n" for line in refs), "HEAD": f"ref: refs/heads/{branch}\n",
+            "objects/info/alternates": os.path.join(top, line_of("rev-parse", "--git-path", "objects")) + "\n"}
+    try:
+        with open(line_of("rev-parse", "--git-path", "shallow"), encoding="ascii") as handle:
+            kept["shallow"] = handle.read()
+    except OSError:
+        pass  # a whole clone
+    os.makedirs(os.path.join(apart_, "objects", "info"), exist_ok=True)
+    for name, text in kept.items():
+        write_private(os.path.join(apart_, name), text.encode("utf-8", "surrogateescape"))
+    apart(apart_, "read-tree", "HEAD")
+
+
+def copied(blobs, store):
+    """Copies the contents into ``store``, where git names each by what it holds; {sha asked: its first bytes}. One
+    that is not what its name says is then missing there: git shows an object as it is, and never checks it."""
+    heads = {}
+    with tempfile.TemporaryFile() as names, tempfile.TemporaryFile() as contents:
+        names.write("".join(f"{sha}\n" for sha in blobs).encode())
+        names.seek(0)
+        read = subprocess.Popen(["git", "cat-file", "--batch"], stdin=names, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with read.stdout as out:
+            for sha in blobs:
+                header = out.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    read.kill()
+                    raise Refused(f"git's object {sha} is missing or damaged")
+                left = int(header[2])
+                contents.write(b"blob\ndata %d\n" % left)
+                heads[sha] = b""
+                while left > 0 and (chunk := out.read(min(left, 1 << 20))):
+                    heads[sha] = heads[sha] or chunk[: check["HEAD_BYTES"]]
+                    contents.write(chunk)
+                    left -= len(chunk)
+                contents.write(out.read(1))  # the newline after the content
+        read.wait()
+        contents.seek(0)
+        environ = {"PATH": os.environ.get("PATH", os.defpath), "HOME": store, "GIT_CONFIG_NOSYSTEM": "1"}
+        done = subprocess.run(["git", f"--git-dir={store}", "fast-import", "--quiet"], stdin=contents, env=environ,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if done.returncode:
+        raise Refused("git could not copy the change's files")
+    return heads
+
+
+def diffs_of(files, store):
+    """{path: its diff}, the changed functions whole. A binary file of a known kind is named, not shown. Git compares two
+    trees of ``store`` that hold these files alone, from contents it has just hashed."""
+    os.makedirs(store)
+    apart(store, "init", "-q", "--bare", "--template=")
+    sides = [[(path, *side) for path, *both in files for side in [both[at]] if side != ABSENT] for at in (1, 2)]
+    heads = copied(sorted({sha for side in sides for _, mode, sha in side if mode != "160000"}), store)
+    trees = []
+    for number, side in enumerate(sides):
+        listed = "".join(f"{mode} {sha}\t{path}\0" for path, mode, sha in side).encode("utf-8", "surrogateescape")
+        any_name = ("-c", "core.protectNTFS=false", "-c", "core.protectHFS=false")
+        try:
+            apart(store, *any_name, "update-index", "-z", "--index-info", data=listed, side=f"side-{number}")
+            trees.append(text_of(apart(store, *any_name, "write-tree", side=f"side-{number}")).strip())
+        except Refused as error:
+            raise Refused(f"one of git's objects is damaged: its content is not what its name says ({error})") from None
     flags = [flag for flag in check["DIFF_FLAGS"] if flag not in ("-M", "--irreversible-delete")]
-    flags += ["--ignore-submodules=none", "--submodule=short"]
     drivers = f"core.attributesFile={check['DRIVERS_FILE']}"
 
-    def diff(renames, path):
-        return text_of(git("-c", drivers, "diff", renames, *flags, start, head, "--", path))
+    def diff(renames, *path):
+        return text_of(apart(store, "-c", drivers, "diff", renames, *flags, *trees, "--", *path))
 
-    parts = check["split_parts"](diff("-M", "."))
-    given = {path for path, *_ in files}
+    parts = check["split_parts"](diff("-M"))
     moved = {}  # the old name of a file renamed: its new one
     for path, text in list(parts.items()):
         header = text.split("\n@@", 1)[0].split("\n")
@@ -161,12 +235,8 @@ def diffs_of(files, start, head):
         # "\ufffd" may stand for any byte that is no UTF-8: two names could then be taken for one.
         if "\ufffd" in path + (old or ""):
             del parts[path]
-        elif old is not None and {old, path} <= given:
+        elif old is not None:
             moved[old] = path
-        elif old is not None:  # the other name is not handed over: this one is shown whole
-            del parts[path]
-    blobs = {side[1] for _, _, before, after in files for side in (before, after) if side != ABSENT}
-    heads = check["base_heads"](blobs)
     shown = {}
     for path, status, before, after in files:
         binary = b"\0" in heads.get((before if after == ABSENT else after)[1], b"")
@@ -292,7 +362,15 @@ def begin(typed, own, hook):
     known = read_before(reviewed, change, reviewer)
     mine = [each for each in files if due(each[0], each[2], each[3], reviewer)] or files[:1]
     fresh = [each for each in mine if each[4] not in known] or mine[:1]
-    diffs = diffs_of([each[:4] for each in fresh], start, head)
+    os.umask(0o077)
+    swept(os.path.dirname(folder), FOLDER_SECONDS)
+    swept(reviewed, READ_SECONDS)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, mode=0o700)
+    own_git(folder, top, branch)
+    store = os.path.join(folder, "store")
+    diffs = diffs_of([each[:4] for each in fresh], store)
+    shutil.rmtree(store)
     large = [each[0] for each in fresh if len(diffs[each[0]]) > check["MAX_FILE_CHARS"]]
     fresh = [each for each in fresh if each[0] not in large]
     if not fresh:
@@ -323,11 +401,6 @@ def begin(typed, own, hook):
         *listed("Too large to be handed over: say in a finding that nobody read them", large),
         *listed("Not committed, so not part of this review", loose),
     ]
-    os.umask(0o077)
-    swept(os.path.dirname(folder), FOLDER_SECONDS)
-    swept(reviewed, READ_SECONDS)
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder, mode=0o700)
     texts = [sealed(body, number, len(bodies), code) for number, (body, code) in enumerate(zip(bodies, codes), 1)]
     for number, text in enumerate(texts, 1):
         write_private(os.path.join(folder, f"part-{number}.md"), text.encode("utf-8", "replace"))

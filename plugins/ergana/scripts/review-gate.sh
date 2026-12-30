@@ -2,7 +2,7 @@
 # PreToolUse of Read, Edit, Write, Grep, Glob, Bash, Agent and SendMessage: what Ergana's Reviewer (the ergana:reviewer subagent) may
 # do, and what the others may say to it (review-gate.py). Python starts only for a call that may concern a Reviewer.
 input=$(cat)
-printf '%s' "$input" | grep -Eqi '"ergana:reviewer"|"tool_name"[[:space:]]*:[[:space:]]*"SendMessage"|part-[0-9]+\.md[[:space:]]*"' || exit 0
+printf '%s' "$input" | grep -Eqi '"ergana:reviewer"|"tool_name"[[:space:]]*:[[:space:]]*"SendMessage"|review/' || exit 0
 if command -v python3 >/dev/null 2>&1; then
   printf '%s' "$input" | python3 -I "$(dirname "$0")/review-gate.py" && exit 0
 fi

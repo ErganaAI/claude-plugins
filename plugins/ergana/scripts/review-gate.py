@@ -5,7 +5,7 @@ stdin; no output means no opinion.
 - Agent: a Reviewer starts with the prompt Ergana's instructions give and nothing else. What its caller believes about
   the change is not evidence, and another model or an isolated copy would not be the review Ergana holds the proof of.
 - SendMessage: nobody writes to a Reviewer once it runs.
-- Read, Edit and Write by anyone else: never the code a Reviewer was handed.
+- Read, Edit and Write by anyone else: never the folder a Reviewer is handed its code in.
 - In the Reviewer itself: Read, Grep and Glob in the change's checkout; Read alone in the folder of the code it was
   handed, since a search there would give the code of each part without its text; Bash for git's reads only.
 """
@@ -14,7 +14,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 
 AGENT = "ergana:reviewer"
@@ -39,17 +38,10 @@ GIT_OPTION = re.compile(
     r"word-diff)(?:=.*)?", re.S
 )
 PICKAXE = re.compile(r"-[SG].*", re.S)
-#: Said for it, so that no program named by git's configuration runs, in a submodule either.
-UNTOUCHED = {"status": ["--ignore-submodules=dirty"], "blame": ["--no-textconv"]}
-for _read in ("diff", "show", "log"):
-    UNTOUCHED[_read] = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]
-QUIET = ("core.fsmonitor=false", "log.showSignature=false", "gpg.program=false", "gpg.openpgp.program=false",
-         "gpg.x509.program=false", "gpg.ssh.program=false", "diff.submodule=short", "status.submoduleSummary=false",
-         "blame.ignoreRevsFile=")
-PLAIN = re.compile(r"[A-Za-z0-9 _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
+PLAIN = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 #: What the shell reads outside quotes: a brace or a star could write an option of its own.
-BARE = re.compile(r"[A-Za-z0-9 _./:@=,+%^~-]*")
+BARE = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~-]*")
 
 
 def decide(decision, reason, **more):
@@ -119,21 +111,10 @@ def launch(asked):
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
 
 
-def filters_off(top):
-    """The settings that switch off each filter git's configuration names: comparing a file of the checkout runs one."""
-    asked = ["git", "-C", top, "config", "-z", "--name-only", "--get-regexp", r"^filter\."]
-    try:
-        names = subprocess.run(asked, capture_output=True, timeout=10).stdout.decode("utf-8", "surrogateescape")
-    except (OSError, subprocess.SubprocessError):
-        return None
-    drivers = {name.rpartition(".")[0] for name in names.split("\0") if name}
-    if any("=" in driver or not driver.isprintable() for driver in drivers):
-        return None  # `git -c` would cut the name at its =
-    return [f"{driver}.{key}" for driver in sorted(drivers) for key in ("clean=", "process=", "smudge=", "required=false")]
-
-
-def git_read(command, top, cwd):
-    """The command to run for ``command``, one git read of the checkout ``top`` run in ``cwd``; None when it is not one."""
+def git_read(command, top, cwd, own):
+    """The command to run for ``command``, one git read of the checkout ``top`` run in ``cwd``; None when it is not one.
+    It runs in ``own``, the Reviewer's git folder (review-input.py, ``own_git``): no configuration but git's defaults, so
+    no program that the developer's, the repository's or another agent's names (filters, hooks, signature checks...)."""
     if not isinstance(command, str) or not PLAIN.fullmatch(command) or not BARE.fullmatch(
         QUOTED.sub("", command)
     ):
@@ -142,9 +123,8 @@ def git_read(command, top, cwd):
         words = shlex.split(command)
     except ValueError:
         return None
-    folder = []
     if words[:2] == ["git", "-C"] and len(words) > 2 and os.path.realpath(words[2]) == top:
-        folder, words = ["-C", top], ["git", *words[3:]]
+        words = ["git", *words[3:]]
     elif os.path.realpath(cwd) != top:  # a folder below may be another checkout
         return None
     if len(words) < 2 or words[0] != "git" or words[1] not in GIT_READS:
@@ -154,11 +134,10 @@ def git_read(command, top, cwd):
             return None
         if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
             return None
-    off = filters_off(top)
-    if off is None:
-        return None
-    settings = [word for each in (*QUIET, *off) for word in ("-c", each)]
-    return shlex.join(["git", *folder, *settings, words[1], *UNTOUCHED.get(words[1], ()), *words[2:]])
+    submodules = ["--ignore-submodules=dirty"] if words[1] in ("diff", "show", "log", "status") else []
+    return 'env -i PATH="$PATH" ' + shlex.join([
+        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", "git", "-C", top, f"--git-dir={own}", f"--work-tree={top}", "-c",
+        "core.quotePath=false", words[1], *submodules, *words[2:]])  # a submodule has a configuration of its own
 
 
 def reviewer(hook, tool, asked):
@@ -170,7 +149,7 @@ def reviewer(hook, tool, asked):
         deny("Ergana's Reviewer first calls begin_review, which hands it the change's code.")
     cwd = hook.get("cwd") if isinstance(hook.get("cwd"), str) else top
     if tool == "Bash":
-        command = git_read(asked.get("command"), top, cwd)
+        command = git_read(asked.get("command"), top, cwd, os.path.join(folder, "git"))
         if command:
             decide("allow", "Ergana's Reviewer: a git read.", updatedInput={**asked, "command": command})
         deny("Ergana's Reviewer changes nothing: one git command at a time, among diff, show, log, blame, status, ls-files,"
@@ -206,7 +185,7 @@ def main():
     elif isinstance(asked.get("file_path"), str):
         kept = os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA") or os.devnull, "review")
         if held(os.path.realpath(os.path.join(str(hook.get("cwd") or ""), asked["file_path"].strip())), kept):
-            deny("This is the code Ergana's Reviewer was handed: nobody else opens or changes it.")
+            deny("This folder is Ergana's Reviewer's own: nobody else opens or changes what it was handed.")
 
 
 if __name__ == "__main__":

@@ -313,8 +313,11 @@ workspace has a voice, only the script's words are sent to be spoken.
   (`scripts/review-input.py`). The parts wait in the plugin's data folder (`review/<session>.<agent>/`, readable by you
   alone) until the review is recorded, or a day; the hashes of what each Reviewer read stay 30 days (`reviewed/`), so
   that a second review is handed only what moved. The Reviewer changes nothing: `scripts/review-gate.py` keeps its
-  reading and its searches in the change's folder and its commands to git's reads, and refuses any other prompt, option
-  or later message to it. A change with no known base, on no branch or too large is refused with the reason, never
+  reading and its searches in the change's folder and its commands to a list of git's reads and options, run in a git
+  folder of its own with no configuration, so that no program one names runs (filters, hooks, signature checks). It refuses any other prompt, option or
+  later message to it, and any other agent that opens the parts. The change and the Reviewer's kind are read in the first
+  message of the subagent's transcript, so a skill that starts it with words of its own gets no review. A git object
+  whose content is not the one its name says stops the review. A change with no known base, on no branch or too large is refused with the reason, never
   compared with something else. The proof shows that a separate agent was handed this exact code and answered, not that
   it read it with care. Whoever starts Claude Code can still put another agent in its place (`claude --agents`).
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
