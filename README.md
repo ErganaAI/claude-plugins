@@ -287,7 +287,9 @@ workspace has a voice, only the script's words are sent to be spoken.
     background, once per computer: a small web server on `127.0.0.1:3742` (`47615` up to 0.36.0), which no other
     computer can reach. A session already open when you install your first script joins at the end of its next turn. The
     helper stops 10 minutes after the last Claude Code session of the computer ended; a session with a newer plugin
-    replaces it, whichever port the older one listens on.
+    replaces it, whichever port the older one listens on. When its own files are gone (an update removed the plugin's
+    folder it was started from, or its Python was replaced), it ends within a minute, and the end of the next turn
+    starts the installed one.
   - **What it answers, and to whom.** Only Ergana's page (`https://app.ergana.ai`) in your browser, and only you: the
     page shows a ticket Ergana signed for you, your workspace, this run of the helper and its port, valid for 10 minutes, and the
     helper has Ergana check it with your own sign-in before any script runs, 4 such checks at once at most. Its answer is
