@@ -175,11 +175,10 @@ printf 'bad\n' >"$kd/inbox/abc-3.key"
 keyrun abc-3 >/dev/null
 if LC_ALL=C grep -Eq '^[A-Za-z0-9_-]{43}$' "$kd/inbox/abc-3.key"; then echo "ok   key-malformed-replaced"; else echo "FAIL key-malformed-replaced"; failed=1; fi
 
-# The count of the repository's checks (report_repo_setup) goes with the rule packs' probe, and at most one offer is
-# printed, the packs' first. A stub Ergana answers: $stub/packs, the rule packs on (a JSON list); $stub/slow, the
-# tools it sleeps on; a file $stub/old, a server that does not know report_repo_setup; $stub/news, what
-# plugin_settings says of product news, and $stub/ideation, of Ideation jobs (no file: an older server); $stub/refused,
-# the tools it answers with an error.
+# The count of the repository's checks (report_repo_setup) goes with the settings' question (plugin_settings), and at
+# most one offer is printed. A stub Ergana answers: $stub/slow, the tools it sleeps on; a file $stub/old, a server that
+# does not know report_repo_setup; $stub/news, what plugin_settings says of product news, and $stub/ideation, of
+# Ideation jobs (no file: an older server); $stub/refused, the tools it answers with an error.
 export XDG_DATA_HOME="$tmp/xdg"  # where the demo video tool would be: never this machine's own
 stub="$tmp/stub"
 mkdir -p "$stub" "$tmp/nogh"
@@ -215,13 +214,11 @@ class H(BaseHTTPRequestHandler):
             time.sleep(30)
         answer, error = {}, False
         if name == "plugin_settings":
-            answer = {"rule_packs": json.loads(read("packs") or "[]")}
+            answer = {}
             if read("news"):
                 answer["news"] = json.loads(read("news"))
             if read("ideation"):
                 answer["ideation"] = json.loads(read("ideation"))
-        elif name == "report_pack_tools":
-            answer = {"pack_install": "PACK OFFER"}
         elif name == "report_repo_setup":
             if os.path.exists(os.path.join(folder, "old")):
                 answer, error = "Unknown tool", True
@@ -271,11 +268,8 @@ started() {
 }
 calls() { cat "$stub/calls"; }
 
-pack='[{"pack":"acme-pack","applies_to":{"file":"package.json"},"detect":{"file":"package.json","json_has_any":["a"]}}]'
-printf '[]' >"$stub/packs"
 out=$(started nolist)
 has setup-offer "$out" 'SETUP OFFER'
-hasnt setup-offer-no-pack "$out" 'PACK OFFER'
 sent=$(calls | grep report_repo_setup)
 has setup-sends-zero "$sent" '"checks": 0'
 has setup-sends-commit "$sent" "\"commit\": \"$(git -C "$tmp/nolist" rev-parse HEAD)\""
@@ -286,16 +280,6 @@ out=$(started listed)
 hasnt listed-shows-nothing "$out" 'SETUP OFFER'
 has listed-sends-one "$(calls)" '"checks": 1'
 
-printf '%s' "$pack" >"$stub/packs"
-out=$(started nolist)
-has both-offers-pack "$out" 'PACK OFFER'
-hasnt both-offers-one-only "$out" 'SETUP OFFER'
-has both-offers-answered "$(calls)" report_repo_setup
-has both-offers-answered-pack "$(calls)" report_pack_tools
-out=$(started listed)
-has listed-with-pack "$out" 'PACK OFFER'
-
-printf '[]' >"$stub/packs"
 : >"$stub/old"
 out=$(started nolist)
 hasnt older-server-silent "$out" 'Unknown tool'
@@ -303,24 +287,22 @@ hasnt older-server-no-offer "$out" 'SETUP OFFER'
 rm "$stub/old"
 has newer-server-again "$(started nolist)" 'SETUP OFFER'
 
-# A server that sleeps on both calls, with a pack on: both end at the probe's 5 s.
-printf '%s' "$pack" >"$stub/packs"
-printf 'report_pack_tools report_repo_setup' >"$stub/slow"
+# A server that sleeps on both calls: both end at the probe's 5 s.
+printf 'plugin_settings report_repo_setup' >"$stub/slow"
 begun=$(date +%s)
 out=$(started nolist)
 took=$(($(date +%s) - begun))
 if [ "$took" -le 8 ]; then echo "ok   slow-server-ends ($took s)"; else echo "FAIL slow-server-ends: $took s"; failed=1; fi
 has slow-server-context "$out" 'GitHub: gh='
 hasnt slow-server-no-offer "$out" 'OFFER'
-has slow-server-asked-packs "$(calls)" report_pack_tools
+has slow-server-asked-settings "$(calls)" plugin_settings
 has slow-server-asked-setup "$(calls)" report_repo_setup
 rm "$stub/slow"
 
-# The person's waiting Ideation jobs (#57), from the packs probe's own plugin_settings call: one line, whatever offer is due.
+# The person's waiting Ideation jobs (#57), from the probe's plugin_settings call: one line, whatever offer is due.
 jobs='Ideation job'
 two="Ergana: 2 Ideation jobs wait for this person. When the person's current work allows, call Ergana's take_idea_job: it gives the instructions."
 one="Ergana: 1 Ideation job waits for this person. When the person's current work allows, call Ergana's take_idea_job: it gives the instructions."
-printf '[]' >"$stub/packs"
 hasnt jobs-older-server "$(started listed)" "$jobs"
 printf '{"jobs_waiting": 2}' >"$stub/ideation"
 out=$(started listed)
@@ -330,14 +312,6 @@ expect_msg jobs-one-call "$(calls | grep -c plugin_settings)" 1
 out=$(started nolist)
 has jobs-with-setup-offer "$out" "$two"
 has jobs-keep-setup-offer "$out" 'SETUP OFFER'
-printf '%s' "$pack" >"$stub/packs"
-out=$(started nolist)
-has jobs-with-pack-offer "$out" "$two"
-has jobs-keep-pack-offer "$out" 'PACK OFFER'
-hasnt jobs-still-one-offer "$out" 'SETUP OFFER'
-printf 'report_pack_tools' >"$stub/slow"
-has jobs-with-slow-offer "$(started listed)" "$two"
-printf '[]' >"$stub/packs"
 printf 'plugin_settings' >"$stub/slow"
 begun=$(date +%s)
 out=$(started listed)
@@ -361,10 +335,9 @@ for v in '{"jobs_waiting": 0}' '{"jobs_waiting": -1}' '{"jobs_waiting": true}' '
 done
 rm "$stub/ideation"
 
-# The demo video tool's offer (demo-video.py): with news.video_offer and no tool, one question, when neither other
-# offer is due; in a git checkout, until "Later" there.
+# The demo video tool's offer (demo-video.py): with news.video_offer and no tool, one question, when the setup offer is
+# not due; in a git checkout, until "Later" there.
 offer='its video tool is not installed'
-printf '[]' >"$stub/packs"
 hasnt video-setting-absent "$(started listed)" "$offer"
 printf '{"video_offer": false}' >"$stub/news"
 hasnt video-setting-off "$(started listed)" "$offer"
@@ -382,11 +355,6 @@ has video-after-clear "$(started listed clear)" "$offer"
 out=$(started nolist)
 has video-after-setup-offer "$out" 'SETUP OFFER'
 hasnt video-not-with-setup-offer "$out" "$offer"
-printf '%s' "$pack" >"$stub/packs"
-out=$(started listed)
-has video-after-pack-offer "$out" 'PACK OFFER'
-hasnt video-not-with-pack-offer "$out" "$offer"
-printf '[]' >"$stub/packs"
 mkdir "$tmp/plain"
 hasnt video-outside-git "$(started plain)" "$offer"
 

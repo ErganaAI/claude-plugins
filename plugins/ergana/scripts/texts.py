@@ -397,26 +397,6 @@ MESSAGES = {
         "en": 'one of its keys is written twice',
         "fr": 'une de ses clés est écrite deux fois',
     },
-    'hook.pack_check_not_run': {
-        "en": 'Ergana › a rule pack check could not run',
-        "fr": "Ergana › une vérification d'un pack de règles n'a pas pu s'exécuter",
-    },
-    'hook.pack_line_partly': {
-        "en": 'Ergana › the rule packs could not fully check this push: commit and push in two separate commands to get the full check',
-        "fr": "Ergana › les packs de règles n'ont pas pu vérifier entièrement ce push : faire le commit et le push dans deux commandes séparées pour obtenir la vérification complète",
-    },
-    'hook.pack_files_capped': {
-        "en": 'Ergana › rule pack checks cover the first 2,000 changed files only',
-        "fr": 'Ergana › les vérifications des packs de règles ne couvrent que les 2 000 premiers fichiers modifiés',
-    },
-    'hook.pack_file_unchecked': {
-        "en": 'Ergana › a rule pack check could not read this file, so it is not checked',
-        "fr": "Ergana › une vérification d'un pack de règles n'a pas pu lire ce fichier, il n'est donc pas vérifié",
-    },
-    'hook.pack_files_unparsed': {
-        "en": "Ergana › rule pack checks left some files unread, in full or in part: hidden files (a name or a folder starting with a dot), or code their parser cannot read (another SQL dialect, psql variables)",
-        "fr": "Ergana › les vérifications des packs de règles n'ont pas lu certains fichiers, en tout ou en partie : fichiers cachés (nom ou dossier commençant par un point) ou code que leur parseur ne sait pas lire (autre dialecte SQL, variables psql)",
-    },
     'hook.redirected_request_not_followed': {
         "en": 'Ergana › redirected, request not followed',
         "fr": 'Ergana › réponse redirigée, requête non suivie',

@@ -1,6 +1,5 @@
 #!/bin/sh
-# One plugin version per rule pack, made at the pack's landing (Q230): run on the branch holding the
-# pack's coded checks, from the repository's root:
+# Releases one plugin version: run on the branch holding what it brings, from the repository's root:
 #
 #   sh scripts/release.sh <x.y.z> "<what this version brings>"
 #
@@ -20,7 +19,7 @@ echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "usage: release.sh 
 [ -n "$summary" ] || die "a summary says what the version brings"
 [ -f "$manifest" ] || die "run it from the plugin repository's root"
 branch=$(git rev-parse --abbrev-ref HEAD)
-[ "$branch" != main ] && [ "$branch" != HEAD ] || die "run it on the pack's branch, not $branch"
+[ "$branch" != main ] && [ "$branch" != HEAD ] || die "run it on the change's branch, not $branch"
 [ -z "$(git status --porcelain)" ] || die "commit or drop your changes first"
 
 git fetch -q origin main
