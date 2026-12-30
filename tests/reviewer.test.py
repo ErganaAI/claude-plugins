@@ -217,6 +217,16 @@ call(screens, "begin_review", {}, agent="N3")
 refused = answered(screens, "begin_review", {"error": {"code": "unknown_reviewer"}}, "N3")
 check("a-reviewer-ergana-refuses-is-handed-nothing", refused == "" and not os.path.exists(os.path.join(data, "review", "s1.N3", "top")), refused)
 check("and-nothing-is-kept-as-read", not os.path.exists(os.path.join(data, "reviewed", f"{CHANGE}.eu-rules2")))
+# Ergana still waits for files: what it said an hour ago of the ones to read may be why, so it is asked again.
+kept_list = os.path.join(data, fields_file.NAME)
+begin(screens, agent="N4")
+recorded(screens, {"general": 1}, agent="N4")
+check("a-reviewer-of-all-the-code-asks-nothing-again", os.path.exists(kept_list))
+begin(screens, "eu-rules2", "N5")
+recorded(screens, {"eu-rules2": 1}, agent="N5")
+check("files-still-unread-forget-the-old-list", not os.path.exists(kept_list))
+sent, _ = begin(screens, "eu-rules2", "N6")
+check("and-the-next-review-hands-them", sorted(sent["digests"]) == expected(screens, *code), sent)
 
 # A next review is handed what moved, unless Ergana still waits for files.
 recorded(repo, agent="A1")

@@ -106,6 +106,14 @@ def only_of(reviewer, session, cwd):
     return listed.get(f"begin_review:{reviewer}") or []
 
 
+def forget_only():
+    """Drops what Ergana said of the files each Reviewer reads: it may have changed within the hour it is kept."""
+    try:
+        os.unlink(load("server-fields.py")["cache_path"](os.environ.get("CLAUDE_PLUGIN_DATA", "")))
+    except OSError:
+        pass
+
+
 def due(path, before, after, reviewer, only=()):
     """Whether Ergana counts the file as this Reviewer's. Only a plain file is ever left out by its name, but for a
     Reviewer that reads ``only`` some."""
@@ -478,6 +486,8 @@ def answered(hook):
             # Ergana still waits for files: whatever this machine remembers, the next review hands them all.
             if os.path.exists(kept):
                 os.unlink(kept)
+            if run["reviewer"] != "general":  # and Ergana is asked again which files this Reviewer reads
+                forget_only()
         else:
             os.makedirs(reviewed, mode=0o700, exist_ok=True)
             read = read_before(reviewed, run["change"], run["reviewer"]) | set(run["digests"])
