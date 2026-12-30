@@ -43,6 +43,7 @@ class Fake:
         self.calls = []
         self.props = NEW
         self.status = 200
+        self.more = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -55,6 +56,7 @@ class Fake:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 outer.calls.append(body)
                 tools = [{"name": n, "inputSchema": {"properties": {f: {} for f in fs}}} for n, fs in outer.props.items()]
+                tools += outer.more
                 tools.append({"name": "other", "inputSchema": {"properties": {"existing_code": {}}}})
                 data = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}).encode()
                 self.send_response(outer.status)
@@ -122,6 +124,19 @@ forget()
 srv.props = OLD
 got = fields()
 check("old-server: no new field", got == {"begin_check": [], "record_check": [], "report_session_tokens": []}, got)
+
+# Which files each Reviewer reads (review-input.py): Ergana's to say, in begin_review's `_meta`.
+forget()
+srv.more = [{"name": "begin_review", "inputSchema": {"properties": {}}, "_meta": {"ergana/reviewerFiles": {
+    "wcag": [".tsx", "web/"], "empty": [], "bad": "x", "worse": [".a", 1], "../up": [".b"]}}}]
+got = fields()
+check("reviewers-files: the well-formed ones", {k: v for k, v in got.items() if k.startswith("begin_review")}
+      == {"begin_review:wcag": [".tsx", "web/"]}, got)
+srv.more = [{"name": "begin_review", "_meta": {"ergana/reviewerFiles": [1]}}]
+forget()
+check("reviewers-files: another shape says nothing", not any(k.startswith("begin_review") for k in fields()))
+srv.more = []
+del srv.calls[-2:]
 
 forget()
 srv.status = 500

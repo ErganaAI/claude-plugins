@@ -322,7 +322,10 @@ workspace has a voice, only the script's words are sent to be spoken.
   one its name says stops the review. A change with no known base, on no branch or too large is refused with the
   reason, never compared with something else. The proof shows that a separate agent was handed this exact code and
   answered, not that it read it with care. Whoever starts Claude Code can still put another agent in its place
-  (`claude --agents`).
+  (`claude --agents`). From 0.54.0 the Reviewer's key is any short name in lowercase letters, digits and hyphens: Ergana
+  refuses the ones it does not know, and nothing is then handed over. For a Reviewer that does not read all the code,
+  Ergana's tool list says which ends of names and which folders are its own (`scripts/server-fields.py`, asked at most
+  once an hour); while it says nothing, the Reviewer is handed all the code.
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
   `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
   - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the

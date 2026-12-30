@@ -9,6 +9,9 @@ list (ergana-hook.py tools_list: the tools' schemas, nothing sent) and keeps the
 own fields only, so the answer of one says nothing to another): an hour when it answered, five minutes when it did not. An answer that cannot be read means
 no new field: the check runs as it did before.
 
+With them, in the same shape, the files that a Reviewer reads when it does not read all the code: {"begin_review:<its
+key>": [ends of names, folders ending with "/"]}, from begin_review's `_meta` (review-input.py, `only_of`).
+
     python3 -I server-fields.py <session id> <cwd>        prints {"begin_check": [...], "record_check": [...]}
 
 check-input.py loads `fields` from here by its path. Python 3.9, standard library only.
