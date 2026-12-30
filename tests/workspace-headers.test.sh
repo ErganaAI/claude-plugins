@@ -31,8 +31,9 @@ rooted() {
   else
     h=$(printf '%s' "$top" | shasum -a 256 | cut -c1-64)
   fi
-  printf '%s,"X-Ergana-Root-Hash":"%s","X-Ergana-Folder":"%s"}' "${2%\}}" "$h" "${3:-${1##*/}}"
+  printf '%s,"X-Ergana-Root-Hash":"%s","X-Ergana-Folder":"%s","X-Ergana-Plugin":"%s"}' "${2%\}}" "$h" "${3:-${1##*/}}" "$version"
 }
+version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$here/plugins/ergana/.claude-plugin/plugin.json")
 
 # check <name> <origin, or - for none> <want, without the root's hash>
 check() {
@@ -81,8 +82,8 @@ case "$sub" in *"$tmp"*) expect no-local-path leaked none ;; *) expect no-local-
 # A folder outside git sends only its name; an unexpanded ${CLAUDE_PROJECT_DIR} falls back to the
 # variable, then to the working folder.
 mkdir "$tmp/plain"
-expect not-git "$("$helper" "$tmp/plain")" '{"X-Ergana-Folder":"plain"}'
-expect unexpanded "$(cd "$tmp/plain" && CLAUDE_PROJECT_DIR='' "$helper" '${CLAUDE_PROJECT_DIR}')" '{"X-Ergana-Folder":"plain"}'
+expect not-git "$("$helper" "$tmp/plain")" "{\"X-Ergana-Folder\":\"plain\",\"X-Ergana-Plugin\":\"$version\"}"
+expect unexpanded "$(cd "$tmp/plain" && CLAUDE_PROJECT_DIR='' "$helper" '${CLAUDE_PROJECT_DIR}')" "{\"X-Ergana-Folder\":\"plain\",\"X-Ergana-Plugin\":\"$version\"}"
 
 # .ergana (DR-0035.D1): the workspace header, the language, and the refusal when the file is bad.
 # has <name> <json> <fragment>, hasnt <name> <json> <fragment>; valid <name> <json>
@@ -181,7 +182,7 @@ putsecret second
 has two-untracked "$("$helper" "$tmp/tok")" '"Authorization":"Bearer TOK-acme"'
 comtok() { # <name> <json>: the acme token and the four repository headers
   has "$1" "$2" '"Authorization":"Bearer TOK-acme"'
-  for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder; do has "$1 $hd" "$2" "$hd"; done
+  for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder X-Ergana-Plugin; do has "$1 $hd" "$2" "$hd"; done
 }
 mk "$tmp/com"
 git -C "$tmp/com" remote add origin https://github.com/acme/web.git
@@ -287,6 +288,7 @@ kill $srv 2>/dev/null; wait $srv 2>/dev/null
 if [ $((t1 - t0)) -lt 9 ]; then echo "ok   slow-token in $((t1 - t0)) s"; else echo "FAIL slow-token: $((t1 - t0)) s"; failed=1; fi
 has slow-token "$out" '"Authorization":"Bearer ergana-not-connected"'
 hasnt slow-token "$out" 'X-Ergana-Repo'
+hasnt slow-token-no-plugin "$out" 'X-Ergana-Plugin'
 hasnt slow-token-no-remote-call "$(cat "$tmp/sg/log")" 'remote'
 hasnt slow-token-no-branch-call "$(cat "$tmp/sg/log")" 'branch'
 
@@ -353,7 +355,7 @@ mkdir -p "$tmp/clock"
 printf '#!/bin/sh\nif [ -e "%s/seen" ]; then echo 1100; else : >"%s/seen"; echo 1000; fi\n' "$tmp/clock" "$tmp/clock" >"$tmp/clock/date"
 chmod +x "$tmp/clock/date"
 slowrun=$(PATH="$tmp/clock:$PATH" HOME="$tmp/home3" "$helper" "$tmp/slowcom")
-for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder; do hasnt "folder-budget-spent $hd" "$slowrun" "$hd"; done
+for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder X-Ergana-Plugin; do hasnt "folder-budget-spent $hd" "$slowrun" "$hd"; done
 has folder-budget-spent "$slowrun" 'ergana-not-connected'
 # the same repository on the real clock sends the folder with the token
 has folder-budget-left "$(HOME="$tmp/home3" "$helper" "$tmp/slowcom")" '"X-Ergana-Folder":"slowcom"'
@@ -367,7 +369,7 @@ gitless() { # <name> <json>: the token and the folder, none of what git supplies
   valid "$1" "$2"
 }
 norepo() { # <name> <json>: no repository header, the not-connected bearer
-  for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder; do hasnt "$1 $hd" "$2" "$hd"; done
+  for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder X-Ergana-Plugin; do hasnt "$1 $hd" "$2" "$hd"; done
   has "$1 bearer" "$2" '"Authorization":"Bearer ergana-not-connected"'
   hasnt "$1 token" "$2" 'TOK-'
   valid "$1" "$2"
@@ -416,7 +418,7 @@ gitless git-refused-subfolder-token "$(PATH="$tmp/refuse:$PATH" "$helper" "$tmp/
 mko "$tmp/r-ok"
 printf 'workspace = acme\n' >"$tmp/r-ok/.ergana"
 out=$("$helper" "$tmp/r-ok")
-for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder; do has "token-repo $hd" "$out" "$hd"; done
+for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder X-Ergana-Plugin; do has "token-repo $hd" "$out" "$hd"; done
 has token-repo "$out" '"Authorization":"Bearer TOK-acme"'
 mko "$tmp/r-none"
 out=$(HOME="$empty" "$helper" "$tmp/r-none")
@@ -446,7 +448,7 @@ out=$(HOME="$tmp/nh-one" "$helper" "$tmp/nw")
 has no-ergana-one-workspace "$out" '"Authorization":"Bearer TOK-alpha"'
 has no-ergana-one-workspace "$out" '"X-Ergana-Workspace":"alpha"'
 has no-ergana-one-workspace "$out" '"Accept-Language":'
-for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder; do has "no-ergana-one-workspace $hd" "$out" "$hd"; done
+for hd in X-Ergana-Repo X-Ergana-Branch X-Ergana-Root-Hash X-Ergana-Folder X-Ergana-Plugin; do has "no-ergana-one-workspace $hd" "$out" "$hd"; done
 valid no-ergana-one-workspace "$out"
 nohome notoken alpha
 out=$(HOME="$tmp/nh-notoken" "$helper" "$tmp/nw")

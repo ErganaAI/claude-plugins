@@ -6,7 +6,8 @@
 # local path, is never sent; nor is any other folder's name than the project's own: X-Ergana-Folder is
 # the project folder's name (the last segment, percent-encoded byte by byte), so a monorepo's part can
 # be told apart, and is left out for a home folder, a filesystem root, a folder directly under Users
-# or home. A .ergana file (workspace = <slug>, DR-0035.D1) in the project folder,
+# or home. X-Ergana-Plugin is this plugin's version: an agent types a tool's fields, never a header, so Ergana knows by
+# it that the hooks that write who calls and what was read are there. A .ergana file (workspace = <slug>, DR-0035.D1) in the project folder,
 # else in the main checkout of a linked worktree (read without git from .git and commondir, then
 # with git), adds X-Ergana-Workspace and Accept-Language (fr when LANG starts with fr, else en); a
 # .ergana that is unreadable or malformed adds "Authorization: Bearer ergana-not-connected" instead,
@@ -18,7 +19,7 @@
 # a committed .ergana applies like a local one, with no confirmation). Without .ergana the output is
 # unchanged, except that the machine's one signed-in workspace stands in for it (DR-0055.D1, see below): with two or
 # more, Bearer ergana-not-connected, X-Ergana-Workspace-File: missing and Accept-Language only. When a .ergana exists,
-# X-Ergana-Repo, -Branch, -Root-Hash and -Folder (DR-0039.D1) are sent only when the final Authorization is a
+# X-Ergana-Repo, -Branch, -Root-Hash, -Folder (DR-0039.D1) and -Plugin are sent only when the final Authorization is a
 # workspace token, decided after the token step: with Bearer ergana-not-connected the output is the workspace
 # slug (when valid), Accept-Language and that bearer, nothing else. A hook cannot
 # hand a command's output to an mcp_tool hook; a headersHelper runs at each MCP connection (session
@@ -192,6 +193,8 @@ if [ -z "$ergana" ] || [ -n "$token" ]; then
   [ -n "$branch" ] && out="${out:+$out,}\"X-Ergana-Branch\":\"$branch\""
   [ -n "$hash" ] && out="${out:+$out,}\"X-Ergana-Root-Hash\":\"$hash\""
   [ -n "$folder" ] && out="${out:+$out,}\"X-Ergana-Folder\":\"$folder\""
+  version=$(sed -n 's/^ *"version": *"\([0-9A-Za-z.-]\{1,32\}\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)
+  [ -n "$version" ] && out="${out:+$out,}\"X-Ergana-Plugin\":\"$version\""
 fi
 if [ -n "$ergana" ]; then
   [ -n "$slug" ] && out="${out:+$out,}\"X-Ergana-Workspace\":\"$slug\",\"Accept-Language\":\"$lang\""

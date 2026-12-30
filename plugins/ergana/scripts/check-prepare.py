@@ -187,7 +187,8 @@ def split_parts(diff):
     """``git diff``'s output as {path: part}, a part being one file's text from its
     ``diff --git`` line to the next; the path is the new one (the old one of a deletion)."""
     parts = {}
-    lines = diff.splitlines(keepends=True)
+    # git ends a line with "\n" alone: a carriage return or a form feed inside one hides nothing after it
+    lines = re.findall(r".*\n|.+", diff)
     starts = [i for i, line in enumerate(lines) if line.startswith("diff --git ")]
     for n, start in enumerate(starts):
         end = starts[n + 1] if n + 1 < len(starts) else len(lines)

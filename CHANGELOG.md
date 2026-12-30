@@ -2,11 +2,17 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
-## 0.52.3 (2026-12-29)
+## 0.53.1 (2026-12-30)
 
 - Ergana no longer misses some of a session's own changes when it decides whether to ask for the rules check, such as a file written in another folder through a variable (`echo x > $folder/file`).
 - It now also sees further edits in a submodule, edits to files that git was told to skip, and files written in a worktree that the same command creates.
 - When a command does not plainly say where it writes, Ergana no longer takes the session's folders for unchanged. A command that only reads, or writes to a temporary folder, still asks for nothing.
+
+## 0.53.0 (2026-12-30)
+
+- Ergana has a Reviewer of its own, started when its review instructions ask for it. Ergana can then prove that every file of the change was handed to it.
+- The Reviewer changes nothing: it only reads the change's folder and git's history.
+- After a fix, it is handed only the files that changed. Reviews run as before until Ergana serves the new instructions.
 
 ## 0.52.2 (2026-12-29)
 

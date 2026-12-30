@@ -154,6 +154,7 @@ tools = ["begin_check", "record_check", "check_done", "before_edit", "session_st
          "report_step", "next_step", "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages",
          "find_decisions", "get_rules_in_scope", "record_decision", "list_sessions", "begin_check_x", "record_checks",
          "begin_simulation", "record_simulation", "begin_simulation_x",
+         "begin_review", "record_review", "review_guide",
          "session_process", "report_session_tokens"]
 entries = [g for g in hooks["PreToolUse"] if any("ergana-tools.sh" in h["command"] for h in g["hooks"])]
 bad = []
@@ -173,6 +174,7 @@ prepared = ["begin_check", "record_check", "check_done", "before_edit", "session
             "subagent_stop", "report_pack_checks", "report_pack_tools", "answer_pack_install", "report_step", "next_step",
             "record_step", "report", "open_change", "report_change", "abandon_change", "get_messages", "session_process",
             "report_repo_checks", "report_repo_setup", "answer_repo_checks", "begin_simulation", "record_simulation",
+            "begin_review", "record_review",
             "report_session_tokens"]
 if len(copies) != 1:
     bad.append(f"the connector's copies: {len(copies)} entries")
@@ -198,7 +200,8 @@ else:
     entries = [g for g in entries if g is not copies[0]]
 checks = [g for g in entries if re.search(g["matcher"], "mcp__plugin_ergana_ergana__begin_check")]
 if len(checks) != 1 or not all(re.search(checks[0]["matcher"], "mcp__plugin_ergana_ergana__" + t)
-                               for t in ("record_check", "begin_simulation", "record_simulation")):
+                               for t in ("record_check", "begin_simulation", "record_simulation",
+                                         "begin_review", "record_review")):
     bad.append("the check tools and the simulation tools do not share one entry")
 else:
     hook = checks[0]["hooks"][0]
@@ -215,6 +218,15 @@ if len(post) != 1 or post[0]["matcher"] != "mcp__plugin_ergana_ergana__begin_che
 reads = [g for g in hooks["PreToolUse"] if g.get("matcher") == "Read"]
 if len(reads) != 1 or "check-read.sh" not in reads[0]["hooks"][0]["command"]:
     bad.append(f"no Read hook for the check agent: {reads}")
+gates = [g for g in hooks["PreToolUse"] if "review-gate.sh" in json.dumps(g)]
+reached = {t for t in ("Read", "Grep", "Glob", "Bash", "Agent", "SendMessage", "Edit", "Write", "BashOutput") for g in gates
+           if re.search(g["matcher"], t)}
+if len(gates) != 1 or reached != {"Read", "Edit", "Write", "Grep", "Glob", "Bash", "Agent", "SendMessage"}:
+    bad.append(f"the Reviewer's limits are not on its tools, its start and its messages: {gates}")
+handed = [g for g in hooks["PostToolUse"] if "review-input.py answered" in json.dumps(g)]
+if len(handed) != 1 or not all(re.search(handed[0]["matcher"], "mcp__plugin_ergana_ergana__" + t)
+                               for t in ("begin_review", "record_review")):
+    bad.append(f"the Reviewer is not handed the code: {handed}")
 agent = open(sys.argv[2]).read()
 tools_line = re.search(r"^tools: (.*)$", agent, re.M).group(1)
 if tools_line != "Read, mcp__plugin_ergana_ergana__begin_check, mcp__plugin_ergana_ergana__record_check":
