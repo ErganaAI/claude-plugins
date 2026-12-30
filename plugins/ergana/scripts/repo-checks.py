@@ -589,9 +589,8 @@ def braces(word, live, depth=0):
 
 
 def tokens(text):
-    """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), ("inner", what
-    a `$(...)` or backquotes hold), which comes before the word it is in, and ("write", its value, literal) for a redirection to
-    a file (/dev/ apart). Other redirections and comments are left out. A
+    """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), and ("inner", what
+    a `$(...)` or backquotes hold), which comes before the word it is in. Redirections and comments are left out. A
     word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
     makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
     braces)."""
@@ -606,12 +605,7 @@ def tokens(text):
     def end():
         nonlocal word, literal, known, redirect
         if word is not None:
-            if redirect:
-                target = "".join(word)
-                if ">" in redirect and not target.startswith("/dev/") \
-                        and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
-                    out.append(("write", target, literal))
-            else:
+            if not redirect:
                 word, words = "".join(word), None
                 if known:
                     try:
@@ -919,8 +913,6 @@ def read_line(command, base, line, depth=0, read=True):
     for token in tokens(without_heredocs(command)):
         if token[0] == "word":
             words.append(token[1:])
-            continue
-        if token[0] == "write":
             continue
         if token[0] == "inner":  # it runs first, from the folder reached so far
             read_line(token[1], here, line, depth + 1, read)
@@ -1557,7 +1549,7 @@ def settings_answer(process, ends):
         return {}
     try:
         said = json.loads(out) if out.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         said = None
     if not isinstance(said, dict):
         log("plugin_settings: unreadable answer")

@@ -303,8 +303,8 @@ class Stub:
 
     def __init__(self):
         self.text, self.delay, self.calls = "", 0, 0
-        #: Each tool call received, in order; and per tool, its own delay and whether it is unknown (an older Ergana).
-        self.received, self.delays, self.unknown = [], {}, set()
+        #: Each tool call received, in order; and per tool, its own delay, its own text and whether it is unknown (an older Ergana).
+        self.received, self.delays, self.texts, self.unknown = [], {}, {}, set()
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -316,7 +316,7 @@ class Stub:
                 stub.calls += 1
                 stub.received.append(given)
                 stub.released.wait(stub.delays.get(given.get("name"), stub.delay))
-                result = {"content": [{"type": "text", "text": stub.text}]}
+                result = {"content": [{"type": "text", "text": stub.texts.get(given.get("name"), stub.text)}]}
                 if given.get("name") in stub.unknown:
                     result = {"isError": True, "content": [{"type": "text", "text": "Unknown tool"}]}
                 body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
@@ -1352,6 +1352,13 @@ class Probe(unittest.TestCase):
         out = self.probe(slow="report_repo_setup")
         self.assertIn(self.JOBS, out)
         self.assertIn(self.VIDEO, out)
+
+    def test_unreadable_settings_keep_the_setup_line(self):
+        self.top = self.repo()
+        git(self.top, "remote", "set-url", "origin", "https://github.com/acme/widgets.git")
+        for broken in ("{", "[]", "[" * 200000):  # the last one is too deep for json to read
+            self.stub.texts = {"plugin_settings": broken}
+            self.assertEqual(self.probe().strip(), "SETUP OFFER", broken[:10])
 
 
 if __name__ == "__main__":
