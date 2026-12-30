@@ -591,6 +591,11 @@ def made_here(paths, known):
     return found
 
 
+def judged(states, top):
+    """Whether the call made the checkout `top` at a path it named: `made_here` has told whether it wrote in it."""
+    return top is not None and os.path.realpath(top) in {checkout_top(path) for path, was in states.items() if not was}
+
+
 def settle_pending(sid, until):
     """The calls whose post has not come (yet), settled: what moved since is changed, all of it once `until` is past."""
     try:
@@ -729,7 +734,7 @@ def post(hook, sid):
     if isinstance(cwd, str) and os.path.isabs(cwd):
         # its state from before is lost, or the call moved the shell to a checkout pre did not see: changed
         top = top_of(cwd)
-        if states is None or (not states.get(top) and top not in recorded(sid)[1]):
+        if states is None or (not states.get(top) and top not in recorded(sid)[1] and not judged(states, top)):
             mark(sid, [top])
     if path is None:
         return

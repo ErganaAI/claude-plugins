@@ -75,8 +75,9 @@ CALLS = [0]
 DESTROYS = re.compile(r"\b(?:rm|rmdir|unlink|kill|pkill|killall)\b|-delete\b")
 
 
-def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=None, post=True):
-    """One Bash call as Claude Code runs it: PreToolUse, the command (never one that DESTROYS), PostToolUse."""
+def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=None, post=True, ends=None):
+    """One Bash call as Claude Code runs it: PreToolUse, the command (never one that DESTROYS), PostToolUse, in the
+    folder the call `ends` in when it moved the shell."""
     CALLS[0] += 1
     payload = {"session_id": sid, "cwd": cwd, "tool_name": "Bash", "tool_use_id": "toolu_%d" % CALLS[0],
                "tool_input": {"command": command, **({"run_in_background": True} if background else {})}}
@@ -86,7 +87,7 @@ def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=Non
     if run and not DESTROYS.search(command):
         subprocess.run(["/bin/sh", "-c", command], cwd=cwd, capture_output=True, env=env())
     if post:
-        hook("post", payload)
+        hook("post", dict(payload, cwd=ends or cwd))
     return payload
 
 
@@ -337,16 +338,16 @@ for n, (words, wrote) in enumerate((
         (ADD + "cat ../{1}/a.txt", False), (CLONE + "ls ../{1}/", False),
         (CLONE + "cd ../{1} && git checkout -q ahead && ls", False),
         (CLONE + "cd ../{1} && git switch -q -c b origin/ahead~1 && git merge -q --ff-only origin/ahead", False))):
-    for there in (False, True):
-        sid = "made%d%s" % (n, "there" if there else "")
+    for there, inside in ((False, False), (True, False), (False, True)):
+        sid = "made%d%s" % (n, "there" if there else "inside" if inside else "")
         new, words_now = os.path.join(TMP, "new-" + sid), words.format(sid, "new-" + sid, os.path.join(TMP, "new-" + sid))
         if there:
             os.makedirs(new)
         hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
-        bash(words_now, sid=sid)
+        bash(words_now, sid=sid, ends=new if inside else None)
         with open(os.path.join(DATA, "own", sid)) as f:
             lines = f.read().split("\n")
-        check("a checkout the call makes%s is %s: %s" % (" in an empty folder" if there else "",
+        check("a checkout the call makes%s is %s: %s" % (" in an empty folder" if there else " and ends in" if inside else "",
               "changed when it writes there" if wrote else "left out when it only makes it", words),
               os.path.exists(os.path.join(new, ".git")) and (new in lines) is wrote and "?" not in lines, lines)
 # In the background no hook runs once it is made: a doubt, and nothing kept that would count another's checkout there.
