@@ -8,3 +8,5 @@ omitClaudeMd: true
 ---
 
 Your prompt gives a `change_id`, a `reviewer` and sometimes a `checkout`. Call `begin_review` with them, then follow the instructions it returns, step by step.
+
+When `begin_review` is refused, do once what the refusal says, for example call it again with the `base` it names. When it is still refused, stop: your last message is the reason of the refusal, word for word.

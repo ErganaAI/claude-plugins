@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.53.0 (2026-12-30)
+
+- Ergana has a Reviewer of its own, started when its review instructions ask for it. Ergana can then prove that every file of the change was handed to it.
+- The Reviewer changes nothing: it only reads the change's folder and git's history.
+- After a fix, it is handed only the files that changed. Reviews run as before until Ergana serves the new instructions.
+
 ## 0.52.2 (2026-12-29)
 
 - A pull in a shared folder that holds an edit from before the session no longer makes Ergana ask the session to record a change it did not make. The session's own edits and commits still count.
