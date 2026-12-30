@@ -306,20 +306,21 @@ workspace has a voice, only the script's words are sent to be spoken.
   `scripts/simulation-input.py` writes the subagent's own id, its type and what it used into each call, over anything it
   typed. Any other agent's call is denied. It needs the Ergana server of 27 Dec 2026 or later.
 - From 0.53.0 the plugin has a Reviewer of its own, the `ergana:reviewer` subagent, which Ergana's review instructions
-  start once Ergana serves it. Its brief comes from Ergana. The plugin hands it the change's committed code
-  (`git diff <merge base> HEAD`), in parts that each end with a code it must give back, and sends Ergana, over anything
-  an agent typed, one SHA-256 per file (of its path, and its mode and git hash before and after), one per part's code,
-  the branch, the branch it is compared with and the origin's address: never a path, never code
-  (`scripts/review-input.py`). The parts wait in the plugin's data folder (`review/<session>.<agent>/`, readable by you
-  alone) until the review is recorded, or a day; the hashes of what each Reviewer read stay 30 days (`reviewed/`), so
-  that a second review is handed only what moved. The Reviewer changes nothing: `scripts/review-gate.py` keeps its
-  reading and its searches in the change's folder and its commands to a list of git's reads and options, run in a git
-  folder of its own with no configuration, so that no program one names runs (filters, hooks, signature checks). It refuses any other prompt, option or
-  later message to it, and any other agent that opens the parts. The change and the Reviewer's kind are read in the first
-  message of the subagent's transcript, so a skill that starts it with words of its own gets no review. A git object
-  whose content is not the one its name says stops the review. A change with no known base, on no branch or too large is refused with the reason, never
-  compared with something else. The proof shows that a separate agent was handed this exact code and answered, not that
-  it read it with care. Whoever starts Claude Code can still put another agent in its place (`claude --agents`).
+  start once Ergana serves it. Its brief comes from Ergana. The plugin hands it the change's committed code (`git diff
+  <merge base> HEAD`), in parts that each end with a code it must give back, and sends Ergana, over anything an agent
+  typed, one SHA-256 per file (of its path, and its mode and git hash before and after), one per part's code, the
+  branch, the branch it is compared with and the origin's address: never a path, never code (`scripts/review-input.py`).
+  The parts wait in the plugin's data folder (`review/<session>.<agent>/`, readable by you alone) until the review is
+  recorded, or a day; the hashes of what each Reviewer read stay 30 days (`reviewed/`), so that a second review is
+  handed only what moved. The Reviewer changes nothing: `scripts/review-gate.py` keeps its reading and its searches in
+  the change's folder and its commands to a list of git's reads and options, run in a git folder of its own with no
+  configuration, so that no program one names runs (filters, hooks, signature checks). It refuses any other prompt,
+  option or later message to it, and any other agent that opens the parts. The change and the Reviewer's kind are read
+  in the first message of the subagent's transcript, so a skill that starts it with words of its own gets no review. A
+  git object whose content is not the one its name says stops the review. A change with no known base, on no branch or
+  too large is refused with the reason, never compared with something else. The proof shows that a separate agent was
+  handed this exact code and answered, not that it read it with care. Whoever starts Claude Code can still put another
+  agent in its place (`claude --agents`).
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
   `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
   - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the
