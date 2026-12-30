@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.54.0 (2026-12-30)
+
+- Ergana can add a Reviewer without a new version of the plugin. When Ergana does not know a Reviewer's name, it refuses it: nothing is handed over or counted as read.
+- Ergana now says which files a Reviewer reads, so one about screens is not handed the rest of the code. The general and security Reviewers read what they read before.
+
 ## 0.53.2 (2026-12-30)
 
 - Ergana no longer misses some of a session's own changes when it decides whether to ask for the rules check, such as a file written in another folder through a variable (`echo x > $folder/file`).

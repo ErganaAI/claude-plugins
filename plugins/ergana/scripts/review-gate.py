@@ -21,7 +21,8 @@ AGENT = "ergana:reviewer"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 PROMPT = re.compile(
     r"change_id: (?P<change>[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\n"
-    r"reviewer: (?P<reviewer>general|security)(?:\ncheckout: (?P<checkout>/[^\n]*))?"
+    # Any Reviewer, by the shape of its key alone: Ergana knows which ones exist, and refuses the others (begin_review).
+    r"reviewer: (?P<reviewer>(?=[a-z0-9-]{1,40}(?![a-z0-9-]))[a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?:\ncheckout: (?P<checkout>/[^\n]*))?"
 )
 LAUNCH = {"subagent_type", "prompt", "description", "run_in_background"}
 GIT_READS = {"diff", "show", "log", "blame", "status", "ls-files", "ls-tree", "merge-base", "rev-parse"}
@@ -107,8 +108,8 @@ def launch(asked):
     found = PROMPT.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
     if found is None or (found["checkout"] and not os.path.isdir(found["checkout"].strip())):
         deny("Ergana's Reviewer starts with this prompt and nothing else: a line `change_id: <the change's id>`, a line"
-             " `reviewer: general` or `reviewer: security` and, when the change is in another folder than this"
-             " session's, a line `checkout: <that folder's absolute path>`.")
+             " `reviewer: <the Reviewer's key, as Ergana's review instructions write it>` and, when the"
+             " change is in another folder than this session's, a line `checkout: <that folder's absolute path>`.")
     more = sorted(name for name, value in asked.items() if name not in LAUNCH | {"model"} and value not in (None, "", False))
     if more:
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")

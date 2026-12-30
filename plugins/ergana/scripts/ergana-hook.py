@@ -1189,6 +1189,11 @@ def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, 
             props = ((t.get("inputSchema") or {}).get("properties") if isinstance(t, dict) else None)
             if isinstance(t, dict) and t.get("name") in NEW_FIELDS and isinstance(props, dict):
                 listed[t["name"]] = [f for f in NEW_FIELDS[t["name"]] if f in props]
+            if isinstance(t, dict) and t.get("name") == "begin_review":
+                files = dig(t, "_meta.ergana/reviewerFiles")
+                listed.update({f"begin_review:{key}": ends for key, ends in (files.items() if isinstance(files, dict) else ())
+                               if re.fullmatch(r"[a-z0-9-]{1,40}", key) and isinstance(ends, list) and ends
+                               and all(isinstance(end, str) and end.strip("/") for end in ends)})
         return json.dumps(listed)
     items = res.get("content") if isinstance(res, dict) else None
     # isError is optional in MCP, false by default

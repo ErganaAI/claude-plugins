@@ -4,8 +4,8 @@
 Usage: python3 -I review-input.py <begin_review|record_review|answered>, the hook's input on stdin.
 
 PreToolUse, through ergana-tools.sh: the call's whole input is built here, over anything the agent typed. The change,
-its Reviewer (`general` or `security`) and the change's folder when it is not the session's (`checkout`, never sent)
-come from the prompt the subagent was started with; the agent gives only the branch the change is compared with, when
+its Reviewer (a key that Ergana knows, as `general`) and the change's folder when it is not the session's (`checkout`,
+never sent) come from the prompt the subagent was started with; the agent gives only the branch the change is compared with, when
 Ergana names it (`base`). From that checkout's commits, never its uncommitted files, come:
 - `repo`, `branch` and `base`: its origin, its branch, and the branch it is compared with: the one named, else the
   default branch of origin. Unknown, the review is refused with what to run: a review against the wrong commit would
@@ -42,7 +42,8 @@ READ_SECONDS = 30 * 24 * 3600
 SHOWN = 30
 
 # The files each Reviewer is due for, exactly as Ergana counts them (its app/work/review_state.py, `file_entry`): a
-# file handed over beside them costs its reading, and one missing leaves the change unproven.
+# file handed over beside them costs its reading, and one missing leaves the change unproven. A Reviewer that reads
+# fewer than all the code has its files said by Ergana (`only_of`), never by its name here.
 LOCK_FILES = frozenset(
     "bun.lock cargo.lock composer.lock gemfile.lock go.sum npm-shrinkwrap.json package-lock.json pipfile.lock"
     " pnpm-lock.yaml poetry.lock uv.lock yarn.lock".split()
@@ -93,8 +94,23 @@ def digest(path, before, after):
     return hashlib.sha256("\0".join((path, *before, *after)).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def due(path, before, after, reviewer):
-    """Whether Ergana counts the file as this Reviewer's. Only a plain file is ever left out by its name."""
+def only_of(reviewer, session, cwd):
+    """The files Ergana says this Reviewer reads (server-fields.py): the ends of their names, and folders, which end with
+    a `/`. Empty when it says nothing or cannot be asked: the Reviewer is then handed all the code."""
+    if reviewer == "general":
+        return []
+    try:
+        listed = load("server-fields.py")["fields"](os.environ.get("CLAUDE_PLUGIN_DATA", ""), session, cwd)
+    except Exception:  # noqa: BLE001  more than its files costs their reading, nothing else
+        return []
+    return listed.get(f"begin_review:{reviewer}") or []
+
+
+def due(path, before, after, reviewer, only=()):
+    """Whether Ergana counts the file as this Reviewer's. Only a plain file is ever left out by its name, but for a
+    Reviewer that reads ``only`` some."""
+    if only and not any(f"/{each}" in f"/{path}" if each.endswith("/") else path.lower().endswith(each) for each in only):
+        return False
     name = path.rsplit("/", 1)[-1].lower()
     if any(mode not in ("100644", ABSENT[0]) for mode in (before[0], after[0])):
         return True
@@ -366,7 +382,8 @@ def begin(typed, own, hook):
         raise Refused(f"nothing is committed on {branch} that origin/{base} does not have")
     folder, reviewed = folders(own["session_id"], own["agent_id"])
     known = read_before(reviewed, change, reviewer)
-    mine = [each for each in files if due(each[0], each[2], each[3], reviewer)] or files[:1]
+    only = only_of(reviewer, own["session_id"], top)
+    mine = [each for each in files if due(each[0], each[2], each[3], reviewer, only)] or files[:1]
     fresh = [each for each in mine if each[4] not in known] or mine[:1]
     os.umask(0o077)
     swept(os.path.dirname(folder), FOLDER_SECONDS)
@@ -405,8 +422,9 @@ def begin(typed, own, hook):
         f"The change: {branch}, from {start} (origin/{base}) to {head}, in {visible(top)}.",
         *listed("Read by an earlier review as they are now, so not handed again",
                 [each[0] for each in mine if each not in fresh and each[0] not in large]),
-        *listed("Not handed over, for their names alone (lock files, images and other media, and documentation for the"
-                " security Reviewer): `git diff` shows them", [each[0] for each in files if each not in mine]),
+        *listed("Not handed over, as this Reviewer is not asked to read them: `git diff` shows them" if only else
+                "Not handed over, for their names alone (lock files, images and other media, and documentation but for the"
+                " general Reviewer): `git diff` shows them", [each[0] for each in files if each not in mine]),
         *listed("Too large to be handed over: say in a finding that nobody read them", large),
         *listed("Not committed, so not part of this review", loose),
         *(["This clone is partial: your git commands cannot show the older contents it lacks."] if partial else []),
