@@ -74,14 +74,18 @@ THROUGH = re.compile(r""">[&|]?\s*(?:["'][^"'\n]*|[^\s;&|<>]*)[$`*?[{]""")
 WRITER = re.compile(r"\b(?:%s)\s" % "|".join(sorted(WRITERS)))
 #: What takes the paths it writes to from elsewhere: a program's input, or a folder's files.
 FED = re.compile(r"\bxargs\b|\s-(?:delete|exec|ok|fprint|fls)")
-#: xargs's options that name the string its input replaces (`{}` unless given); without one, the input comes last.
-REPLACED = re.compile(r"-(?:[0oprtx]|[nPLs]\d+)*(?:[IJ](.*)|i(.*))|--replace(?:=(.*))?")
+#: xargs's options that take a value, attached or the next word, and those that name `{}` or another string to replace.
+VALUED = re.compile(r"-[0oprtx]*([IJnPLsEadRS])(.*)|--(?:max-(?:args|procs|chars)|delimiter|arg-file)")
+REPLACES = re.compile(r"-[0oprtx]*i(.*)|--replace=?(.*)")
 #: tar and unzip when they only list, test or print.
 LISTS = {"tar": re.compile(r"--list|-?[vzjJapP]*t"), "unzip": re.compile(r"-[^dxP]*[lvtpcZ]")}
+#: What makes a checkout, and what git's reflog says of a commit made in one (not of a clone, a switch, a reset).
+MAKES = re.compile(r"\b(?:git|gh)\s[^\n;|&]*\b(?:clone|init|worktree\s+add)\b")
+COMMITS = re.compile(r"(?:commit|merge|pull|cherry-pick|revert|rebase|am)\b(?!.*: Fast-forward$)")
 #: A longer one is not read: `without_heredocs` can take 0.25 s here, and four times that at twice the length.
 READ_AT_MOST = 16000
 #: Programs that run the command among their words; words after which an assignment may not run, or not once.
-RUNNERS = {"sudo", "command", "env", "nohup", "time", "timeout", "xargs", "exec"}
+RUNNERS = {"sudo", "command", "env", "nohup", "nice", "time", "timeout", "exec"}
 NESTS = {"if", "for", "while", "until", "case", "select", "function", "{"}
 NAMED = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
 MKTEMP = re.compile(r"\$\(\s*mktemp(?:\s+-[dqu]+|\s+-t\s+[\w.-]+|\s+(?:/private)?/tmp/[\w.-]+)*\s*\)")
@@ -413,31 +417,38 @@ def suspect(text):
     return bool(THROUGH.search(text) or FED.search(text) or WRITER.search(text, 0, max(map(text.rfind, OPEN)) + 1))
 
 
-def fed(options, line):
-    """The words xargs, given these options, runs: its input, which no reading tells, stands as `$`."""
-    for n, (option, _) in enumerate(options):
-        found = REPLACED.fullmatch(option)
-        if found:
-            text = found[1] or found[2] or found[3] or (found[1] is not None and options[n + 1:] or [("{}",)])[0][0]
-            return [(value.replace(text, "$"), literal and text not in value) for value, literal in line]
-    return [*line, ("$", False)]
+def fed(line):
+    """The command xargs runs, from the words after `xargs`: its input, which no reading tells, stands as `$`."""
+    text, n = None, 0
+    while n < len(line) and line[n][0][:1] == "-":
+        valued, replaces = VALUED.fullmatch(line[n][0]), REPLACES.fullmatch(line[n][0])
+        n += 2 if valued and not valued[2] else 1
+        if valued and valued[1] in ("I", "J"):
+            text = valued[2] or "".join(value for value, _ in line[n - 1:n])
+        elif replaces:
+            text = replaces[1] or replaces[2] or "{}"
+    if text:
+        return [(value.replace(text, "$"), literal and text not in value) for value, literal in line[n:]]
+    return [*line[n:], ("$", False)]
 
 
 def found_by(line, shell):
-    """The words a `find` writes to: anything below the folders it starts from (`<folder>/*`: another checkout may be
-    nested there), when it deletes or when the command it runs writes, and what that command, or `-fprint`, names."""
+    """The words a `find` writes to: what `-fprint` or the command it runs names and, when it deletes or gives that
+    command a path to write (`{}`), anything below the folders it starts from (`<folder>/*`: a checkout may be nested
+    there)."""
     values = [value for value, _ in line]
     first = next((n for n, value in enumerate(values) if not re.fullmatch("-[HLPEXdsx]+", value)), len(line))
     last = next((n for n in range(first, len(line)) if values[n][:1] in ("-", "(", "!")), len(line))
     words = [w for n, w in enumerate(line) if n and re.match("-(?:fprint|fls)", values[n - 1])]
-    writes = "-delete" in values
+    below = "-delete" in values
     for n, value in enumerate(values):
         if re.fullmatch("-(?:exec|ok)(?:dir)?", value):
             end = next((m for m in range(n, len(line)) if values[m] == ";" or values[m - 1:m + 1] == ["{}", "+"]),
                        len(line))
             run = targets(line[n + 1:end], shell, False)
-            words, writes = words + run, writes or bool(run)
-    return words + [(value + "/*", False) for value, _ in line[first:last] or [(".", True)] if writes]
+            words += run
+            below = below or any("{}" in word or value.endswith("dir") for word, _ in run)
+    return words + [(value + "/*", False) for value, _ in line[first:last] or [(".", True)] if below]
 
 
 def targets(line, shell, heredoc):
@@ -445,11 +456,11 @@ def targets(line, shell, heredoc):
     or in the command's `heredoc`."""
     names = [os.path.basename(value) for value, _ in line]
     if names[:1] and names[0] in RUNNERS:
-        first = next((i for i, n in enumerate(names) if n in WRITERS or n in shell["SHELLS"]), len(names))
-        given = names.index("xargs") if "xargs" in names[:first] else None
-        line = line[first:] if given is None or first == len(names) else fed(line[given + 1:first], line[first:])
-        names = names[first:]
+        first = next((i for i, n in enumerate(names) if n in WRITERS or n in (*shell["SHELLS"], "xargs")), len(names))
+        line, names = line[first:], names[first:]
     name, line = names[0] if names else "", line[1:]
+    if name == "xargs":
+        return targets(fed(line), shell, False)
     if name == "find":
         return found_by(line, shell)
     if (name == "eval" or set(names) & set(shell["SHELLS"])) and suspect(" ".join(value for value, _ in line)) \
@@ -458,7 +469,7 @@ def targets(line, shell, heredoc):
     options = [value for value, _ in line if value[:1] == "-"]
     if name not in WRITERS \
             or name in ("sed", "perl") and not any(re.match(r"-\w*i|--in-place", o) for o in options) \
-            or name in LISTS and line and LISTS[name].match(line[0][0]):
+            or name in LISTS and any(LISTS[name].match(value) for value in [w[0] for w in line[:1]] + options):
         return []
     if name in ("curl", "wget"):
         return [w for before, w in zip([("", True)] + line, line) if SAVES.match(w[0]) or SAVES.fullmatch(before[0])]
@@ -547,15 +558,17 @@ def written(command):
 
 def paths_named(cwd, command, more=()):
     """The cwd, each folder or path the command names and each of `more`, a relative one from the cwd and from each
-    folder the command moves to; a word with no slash only when it is a checkout (`cp a.txt nested`)."""
+    folder the command moves to; a word with no slash only when it is a checkout (`cp a.txt nested`), or may be the one
+    the command makes."""
+    makes = MAKES.search(command)
     bases, found, seen = [cwd], {cwd}, set()
-    for moved, *word in [*DIRS.findall(command if isinstance(command, str) else ""), *(("", w) for w in more)]:
+    for moved, *word in [*DIRS.findall(command), *(("", w) for w in more)]:
         d = os.path.expanduser("".join(word))
         if (moved, d, len(bases)) in seen:
             continue
         seen.add((moved, d, len(bases)))
         for path in [os.path.join(base, d) for base in bases]:
-            if moved or "/" in d or os.path.lexists(os.path.join(path, ".git")):
+            if moved or makes or "/" in d or os.path.lexists(os.path.join(path, ".git")):
                 found.add(path)
             if moved[:1] in ("c", "p") and os.path.normpath(path) not in bases and os.path.isdir(path):
                 bases.append(os.path.normpath(path))
@@ -563,18 +576,17 @@ def paths_named(cwd, command, more=()):
 
 
 def made_here(paths, known):
-    """The checkouts, none of `known`, that now hold one of `paths`, which did not exist before the call: it made them.
-    One it only made is left out: its status is empty and its HEAD never left its first commit. Any doubt keeps it."""
+    """The checkouts, none of `known`, that hold one of `paths` after the call but did not before: it made them. One
+    whose status is empty and whose reflog tells no commit made there holds nothing of the session: left out."""
     found = []
     for top in {checkout_top(path) for path in paths} - {None, *known}:
         now = state(top)
-        if now and now[0] in known:
-            continue  # the same one, by another spelling
         try:
             moves = moves_of(top, "HEAD", None) if now and now[2] else None
         except (OSError, ValueError, subprocess.SubprocessError):
             moves = None
-        if not moves or len({sha for _, sha, _ in moves}) > 1:
+        # in `known`: the same one, by another spelling
+        if not (now and now[0] in known) and (not moves or any(COMMITS.match(message) for _, _, message in moves)):
             found.append(now[0] if now else top)
     return found
 
@@ -605,15 +617,15 @@ def pre(hook, sid):
     tool_input = hook.get("tool_input") if isinstance(hook.get("tool_input"), dict) else {}
     if not (isinstance(cwd, str) and os.path.isabs(cwd)):
         return
-    paths = None if UNSEEN_DIR.search(tool_input.get("command") if isinstance(tool_input.get("command"), str) else "") \
-        else written(tool_input.get("command"))
+    command = tool_input.get("command") if isinstance(tool_input.get("command"), str) else ""
+    goes_on = tool_input.get("run_in_background") is True or hook.get("tool_name") == "Monitor"
+    # no hook runs when a background call ends: a checkout it makes would not be seen
+    paths = None if UNSEEN_DIR.search(command) or goes_on and MAKES.search(command) else written(command)
     if paths is None:
         mark(sid, [UNSEEN])  # first: whatever stops the rest leaves the doubt
     committing(hook, sid)
     _, done = recorded(sid)
-    states, named = {}, paths_named(cwd, tool_input.get("command"), paths or ())
-    # a path not there yet, with no state: the call may make its checkout (`made_here`)
-    absent = {path: None for path in named if not os.path.lexists(path)}
+    states, named = {}, paths_named(cwd, command, paths or ())
     for top in dict.fromkeys(filter(None, map(checkout_top, named))):
         if top in done:
             continue
@@ -623,22 +635,17 @@ def pre(hook, sid):
             continue
         if found[0] not in done:
             states[found[0]] = found[1]
-    if tool_input.get("run_in_background") is True or hook.get("tool_name") == "Monitor":
+    if goes_on:
         # it goes on after the call: whatever it touches is changed
         mark(sid, list(states))
         states = {}
-        if absent and isinstance(tool_use, str) and ID.fullmatch(tool_use + "-on"):
-            keep_call(sid, tool_use + "-on", absent)  # no post comes for this one: `settle_pending` compares it
     if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
         mark(sid, list(states))
         return
-    if not keep_call(sid, tool_use, {**states, **absent}):
+    # with no state: the paths whose checkout the call may make (`made_here`)
+    made = {} if goes_on else {path: None for path in named if MAKES.search(command) or not os.path.lexists(path)}
+    if not write(os.path.join("own", sid + ".calls"), tool_use, json.dumps({**made, **states})):
         mark(sid, list(states))
-
-
-def keep_call(sid, name, states):
-    """Keeps what `settle` compares after the call; whether it could."""
-    return write(os.path.join("own", sid + ".calls"), name, json.dumps(states))
 
 
 def settle(sid, path, until=None):

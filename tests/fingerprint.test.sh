@@ -182,13 +182,24 @@ git -C "$part" update-index --assume-unchanged app.py && rm "$part/app.py" && ln
 differs "a marked file, now a link to nothing" "$unmarked" "$("$fp" "$part")"
 rm "$part/app.py" && mkdir "$part/app.py" && printf 'x\n' >"$part/app.py/x"
 differs "a marked file, now a folder" "$unmarked" "$("$fp" "$part")"
-rm -r "$part/app.py" && git -C "$part" update-index --no-assume-unchanged app.py && git -C "$part" checkout -q app.py
+mv "$part/app.py" "$tmp/gone" && git -C "$part" update-index --no-assume-unchanged app.py && git -C "$part" checkout -q app.py
 
 mkdir "$part/far" "$part/near" && printf 'far\n' | tee "$part/far/f" >"$part/near/n" && git -C "$part" add far near && git -C "$part" commit -qm far
 whole=$("$fp" "$part")
 git -C "$part" sparse-checkout set near 2>/dev/null
 [ ! -e "$part/far/f" ] || { echo "FAIL setup: the checkout is not sparse"; failed=1; }
 same "a sparse checkout's absent files" "$whole" "$("$fp" "$part")"
+
+# Many marked files and links are read within the 5 s.
+many="$tmp/many"
+git init -q "$many"
+blob=$(printf 'nowhere' | git -C "$many" hash-object -w --stdin)
+awk -v blob="$blob" 'BEGIN { for (n = 0; n < 6000; n++) print (n % 2 ? 100644 : 120000) " " blob "\tf" n }' </dev/null >"$tmp/list"
+git -C "$many" update-index --index-info <"$tmp/list" && git -C "$many" checkout-index -a &&
+  git -C "$many" commit -qm many && cut -f2 "$tmp/list" | git -C "$many" update-index --skip-worktree --stdin
+whole=$("$fp" "$many")
+rm "$many/f4000" && ln -s elsewhere "$many/f4000"
+differs "3000 marked files and 3000 marked links, one led elsewhere" "$whole" "$("$fp" "$many")"
 
 # In a partial clone, no missing blob is fetched, nor its remote's program run, and the value still comes.
 git -C "$part" config uploadpack.allowFilter true
