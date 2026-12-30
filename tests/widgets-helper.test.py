@@ -1148,9 +1148,10 @@ def sharing():
 @group
 def places():
     w = World("places", answer=1.0)
-    w.script("cpu", "time.sleep(1.6)")
+    w.script("cpu", HELD)  # until all is counted: on a slow Mac a script that ends by itself makes room for a fifth
     w.start()
     good = w.warm()
+    w.hold()
     asks = [lambda d=d: w.figures(good, first="2026-12-%02d" % d) for d in range(1, 8)]
     got = []
     for ask in asks:
@@ -1162,7 +1163,8 @@ def places():
     wait_for(lambda: len(got) == 7)
     check("the others are answered counting", all(counting(g) for g in got), got)
     got = w.figures(good, first="2026-12-06")
-    check("a later request joins the run that waits its turn", counting(got), got)
+    check("a later request joins the run that waits its turn", counting(got) and len(w.log()) == 4, (got, w.did()))
+    w.release()
     wait_for(lambda: len(w.log()) >= 7)
     time.sleep(0.3)
     order = [json.loads(e["given"])["first"][-2:] for e in w.log()]
