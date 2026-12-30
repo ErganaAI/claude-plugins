@@ -746,7 +746,8 @@ def origin():
 
 #: The fields the plugin adds only for a server that lists them (server-fields.py).
 NEW_FIELDS = {"begin_check": ("existing_code", "checkouts"), "record_check": ("tokens", "checkouts"),
-              "check_done": ("checkouts",), "session_agent": ("tokens",), "report_session_tokens": ("minutes",)}
+              "check_done": ("checkouts",), "session_agent": ("tokens",), "report_session_tokens": ("minutes",),
+              "begin_review": ("unread",)}
 #: The subagents whose tokens Ergana counts: their stop sends the final sums.
 COUNTED_AGENTS = ("ergana:check", "ergana:simulate")
 

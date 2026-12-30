@@ -3,7 +3,7 @@
 
 Ergana refuses a field it does not know, and the plugin adds some only for a newer server (begin_check's
 existing_code, record_check's tokens, from 0.37.0; session_agent's tokens, from 0.49.0;
-report_session_tokens' minutes, from 0.50.0). The plugin has no server version to compare: it asks Ergana's own tool
+report_session_tokens' minutes, from 0.50.0; begin_review's unread, from 0.55.0). The plugin has no server version to compare: it asks Ergana's own tool
 list (ergana-hook.py tools_list: the tools' schemas, nothing sent) and keeps the answer in the data folder
 (server-fields-<the plugin's version>.json, 0600: sessions of several versions run at once, and each version looks for its
 own fields only, so the answer of one says nothing to another): an hour when it answered, five minutes when it did not. An answer that cannot be read means

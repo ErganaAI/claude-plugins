@@ -260,6 +260,112 @@ blob = git(repo, "rev-parse", "HEAD:a.py")
 git(repo, "replace", blob, git(repo, "hash-object", "-w", "--stdin", input=b"nothing to see\n"))
 check("a-replaced-object-hides-nothing", "+    return 3" in begin(repo)[1])
 
+# What no Reviewer could read is told to an Ergana that takes it: too large, or not committed.
+def takes(*names, **files):
+    """What server-fields.py keeps of an Ergana whose begin_review takes these fields."""
+    listed(**files)
+    with open(os.path.join(data, fields_file.NAME), "r+", encoding="utf-8") as handle:
+        kept = json.load(handle)
+        kept["fields"]["begin_review"] = list(names)
+        handle.seek(0)
+        json.dump(kept, handle)
+        handle.truncate()
+
+
+def did(repo, *calls, agent=None):
+    """The session's transcript, or its subagent's, with these tool calls: (tool, input)."""
+    name = os.path.join("s1", "subagents", f"agent-{agent}.jsonl") if agent else "s1.jsonl"
+    os.makedirs(os.path.dirname(os.path.join(home, name)), exist_ok=True)
+    with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+        for tool, typed in calls:
+            content = [{"type": "tool_use", "id": "t", "name": tool, "input": typed}]
+            handle.write(json.dumps({"type": "assistant", "cwd": repo, "message": {"role": "assistant", "content": content}},
+                                    ensure_ascii=False) + "\n")
+
+
+def unread(repo, *paths, start="main"):
+    """The digests these files get once they are committed as they are."""
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "later")
+    found = expected(repo, *paths, start=start)
+    git(repo, "reset", "-q", "HEAD~1")
+    return found
+
+
+repo = repository(**{"gone.py": "g\n", "run.sh": "r\n", "link.py": "l\n", "back.py": "b = 1\n", ".gitattributes": "crlf.py text eol=crlf\n",
+                     "crlf.py": "c = 1\n"})
+commit(repo, **{"a.py": "a = 2\n", "back.py": "b = 2\n"})
+write(repo, "a.py", "a = 3\n")
+listed()
+check("an-older-ergana-is-told-nothing-new", "unread" not in begin(repo, unread=["f" * 64])[0])
+git(repo, "checkout", "-q", "a.py")
+takes("unread")
+check("nothing-unread-says-so", begin(repo, unread=["f" * 64])[0]["unread"] == [])
+write(repo, "a.py", "a = 3\n")
+write(repo, "back.py", "b = 1\n")  # as before the change: the commit reviewed is not what is here
+write(repo, "crlf.py", "c = 2\r\n")
+write(repo, "staged.py", "s = 1\n")
+git(repo, "add", "staged.py")
+os.unlink(os.path.join(repo, "gone.py"))
+os.chmod(os.path.join(repo, "run.sh"), 0o755)
+os.unlink(os.path.join(repo, "link.py"))
+os.symlink("/nowhere", os.path.join(repo, "link.py"))
+write(repo, "notes.md", "n\n")
+git(repo, "add", "notes.md")
+sent, _ = begin(repo)
+code_ = ("a.py", "back.py", "crlf.py", "staged.py", "gone.py", "run.sh", "link.py")
+check("what-is-not-committed-has-its-digest", sorted(sent["unread"]) == unread(repo, *code_, "notes.md"), sent["unread"])
+git(repo, "add", "-A")
+check("and-only-the-files-that-reviewer-reads", sorted(begin(repo, "security", "A2")[0]["unread"]) == unread(repo, *code_))
+git(repo, "add", "-A")
+takes("unread", wcag=[".tsx"])
+check("a-reviewer-of-screens-waits-for-no-other-file", begin(repo, "wcag", "A2")[0]["unread"] == [])
+
+# Of the files git does not know, only those this session wrote: whatever else lies there holds nobody.
+repo = repository()
+commit(repo, **{"a.py": "a = 2\n"})
+takes("unread")
+for name in ("scratch.py", "typed.py", "agent's.py", "app/shell.py", "copied/in.py", "moved.py", "é.py", "read.py", "elsewhere.py"):
+    write(repo, name, "x = 1\n")
+did(repo)
+check("a-file-this-session-did-not-write-is-not-its-own", begin(repo)[0]["unread"] == [])
+did(repo, ("Write", {"file_path": os.path.join(repo, "typed.py"), "content": "x"}),
+    ("Bash", {"command": "cd app && cat > shell.py <<'E'\nx = 1\nE"}), ("Bash", {"command": "cp /x/in.py copied/"}),
+    ("Bash", {"command": f"mv /x/y.py {repo}/moved.py"}), ("Write", {"file_path": os.path.join(repo, "é.py")}),
+    ("Read", {"file_path": os.path.join(repo, "read.py")}), ("Bash", {"command": "cat read.py scratch.py > /dev/null"}),
+    ("Write", {"file_path": "/other/elsewhere.py"}), ("Bash", {"command": "echo $(ls) > $OUT/scratch.py"}))
+did(repo, ("Write", {"file_path": os.path.join(repo, "agent's.py")}), agent="W1")
+sent, _ = begin(repo)
+check("those-it-wrote-are-unread", sorted(sent["unread"]) == unread(
+    repo, "typed.py", "agent's.py", "app/shell.py", "copied/in.py", "moved.py", "é.py"), sent["unread"])
+check("no-name-is-sent", "typed" not in json.dumps(sent) and home not in json.dumps(sent), sent)
+os.unlink(os.path.join(home, "s1.jsonl"))
+check("a-transcript-that-is-gone-refuses-nothing", len(begin(repo)[0]["unread"]) == 1)
+did(repo)
+os.unlink(os.path.join(home, "s1", "subagents", "agent-W1.jsonl"))
+
+# A file too large, alone or not, and a submodule whose own files moved.
+commit(repo, **{"huge.py": "x = 1\n" * 200_000})
+check("a-file-too-large-is-unread", begin(repo)[0]["unread"] == expected(repo, "huge.py"))
+sub = os.path.join(repo, "sub")
+subprocess.run(["git", "init", "-q", sub], env=env, check=True)
+commit(sub, **{"s.py": "s = 1\n"})
+git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "sub")
+git(repo, "commit", "-qm", "sub")
+write(sub, "s.py", "s = 2\n")
+check("a-submodule-s-own-dirty-file-is-not-the-change-s", begin(repo)[0]["unread"] == expected(repo, "huge.py"))
+commit(sub)
+sent = begin(repo)[0]
+check("a-submodule-moved-is-unread", len(sent["unread"]) == 2 and digest(
+    "sub", ("000000", "0" * 40), ("160000", git(sub, "rev-parse", "HEAD"))) in sent["unread"], sent["unread"])
+repo = repository()
+commit(repo, **{f"many/{n}.py": f"{n}\n" for n in range(1_700)})
+for n in range(1_700):
+    write(repo, f"many/{n}.py", "later\n")
+sent = begin(repo)[0]
+check("more-than-fits-is-cut-and-still-said", isinstance(sent, dict) and 0 < len(sent["unread"]) < 1_700, str(sent)[:300])
+listed()
+
 # Renamed, deleted, mode only, a link in the place of a file, a name that is no UTF-8, binary files.
 repo = repository(**{"old.py": "o = 1\n" * 9, "gone.py": "g\n", "run.sh": "r\n", "link.py": "l = 1\n"})
 git(repo, "mv", "old.py", "new.py")

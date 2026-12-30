@@ -456,7 +456,10 @@ Besides the tool calls, a session sends Ergana:
   `eslint-disable`, and the lines naming `ruff` in `ruff.toml`, `.ruff.toml`, `eslint.config.*` and `pyproject.toml`).
   The code of the change reaches the checking subagent's conversation, as the rest of the session does, and nothing else.
 - from 0.53.0, the plugin's version with the repository's headers and, with a review by Ergana's Reviewer, one
-  SHA-256 per changed file (never its path), one SHA-256 per part of the code handed over, and the branches compared;
+  SHA-256 per changed file (never its path), one SHA-256 per part of the code handed over, and the branches compared. From 0.55.0, to an Ergana that takes
+  it, one more SHA-256 per file this Reviewer could not read: too large, or not committed. Of the files git does not
+  know, only those the session or its subagents wrote, as their transcripts tell on the machine: with an editing tool,
+  or with a command that plainly names the file it writes to. A file written by a script is not seen;
 - from 0.50.0, in a workspace that keeps them, the tokens the session used: see the next part.
 
 From 0.15.0 no other absolute path leaves the machine.

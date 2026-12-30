@@ -502,8 +502,11 @@ def written(command):
     (claude-plugins#368): a variable is told only when the whole command gives it once, in a plain assignment outside
     any `if`, loop, function or subshell, a literal or `mktemp`'s answer, or when it is HOME or TMPDIR and is never
     given. A variable that is only read is no matter; what a program not in WRITERS writes is not seen."""
-    if not isinstance(command, str) or not suspect(command):
-        return []
+    return written_plainly(command) if isinstance(command, str) and suspect(command) else []
+
+
+def written_plainly(command):
+    """`written` of any command, whether or not something in it hides a path."""
     if len(command) > READ_AT_MOST:
         return None
     try:
