@@ -84,8 +84,8 @@ def launch(asked):
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
 
 
-def git_read(command, top):
-    """Whether ``command`` is one git read of the checkout ``top``."""
+def git_read(command, top, cwd):
+    """Whether ``command``, run in ``cwd``, is one git read of the checkout ``top``."""
     if not isinstance(command, str) or not PLAIN.fullmatch(command) or not BARE.fullmatch(
         QUOTED.sub("", command)
     ):
@@ -96,6 +96,8 @@ def git_read(command, top):
         return False
     if words[:2] == ["git", "-C"] and len(words) > 2 and os.path.realpath(words[2]) == top:
         words = ["git", *words[3:]]
+    elif not under(os.path.realpath(cwd), top):
+        return False
     if len(words) < 2 or words[0] != "git" or words[1] not in GIT_READS:
         return False
     for word in words[2:]:
@@ -111,13 +113,14 @@ def reviewer(hook, tool, asked):
             top = handle.read()
     except OSError:
         deny("Ergana's Reviewer first calls begin_review, which hands it the change's code.")
+    cwd = hook.get("cwd") if isinstance(hook.get("cwd"), str) else top
     if tool == "Bash":
-        if git_read(asked.get("command"), top):
+        if git_read(asked.get("command"), top, cwd):
             decide("allow", "Ergana's Reviewer: a git read.")
         deny("Ergana's Reviewer changes nothing: one git command at a time, among diff, show, log, blame, status, ls-files,"
-             " ls-tree, merge-base and rev-parse, on this repository's own paths, with no pipe and no redirection.")
+             " ls-tree, merge-base and rev-parse, on this repository's own paths, with no pipe and no redirection. From"
+             f" another folder, start it with `git -C {top}`.")
     named = asked.get("file_path" if tool == "Read" else "path")
-    cwd = hook.get("cwd") if isinstance(hook.get("cwd"), str) else top
     path = os.path.realpath(os.path.join(cwd, named if isinstance(named, str) else ""))
     if tool == "Read" and folder and under(path, folder) and path.endswith(".md"):
         decide("allow", "Ergana's Reviewer: the code it was handed.")

@@ -94,6 +94,16 @@ def due(path, before, after, reviewer):
     return reviewer == "general" or not name.endswith(DOCUMENTATION)
 
 
+def address(url):
+    """The origin without credentials, or "": what workspace-headers.sh sends (its ``remote``)."""
+    if not re.fullmatch(r"[A-Za-z0-9._~:/@%+-]+", url):
+        return ""
+    found = re.fullmatch(r"(https?|ssh)://([^/]*)(/.+)", url)
+    if found:  # a password may hold an @; one that holds a / leaves an @ in the path
+        return "" if "@" in found[3] else f"{found[1]}://{found[2].rsplit('@', 1)[-1]}{found[3]}"
+    return url if re.fullmatch(r"([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:[^/:][^:]*", url) else ""
+
+
 def compared_with(named):
     """(the branch of origin the change is compared with, its commit here)."""
     if named is not None:
@@ -101,7 +111,7 @@ def compared_with(named):
             raise Refused("the base is not a branch's name")
         commit = line_of("rev-parse", "--verify", "-q", f"refs/remotes/origin/{named}^{{commit}}")
         if not commit:
-            raise Refused(f"the base branch {named} is not here: `git fetch origin {named}` brings it")
+            raise Refused(f"the base branch {named} is not here: `git fetch origin {named}:refs/remotes/origin/{named}` brings it")
         return named, commit
     prefix = "refs/remotes/origin/"
     default = line_of("symbolic-ref", "-q", prefix + "HEAD")
@@ -233,9 +243,9 @@ def begin(typed, own, cwd):
     branch = line_of("symbolic-ref", "--short", "-q", "HEAD")
     if not branch:
         raise Refused("this folder is on no branch: switch it to the change's branch")
-    repo = re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", line_of("remote", "get-url", "origin"))
+    repo = address(line_of("remote", "get-url", "origin"))
     if not repo or len(repo) > 500:
-        raise Refused("this repository has no origin")
+        raise Refused("this repository's origin is not the address of a repository on a server")
     base, commit = compared_with(typed.get("base"))
     head = line_of("rev-parse", "--verify", "-q", "HEAD^{commit}")
     start = line_of("merge-base", commit, head) if head else ""
@@ -274,6 +284,8 @@ def begin(typed, own, cwd):
         f"The change: {branch}, from {start} (origin/{base}) to {head}, in {visible(top)}.",
         *listed("Read by an earlier review as they are now, so not handed again",
                 [each[0] for each in mine if each not in fresh and each[0] not in large]),
+        *listed("Not handed over, for their names alone (lock files, images and other media, and documentation for the"
+                " security Reviewer): `git diff` shows them", [each[0] for each in files if each not in mine]),
         *listed("Too large to be handed over: say in a finding that nobody read them", large),
         *listed("Not committed, so not part of this review", loose),
     ]

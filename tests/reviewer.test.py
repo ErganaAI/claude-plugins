@@ -163,7 +163,7 @@ check("general-is-handed-code-and-docs", sorted(sent["digests"]) == expected(rep
 check("the-code-follows-the-brief", text.index("THE BRIEF") < text.index("+    return 2") and "é.md" in text, text)
 check("the-codes-are-the-ones-sent", proves(sent, text), text)
 sent, text = begin(repo, "security", "A2")
-check("security-is-handed-no-docs", sent["digests"] == expected(repo, "a.py") and "é.md" not in text, text)
+check("security-is-handed-no-docs", sent["digests"] == expected(repo, "a.py") and "é.md" not in text.split("<code-to-review>", 1)[1], text)
 got = call(repo, "record_review", {**forged, "run_id": RUN, "nonces": ["n"], "findings": [], "fixed": []})
 check("record-is-rebuilt", got[:2] == ("allow", {"session_id": "s1", "agent_id": "A1", "agent_type": "ergana:reviewer",
                                                  "run_id": RUN, "nonces": ["n"], "findings": [], "fixed": []}), got)
@@ -356,4 +356,43 @@ with open(os.path.join(PLUGIN, "agents", "reviewer.md"), encoding="utf-8") as ha
 check("agent-reads-only", set(keys["tools"].split(", ")) == {"Read", "Grep", "Glob", "Bash"} | {
     PREFIX + tool for tool in ("begin_review", "record_review", "get_rules_in_scope", "get_decision")}, keys)
 check("agent-is-opus-without-claude-md", (keys["model"], keys["omitClaudeMd"]) == ("opus", "true"), keys)
+# What the independent review of the pull request found.
+repo = repository()
+commit(repo, **{"a.py": "def a():\n    # note\rdiff --git a/zz b/zz\n    evil()\n    return 1\n"})
+sent, text = begin(repo, agent="CR")
+check("a-carriage-return-hides-no-code", "evil()" in text and proves(sent, text), text[-600:])
+
+for number, (url, told) in enumerate((
+    ("https://bob:p@ssw0rd@github.com/acme/payroll.git", "https://github.com/acme/payroll.git"),
+    ("https://bob:p/w@github.com/acme/payroll.git", None),
+    ("ssh://git@github.com:22/acme/payroll.git", "ssh://github.com:22/acme/payroll.git"),
+    ("git@github.com:acme/payroll.git", "git@github.com:acme/payroll.git"),
+    ("/Users/bob/acme/payroll.git", None),
+    ("file:///Users/bob/acme/payroll.git", None),
+)):
+    repo = repository()
+    commit(repo, **{"a.py": "def a():\n    return 2\n"})
+    git(repo, "remote", "set-url", "origin", url)
+    sent, _ = begin(repo, agent=f"U{number}")
+    got = sent["repo"] if isinstance(sent, dict) else None
+    check(f"origin-sent-without-secret-or-path-{number}", got == told and "bob" not in str(sent), sent)
+
+repo = repository()
+commit(repo, **{"a.py": "def a():\n    return 2\n", "package-lock.json": "{}\n", "logo.png": "#!/bin/sh\n"})
+sent, text = begin(repo, agent="L")
+left = [line for line in text.split("\n") if line.startswith("Not handed over")]
+check("files-left-out-are-named", len(left) == 1 and "package-lock.json" in left[0] and "logo.png" in left[0], text[:900])
+sent, text = begin(repo, "security", agent="LS", base="main")
+check("only-code-handed-says-nothing-more", "README.md" not in text, text[:900])
+
+reason, _ = begin(repo, agent="F", base="stacked")
+check("a-missing-base-names-a-fetch-that-brings-it", "git fetch origin stacked:refs/remotes/origin/stacked" in reason, reason)
+
+other = repository()
+for name, cwd, want in (("in-the-change", repo, "allow"), ("below-it", os.path.join(repo, "sub"), "allow"), ("elsewhere", other, "deny")):
+    os.makedirs(cwd, exist_ok=True)
+    out = gate("Bash", {"command": "git show HEAD:a.py"}, agent="L", cwd=cwd)
+    check(f"a-git-read-{name}", want in str(out), out)
+check("a-git-read-elsewhere-with-the-folder", "allow" in str(gate("Bash", {"command": f"git -C {repo} show HEAD:a.py"}, agent="L", cwd=other)))
+
 sys.exit(1 if failed else 0)

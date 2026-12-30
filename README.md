@@ -446,8 +446,8 @@ Besides the tool calls, a session sends Ergana:
   linter's configuration, the lines that say so (each file's `+++ b/` line, the added lines carrying `noqa` or
   `eslint-disable`, and the lines naming `ruff` in `ruff.toml`, `.ruff.toml`, `eslint.config.*` and `pyproject.toml`).
   The code of the change reaches the checking subagent's conversation, as the rest of the session does, and nothing else.
-- from 0.53.0, the plugin's version with the repository's headers and, with a review by Ergana's Reviewer, each changed
-  file's path and one SHA-256, one SHA-256 per part of the code handed over, and the branches compared;
+- from 0.53.0, the plugin's version with the repository's headers and, with a review by Ergana's Reviewer, one
+  SHA-256 per changed file (never its path), one SHA-256 per part of the code handed over, and the branches compared;
 - from 0.50.0, in a workspace that keeps them, the tokens the session used: see the next part.
 
 From 0.15.0 no other absolute path leaves the machine.
