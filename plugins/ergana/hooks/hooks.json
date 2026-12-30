@@ -131,7 +131,7 @@
         ]
       },
       {
-        "matcher": "^(Read|Grep|Glob|Bash|Agent|SendMessage)$",
+        "matcher": "^(Read|Edit|Write|Grep|Glob|Bash|Agent|SendMessage)$",
         "hooks": [
           {
             "type": "command",

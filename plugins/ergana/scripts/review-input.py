@@ -33,7 +33,6 @@ LIMIT_BYTES = 240_000  # Ergana's /mcp takes 262,144
 MAX_PARTS = 1_000  # what Ergana's begin_review takes
 AGENT = "ergana:reviewer"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
-UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 BRANCH = re.compile(r"[A-Za-z0-9._/+@#-]{1,255}")
 ABSENT = ("000000", "0" * 40)
 FOLDER_SECONDS = 24 * 3600
@@ -50,6 +49,13 @@ MEDIA = tuple(
     ".avif .bmp .gif .ico .jpeg .jpg .mov .mp3 .mp4 .otf .png .tif .tiff .ttf .wav .webm .webp .woff .woff2".split()
 )
 DOCUMENTATION = (".md", ".rst", ".adoc")
+# Kinds of files nobody reads as text: named to the Reviewer, not shown, when their content is binary too.
+BINARY = tuple(
+    ".7z .bz2 .class .db .dll .doc .docx .dylib .eot .exe .gz .jar .mo .o .parquet .pdf .pkl .ppt .pptx .pyc .so"
+    " .sqlite .tar .tgz .wasm .whl .xls .xlsx .xz .zip .zst".split()
+)
+# A control character shown by its picture: raw, one could cut a line or hide what follows it.
+CONTROLS = {code: 0x2400 + code for code in range(32) if chr(code) not in "\t\n\r"}
 
 
 def load(name):
@@ -63,6 +69,7 @@ def load(name):
 
 check = load("check-prepare.py")
 work = load("check-work.py")
+gate = load("review-gate.py")
 Refused, text_of, write_private = check["Refused"], check["text_of"], check["write_private"]
 
 
@@ -137,7 +144,7 @@ def changed(start, head):
 
 
 def diffs_of(files, start, head):
-    """{path: its diff}, the changed functions whole. A binary file that is no source code is named, not shown."""
+    """{path: its diff}, the changed functions whole. A binary file of a known kind is named, not shown."""
     flags = [flag for flag in check["DIFF_FLAGS"] if flag not in ("-M", "--irreversible-delete")]
     flags += ["--ignore-submodules=none", "--submodule=short"]
     drivers = f"core.attributesFile={check['DRIVERS_FILE']}"
@@ -159,12 +166,12 @@ def diffs_of(files, start, head):
     heads = check["base_heads"](blobs)
     shown = {}
     for path, status, before, after in files:
-        extension = check["extension"](path)
-        binary = any(b"\0" in heads.get(side[1], b"") for side in (before, after))
+        binary = b"\0" in heads.get((before if after == ABSENT else after)[1], b"")
+        plain = all(mode in ("100644", ABSENT[0]) for mode in (before[0], after[0]))
         if path in moved:
             shown[path] = f"diff --git a/{path} b/{path}\nRenamed to {moved[path]}, shown there.\n"
             continue
-        if binary and extension and extension not in check["SOURCE_EXTENSIONS"]:
+        if binary and plain and path.lower().endswith(BINARY):
             shown[path] = f"diff --git a/{path} b/{path}\nBinary file, its content is not shown: say what it is for.\n"
             continue
         # A file that became a link comes in two pieces, and a name that is no UTF-8 under another one.
@@ -172,7 +179,7 @@ def diffs_of(files, start, head):
         text = text or diff("--no-renames", f":(top,literal){path}")
         if not text.strip():
             raise Refused(f"git shows nothing of {visible(path)}")
-        shown[path] = text
+        shown[path] = text.translate(CONTROLS)
     return shown
 
 
@@ -229,18 +236,42 @@ def read_before(reviewed, change, reviewer):
         return set()
 
 
-def begin(typed, own, cwd):
-    change, reviewer, checkout = typed.get("change_id"), typed.get("reviewer"), typed.get("checkout")
-    if not (isinstance(change, str) and UUID.fullmatch(change)) or reviewer not in ("general", "security"):
-        raise Refused("it takes the change_id and the reviewer (general or security) of your prompt")
-    change = change.lower()
+def asked(hook):
+    """(change, reviewer, checkout) of the prompt this Reviewer was started with, whatever started it: the first message
+    of its transcript. Its launch is checked by review-gate.py too, which a skill or a workflow does not pass through."""
+    path = hook.get("transcript_path")
+    if not isinstance(path, str) or not path.endswith(".jsonl"):
+        raise Refused("this session keeps no transcript to read your prompt in")
+    path = os.path.join(path[:-6], "subagents", f"agent-{hook['agent_id']}.jsonl")
+    for _ in range(20):  # Claude Code writes it while the Reviewer runs
+        try:
+            with open(path, encoding="utf-8") as handle:
+                row = handle.readline()
+            if row.endswith("\n"):
+                said = json.loads(row)["message"]["content"]
+                break
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(0.1)
+    else:
+        raise Refused("your prompt cannot be read in this session's transcript")
+    if isinstance(said, list):
+        said = "\n".join(str(each.get("text", "")) if isinstance(each, dict) else "" for each in said)
+    found = gate["PROMPT"].fullmatch(said.strip()) if isinstance(said, str) else None
+    if found is None:
+        raise Refused("your prompt is not the one Ergana's review instructions give, and nothing may be added to it")
+    return found["change"].lower(), found["reviewer"], found["checkout"]
+
+
+def begin(typed, own, hook):
+    change, reviewer, checkout = asked(hook)
     try:
-        os.chdir(checkout if isinstance(checkout, str) and checkout else cwd)
+        os.chdir(checkout.strip() if checkout else hook.get("cwd"))
     except (OSError, TypeError, ValueError):
         raise Refused("there is no such folder") from None
     top = os.path.realpath(check["top_level"]())
     os.chdir(top)
-    branch = line_of("symbolic-ref", "--short", "-q", "HEAD")
+    branch = line_of("branch", "--show-current")  # never `heads/<name>`, as with a tag of that name
     if not branch:
         raise Refused("this folder is on no branch: switch it to the change's branch")
     repo = address(line_of("remote", "get-url", "origin"))
@@ -374,7 +405,7 @@ def main(tool):
         if not isinstance(typed, dict):
             raise Refused("its input is not an object")
         own["agent_type"] = AGENT
-        new = begin(typed, own, hook.get("cwd")) if tool == "begin_review" else record(typed, own)
+        new = begin(typed, own, hook) if tool == "begin_review" else record(typed, own)
     except Refused as error:
         answer(permissionDecision="deny", permissionDecisionReason=f"Ergana's {tool} was not sent: {error}.")
         return 0

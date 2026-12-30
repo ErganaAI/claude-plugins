@@ -219,9 +219,9 @@ reads = [g for g in hooks["PreToolUse"] if g.get("matcher") == "Read"]
 if len(reads) != 1 or "check-read.sh" not in reads[0]["hooks"][0]["command"]:
     bad.append(f"no Read hook for the check agent: {reads}")
 gates = [g for g in hooks["PreToolUse"] if "review-gate.sh" in json.dumps(g)]
-reached = {t for t in ("Read", "Grep", "Glob", "Bash", "Agent", "SendMessage", "Edit", "BashOutput") for g in gates
+reached = {t for t in ("Read", "Grep", "Glob", "Bash", "Agent", "SendMessage", "Edit", "Write", "BashOutput") for g in gates
            if re.search(g["matcher"], t)}
-if len(gates) != 1 or reached != {"Read", "Grep", "Glob", "Bash", "Agent", "SendMessage"}:
+if len(gates) != 1 or reached != {"Read", "Edit", "Write", "Grep", "Glob", "Bash", "Agent", "SendMessage"}:
     bad.append(f"the Reviewer's limits are not on its tools, its start and its messages: {gates}")
 handed = [g for g in hooks["PostToolUse"] if "review-input.py answered" in json.dumps(g)]
 if len(handed) != 1 or not all(re.search(handed[0]["matcher"], "mcp__plugin_ergana_ergana__" + t)
