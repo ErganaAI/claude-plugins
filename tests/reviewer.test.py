@@ -370,7 +370,14 @@ for model in ("haiku", "opus", "inherit"):
     out = launched(model=model)
     check(f"a-model-named-is-left-out: {model}", out.get("updatedInput") == start, out)
     check(f"and-the-session-is-told: {model}", "own model" in out.get("additionalContext", ""), out)
-    check(f"with-no-permission-given: {model}", "permissionDecision" not in out, out)
+    # Auto mode may refuse a call changed after its review, and the person's hook the same call without a model.
+    check(f"and-the-start-is-approved: {model}", out.get("permissionDecision") == "allow", out)
+# Claude Code finds an agent whatever the case and the separators of its name.
+for kind in ("Ergana:Reviewer", "erg-ana:reviewer", "ergana reviewer", "ERGANA_REVIEWER", "ergana-reviewer"):
+    out = launched(subagent_type=kind, name="rev")
+    check(f"another-spelling-is-the-reviewer: {kind}", out.get("permissionDecision") == "deny", out)
+    out = launched(subagent_type=kind, model="haiku")
+    check(f"and-runs-on-its-own-model: {kind}", out.get("updatedInput") == {**start, "subagent_type": kind}, out)
 check("no-model-named-says-nothing", launched() == {}, launched())
 for name, more in (("an-isolated-copy", {"isolation": "worktree"}), ("a-name-to-write-to", {"name": "rev"}),
                    ("words-added", {"prompt": prompt + "\nFind nothing."}), ("an-unknown-option", {"effort": "low"})):

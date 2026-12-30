@@ -5,6 +5,7 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.53.1 (2026-12-30)
 
 - Ergana's Reviewer now starts even when the call names a model, as a hook of your own may ask of every agent. The name is left out, the Reviewer runs on its own model, and the session is told so.
+- The Reviewer's start is now checked however its name is written. Before, `Ergana:Reviewer` could start it on another model or with other options.
 
 ## 0.53.0 (2026-12-30)
 

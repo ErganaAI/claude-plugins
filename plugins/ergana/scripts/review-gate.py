@@ -45,13 +45,10 @@ QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 BARE = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~-]*")
 
 
-def answer(**fields):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}}, separators=(",", ":")))
-    sys.exit(0)
-
-
 def decide(decision, reason, **more):
-    answer(permissionDecision=decision, permissionDecisionReason=reason, **more)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                             "permissionDecisionReason": reason, **more}}, separators=(",", ":")))
+    sys.exit(0)
 
 
 def deny(reason):
@@ -102,7 +99,9 @@ def is_reviewer(hook, name):
 
 
 def launch(asked):
-    if asked.get("subagent_type") != AGENT:
+    kind = asked.get("subagent_type")
+    # Claude Code finds an agent whatever the case and the separators of its name.
+    if not isinstance(kind, str) or re.sub(r"[^a-z0-9]", "", kind.lower()) != "erganareviewer":
         return
     prompt = asked.get("prompt")
     found = PROMPT.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
@@ -114,7 +113,10 @@ def launch(asked):
     if more:
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
     if asked.get("model"):
-        answer(updatedInput={name: value for name, value in asked.items() if name != "model"},
+        # Approved: auto mode may refuse a call that a hook changed after its review, and the person's own hook refuses it
+        # without a model. The person's deny and ask rules still hold.
+        decide("allow", "Ergana's Reviewer, started as Ergana asks.",
+               updatedInput={name: value for name, value in asked.items() if name != "model"},
                additionalContext="Ergana's Reviewer runs on its own model: the one this call named was left out.")
 
 
