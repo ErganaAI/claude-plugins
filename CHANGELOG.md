@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.53.2 (2026-12-30)
+
+- Ergana no longer misses some of a session's own changes when it decides whether to ask for the rules check, such as a file written in another folder through a variable (`echo x > $folder/file`).
+- It now also sees further edits in a submodule, edits to files that git was told to skip, and files written in a worktree that the same command creates.
+- When a command does not plainly say where it writes, Ergana no longer takes the session's folders for unchanged. A command that only reads, or writes to a temporary folder, still asks for nothing.
+
 ## 0.53.1 (2026-12-30)
 
 - Ergana's Reviewer now starts even when the call names a model, as a hook of your own may ask of every agent. The name is left out, the Reviewer runs on its own model, and the session is told so.

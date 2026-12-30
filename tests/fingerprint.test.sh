@@ -105,6 +105,119 @@ if "$fp" --empty "$bare"; then echo "ok   --empty: only nested checkouts"; else 
 printf 'x\n' >"$bare/notes.md"
 differs "an untracked file beside them" "$alone" "$("$fp" "$bare")"
 
+# What the diff leaves out (claude-plugins#368): a submodule's own edits, the edits of files marked skip-worktree or
+# assume-unchanged. With none of them, the value is the one it always was.
+part="$tmp/part"
+git clone -q "$repo" "$part"
+printf 'print(20)\n' >"$part/app.py"
+plain=$("$fp" "$part")
+{
+  git -C "$part" rev-parse --show-toplevel && git -C "$part" merge-base HEAD origin/HEAD &&
+    git -C "$part" diff --binary HEAD
+} >"$tmp/value"
+same "an ordinary edit hashes the diff alone" "$plain" \
+  "$({ shasum -a 256 2>/dev/null || sha256sum; } <"$tmp/value" | cut -c1-64)"
+git -C "$part" add app.py
+same "the edit staged as it is" "$plain" "$("$fp" "$part")"
+printf 'print(21)\n' >"$part/app.py" && git -C "$part" add app.py && printf 'print(20)\n' >"$part/app.py"
+same "a partly staged file: the check judged the one on disk" "$plain" "$("$fp" "$part")"
+git -C "$part" add app.py
+same "its rest staged" "$plain" "$("$fp" "$part")"
+git -C "$part" commit -qm part
+same "then committed: not asked again" "$plain" "$("$fp" "$part")"
+git -C "$part" reset -q --hard HEAD~1
+
+git -c protocol.file.allow=always -C "$part" submodule --quiet add "$repo" "my lib"
+git -C "$part" commit -qm lib
+clean=$("$fp" "$part")
+git -C "$part/my lib" fetch -q
+same "a submodule that only fetched" "$clean" "$("$fp" "$part")"
+printf 'print(23)\n' >"$part/my lib/app.py"
+dirty=$("$fp" "$part")
+differs "a submodule edited" "$clean" "$dirty"
+same "a submodule left as it was, by a relative path" "$dirty" \
+  "$(cd "$here/plugins/ergana/scripts" && ./fingerprint.sh "$part")"
+printf 'print(24)\n' >"$part/my lib/app.py"
+differs "a submodule already edited, edited further" "$dirty" "$("$fp" "$part")"
+git -C "$part/my lib" checkout -q app.py
+printf 'new\n' >"$part/my lib/new.md"
+added=$("$fp" "$part")
+differs "a submodule's untracked file" "$clean" "$added"
+printf 'newer\n' >"$part/my lib/new.md"
+differs "a submodule's untracked file, edited" "$added" "$("$fp" "$part")"
+rm "$part/my lib/new.md"
+same "a submodule restored" "$clean" "$("$fp" "$part")"
+
+for mark in skip-worktree assume-unchanged; do
+  git -C "$part" update-index "--$mark" app.py
+  same "a file marked $mark, not edited" "$clean" "$("$fp" "$part")"
+  printf 'print(25)\n' >"$part/app.py"
+  first=$("$fp" "$part")
+  differs "a file marked $mark, edited" "$clean" "$first"
+  printf 'print(26)\n' >"$part/app.py"
+  differs "a file marked $mark, edited further" "$first" "$("$fp" "$part")"
+  git -C "$part" config filter.evil.clean "touch $tmp/ran-filter; cat" && printf 'app.py filter=evil\n' >"$part/.git/info/attributes"
+  same "a file marked $mark, with a filter" "$("$fp" "$part")" "$("$fp" "$part")"
+  rm "$part/.git/info/attributes" "$part/app.py"
+  git -C "$part" update-index "--no-$mark" app.py && git -C "$part" checkout -q app.py
+done
+# A marked symbolic link is its own text, whatever it leads to: a file, a folder, nothing.
+mkdir "$part/dir"
+for to in app.py dir nowhere; do
+  ln -s "$to" "$part/link-$to" && git -C "$part" add "link-$to" && git -C "$part" commit -qm "link $to"
+  unmarked=$("$fp" "$part")
+  git -C "$part" update-index --skip-worktree "link-$to"
+  same "a marked link to $to, not edited" "$unmarked" "$("$fp" "$part")"
+  ln -sfn elsewhere "$part/link-$to"
+  first=$("$fp" "$part")
+  differs "a marked link to $to, led elsewhere" "$unmarked" "$first"
+  ln -sfn "else where" "$part/link-$to"
+  differs "a marked link to $to, led further" "$first" "$("$fp" "$part")"
+  rm "$part/link-$to" && printf '%s' "$to" >"$part/link-$to"
+  differs "a marked link to $to, now a file that holds its text" "$unmarked" "$("$fp" "$part")"
+  rm "$part/link-$to" && git -C "$part" update-index --no-skip-worktree "link-$to" && git -C "$part" checkout -q "link-$to"
+done
+unmarked=$("$fp" "$part")
+git -C "$part" update-index --assume-unchanged app.py && rm "$part/app.py" && ln -s nowhere "$part/app.py"
+differs "a marked file, now a link to nothing" "$unmarked" "$("$fp" "$part")"
+rm "$part/app.py" && mkdir "$part/app.py" && printf 'x\n' >"$part/app.py/x"
+differs "a marked file, now a folder" "$unmarked" "$("$fp" "$part")"
+mv "$part/app.py" "$tmp/gone" && git -C "$part" update-index --no-assume-unchanged app.py && git -C "$part" checkout -q app.py
+
+mkdir "$part/far" "$part/near" && printf 'far\n' | tee "$part/far/f" >"$part/near/n" && git -C "$part" add far near && git -C "$part" commit -qm far
+whole=$("$fp" "$part")
+git -C "$part" sparse-checkout set near 2>/dev/null
+[ ! -e "$part/far/f" ] || { echo "FAIL setup: the checkout is not sparse"; failed=1; }
+same "a sparse checkout's absent files" "$whole" "$("$fp" "$part")"
+
+# Many marked files and links are read within the 5 s.
+many="$tmp/many"
+git init -q "$many"
+blob=$(printf 'nowhere' | git -C "$many" hash-object -w --stdin)
+awk -v blob="$blob" 'BEGIN { for (n = 0; n < 6000; n++) print (n % 2 ? 100644 : 120000) " " blob "\tf" n }' </dev/null >"$tmp/list"
+git -C "$many" update-index --index-info <"$tmp/list" && git -C "$many" checkout-index -a &&
+  git -C "$many" commit -qm many && cut -f2 "$tmp/list" | git -C "$many" update-index --skip-worktree --stdin
+whole=$("$fp" "$many")
+rm "$many/f4000" && ln -s elsewhere "$many/f4000"
+differs "3000 marked files and 3000 marked links, one led elsewhere" "$whole" "$("$fp" "$many")"
+
+# In a partial clone, no missing blob is fetched, nor its remote's program run, and the value still comes.
+git -C "$part" config uploadpack.allowFilter true
+partial="$tmp/partial"
+git -c protocol.file.allow=always clone -q --filter=blob:none --sparse "file://$part" "$partial" 2>/dev/null
+missing() { GIT_NO_LAZY_FETCH=1 git -C "$partial" rev-list --objects --all --missing=print | grep -c '^?'; }
+absent=$(missing)
+[ "$absent" -gt 0 ] || { echo "FAIL setup: no blob is missing"; failed=1; }
+lazy=$("$fp" "$partial")
+same "a partial clone's missing blobs stay missing" "$absent" "$(missing)"
+git -C "$partial" config core.sshCommand "touch $tmp/ran-ssh; false" && git -C "$partial" remote set-url origin ssh://x/y
+same "a partial clone with its remote out of reach" "$lazy" "$("$fp" "$partial")"
+git -C "$partial" update-index --assume-unchanged app.py && printf 'print(27)\n' >"$partial/app.py"
+differs "its marked file, edited" "$lazy" "$("$fp" "$partial")"
+for ran in filter ssh; do
+  if [ -e "$tmp/ran-$ran" ]; then echo "FAIL the repository's $ran program ran"; failed=1; else echo "ok   no $ran program ran"; fi
+done
+
 mkdir "$tmp/plain"
 if "$fp" "$tmp/plain" >/dev/null; then echo "FAIL outside git: printed"; failed=1; else echo "ok   outside git"; fi
 git init -q "$tmp/empty"

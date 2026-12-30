@@ -10,6 +10,8 @@ schema takes it.
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,20 +71,23 @@ def hook(mode, payload, **more):
 
 
 CALLS = [0]
+#: What destroys files or processes: the hooks read such a command as text, and no test runs it.
+DESTROYS = re.compile(r"\b(?:rm|rmdir|unlink|kill|pkill|killall)\b|-delete\b")
 
 
-def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=None, post=True):
-    """One Bash call as Claude Code runs it: PreToolUse, the command, PostToolUse."""
+def bash(command, sid="s1", cwd=mine, run=True, background=False, agent_type=None, post=True, ends=None):
+    """One Bash call as Claude Code runs it: PreToolUse, the command (never one that DESTROYS), PostToolUse, in the
+    folder the call `ends` in when it moved the shell."""
     CALLS[0] += 1
     payload = {"session_id": sid, "cwd": cwd, "tool_name": "Bash", "tool_use_id": "toolu_%d" % CALLS[0],
                "tool_input": {"command": command, **({"run_in_background": True} if background else {})}}
     if agent_type:
         payload["agent_type"] = agent_type
     hook("pre", payload)
-    if run:
+    if run and not DESTROYS.search(command):
         subprocess.run(["/bin/sh", "-c", command], cwd=cwd, capture_output=True, env=env())
     if post:
-        hook("post", payload)
+        hook("post", dict(payload, cwd=ends or cwd))
     return payload
 
 
@@ -196,6 +201,190 @@ found = listed(sid="s20")
 check("a variable inside the path, in a `bash -c`, claims no checkout unchanged", "changed" not in found[0], found)
 os.remove(os.path.join(other, "new.txt"))
 
+# So is a write through a variable, with no `cd` or `-C` (claude-plugins#368); one the command itself tells is read.
+with open(os.path.join(TMP, "where"), "w") as f:
+    f.write("../other")
+HIDDEN = "d=$(cat ../where); "
+WRITES = ("echo x > $d/new.txt", 'echo x >>"$d/new.txt"', "chmod +x $d/a.txt", "cp a.txt $d/", "cp -t $d a.txt || touch ../other/new.txt",
+          "echo x | tee -a ${d}/new.txt >/dev/null", "sed -i.bak -e 's/a/b/' $d/a.txt", "rm \"$d/a.txt\"",
+          "if true; then touch $d/new.txt; fi", "bash -c \"echo x > $d/new.txt\"", "echo a.txt | xargs -I{} cp {} $d/new.txt",
+          "find $d -name a.txt -delete", "for f in $d/a.txt; do echo x > $f; done", "echo x > ../$(basename $d)/new.txt",
+          "(echo x; echo y) 2>/dev/null > `cat ../where`/new.txt", "dd if=a.txt of=$d/new.txt",
+          "chmod -r $d/a.txt; chmod +r $d/a.txt; chmod -r $d/a.txt; touch ../other/new.txt", "chmod -w $d/a.txt; rm -f $d/a.txt",
+          "for d in ../{other,outside}; do echo x > $d/new.txt; done; touch ../other/new.txt", "for n in {other,outside}; do echo x > ../$n/new.txt; done; touch ../other/new.txt",
+          "rm ../oth?r/a.txt", "cd ..; echo x > $PWD/other/new.txt", "n=other; (cd /tmp && ls); echo x > ../$n/new.txt",
+          "n=other; if false; then n=outside; fi; echo x > ../$n/new.txt", "echo x > $PWD/../other/new.txt",
+          "r=$(git rev-parse --show-toplevel); echo x > $r/../other/new.txt", "cd ../outside; cd -; echo x > $PWD/../other/new.txt",
+          "n=outside; read n <<E\nother\nE\necho x > ../$n/new.txt", "n=other; echo x > ../$n/new.txt",
+          "while read -r f; do echo x > ../outside/$f; done < ../rel", "curl -s -o $d/new.txt file://$PWD/a.txt; touch ../other/new.txt",
+          "wget -qO $d/new.txt x; touch ../other/new.txt", "patch $d/a.txt < ../a.patch", "unzip -qd $d ../x.zip; touch ../other/new.txt",
+          'eval "echo x > $d/new.txt"', "find $d -name a.txt -exec sh -c 'echo x > $1' _ {} \\;",
+          "cp --target-directory=$d a.txt; touch ../other/new.txt", "bash <<E\necho x > $d/new.txt\nE",
+          "S=/tmp/none; S=../other; echo x > $S/new.txt",
+          # xargs and find: the paths come from an input or a search
+          "W=$HOME/other; grep -rl --include=a.txt a $W | xargs sed -i.bak 's/a/b/'", "find $HOME/other -name 'a.txt' | xargs rm -f",
+          "find \"$d\" -name 'a.txt' -print0 | xargs -0 perl -pi -e 's/a/b/'", "cat ../rel | xargs touch",
+          "cat ../rel | xargs -P 2 -I % cp a.txt %", "cat ../rel | nice xargs -n 1 sudo touch; touch ../other/new.txt",
+          "nice -n 5 touch $d/new.txt", "tar -xf ../t.tar -C $d; touch ../other/new.txt", "cat ../rel | xargs -n1 -I{} sh -c 'echo x > {}'",
+          "cat ../where | xargs -I{} touch {}/new.txt", "cat ../where | xargs -I{} touch '{}/new.txt'",
+          "cat ../where | xargs -I{} git -C {} rm -q a.txt", "find .. -path '*other/a.txt' -exec sed -i.bak s/a/b/ {} +",
+          "find .. -path '*other/a.txt' -delete", "find .. -maxdepth 1 -name other -exec touch {}/new.txt \\;",
+          "find a.txt -fprint $d/new.txt; touch ../other/new.txt",
+          "echo x > $d/new.txt\n" + "cat <<a\n" * 11000)
+with open(os.path.join(TMP, "rel"), "w") as f:
+    f.write("../other/new.txt\n")
+with open(os.path.join(TMP, "a.patch"), "w") as f:
+    f.write("--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n")
+for n, words in enumerate(WRITES):
+    sid = "w%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(HIDDEN + words, sid=sid)
+    status = subprocess.run(["git", "-C", other, "status", "--porcelain"], capture_output=True, text=True).stdout
+    found = listed(sid=sid)
+    check("a write through a variable claims no checkout unchanged: %s" % words[:120],
+          (status or DESTROYS.search(words)) and "changed" not in found[0], (status, found))
+    git(other, "reset", "-q", "--hard")
+    git(other, "clean", "-qfd")
+READS = ("cat $d/a.txt; ls $d; grep x \"$d/a.txt\" 2>/dev/null; wc -l < $d/a.txt", "cp $d/a.txt ../outside/",
+         "for f in $d/*; do echo \"$f\"; done", "sed -n 1p $d/a.txt; sed -e \"s/a/$d/\" a.txt", "test $d = b && ! test $d; chmod +x ../outside; true",
+         "awk '{ if ($1 > $2) print }' a.txt", "echo 'rm $d/a.txt'; echo \"cp a $d\"", "cat <<E\nrm $d/a.txt > $d/b\nE",
+         "echo x > $TMPDIR/f; echo x > \"$HOME/outside/$d.txt\"; echo x >&2", "t=$(mktemp -d); echo x > $t/f; rm -r \"$t\"",
+         "o=%s; for i in 1 2; do echo x > $o/run-$i.log; done; rm -f $o/run-$d.log" % outside, "mkdir -p $d", "echo x >/dev/null $d",
+         "find $d -name a.txt -exec grep -l a {} + -exec wc -l {} \\;", "find $d -type f -exec sh -c 'wc -l \"$1\"' _ {} \\;",
+         "tar tzf $d/a.tgz; tar -tvf $d/a.tar; tar --list -f $d/a.tar", "unzip -l $d/a.zip; unzip -qql $d/a.zip; unzip -p $d/a.zip x",
+         "find $d -name a.txt | xargs grep -l a; ls $d | xargs -I{} echo {}",
+         "git ls-files | xargs grep -l install; git ls-files | xargs -P 2 -n1 grep -c rm",
+         "find $d . -name a.txt -exec cp {} /tmp \\; -exec cp {} ../outside/ \\;",
+         "tar -f $d/a.tar -t; tar -C ../outside -tf $d/a.tar; tar -v --list -f $d/a.tar", "ls $d | xargs -I{} touch /tmp/ergana-none/{}.log")
+for n, words in enumerate(READS):
+    sid = "r%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(HIDDEN + words, sid=sid)
+    found = listed(sid=sid)
+    check("a read, or a write outside any checkout, leaves it unchanged: %s" % words.replace("\n", " ")[:120],
+          len(found) == 1 and found[0].get("changed") is False, found)
+for n, words in enumerate(("n=%s; echo x > $n/new.txt" % other, "echo x > $HOME/other/new.txt",
+                           "cd ../outside && o='%s'; for i in 1; do echo x > \"${o}/new.txt\"; done" % other)):
+    sid = "t%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(words, sid=sid)
+    found = listed(sid=sid)
+    check("a write through a variable the command tells lists its checkout, changed: %s" % words,
+          len(found) == 2 and found[0].get("changed") is False and found[1].get("changed") is True, found)
+    os.remove(os.path.join(other, "new.txt"))
+# A brace the command tells is each of its paths.
+two = clone("two")
+git(two, "remote", "set-head", "origin", "main")
+hook("start", {"session_id": "brace", "cwd": mine, "source": "startup"})
+braces = {"session_id": "brace", "cwd": mine, "tool_name": "Bash", "tool_use_id": "toolu_brace",
+          "tool_input": {"command": "touch {%s,%s}/new.txt" % (other, two)}}
+hook("pre", braces)
+for c in (other, two):
+    open(os.path.join(c, "new.txt"), "w").close()  # what bash makes of it; not every sh does
+hook("post", braces)
+found = listed(sid="brace")
+check("a write to a brace of folders lists each checkout, changed",
+      [one.get("changed") for one in found] == [False, True, True], found)
+for c in (other, two):
+    os.remove(os.path.join(c, "new.txt"))
+
+# A checkout nested in this one, in a folder git ignores: a glob or a search can reach it.
+with open(os.path.join(mine, ".git", "info", "exclude"), "a") as f:
+    f.write("wt/\n")
+nested = os.path.join(mine, "wt", "n1")
+git(mine, "worktree", "add", "-q", nested, "-b", "n1", "origin/main")
+for n, (words, cwd) in enumerate((("sed -i.bak s/a/b/ wt/*/a.txt", mine), ("rm wt/*/a.txt", mine), ("rm */a.txt", os.path.join(mine, "wt")),
+                                  ("cd wt/* && touch new.txt", mine),
+                                  ("find . -name a.txt -path '*n1*' -delete", mine), ("grep -rl --include=a.txt a wt | xargs rm", mine),
+                                  ("grep -rl --include=a.txt a wt | xargs sed -i.bak s/a/b/", mine),
+                                  ("find . -name a.txt -path '*n1*' -exec sed -i.bak s/a/b/ {} +", mine))):
+    sid = "n%d" % n
+    hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+    bash(words, sid=sid, cwd=cwd)
+    status = subprocess.run(["git", "-C", nested, "status", "--porcelain"], capture_output=True, text=True).stdout
+    found = listed(sid=sid)
+    check("a glob or a search that reaches a nested checkout claims none unchanged: %s" % words,
+          (status or DESTROYS.search(words)) and "changed" not in found[0], (status, found))
+    git(nested, "reset", "-q", "--hard")
+    git(nested, "clean", "-qfd")
+for n, (words, cwd) in enumerate((("cp a.txt n1", os.path.join(mine, "wt")), ("cd ../mine && printf x > wt/n1/new.txt", mine),
+                                  ("cd ../mine && printf x > wt/n1/new.txt", other), ("cd ..; cd mine; cd wt; printf x > n1/new.txt", other))):
+    sid = "m%d" % n
+    with open(os.path.join(mine, "wt", "a.txt"), "w") as f:
+        f.write("other\n")
+    hook("start", {"session_id": sid, "cwd": cwd, "source": "startup"})
+    bash(words, sid=sid, cwd=cwd)
+    with open(os.path.join(DATA, "own", sid)) as f:
+        lines = f.read().split("\n")
+    check("a nested checkout named with no slash, or after a `cd`, is seen: %s" % words, nested in lines, lines)
+    git(nested, "reset", "-q", "--hard")
+    git(nested, "clean", "-qfd")
+git(mine, "worktree", "remove", "--force", nested)
+git(mine, "branch", "-qD", "n1")
+
+# A checkout the call itself makes, then writes or commits in, its folder there before or not; one it only makes, switches
+# or pulls holds nothing of the session. {0}: a branch, {1}: the checkout's name, beside `mine`, {2}: its path.
+git(peer, "push", "-q", "origin", "HEAD:ahead")
+git(peer, "commit", "-q", "--allow-empty", "-m", "feat")
+git(peer, "push", "-q", "origin", "HEAD:ahead")
+ADD = "git worktree add -q ../{1} -b {0} origin/main; "
+CLONE = "git clone -q ../origin.git ../{1} && "
+SAVE = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x"
+for n, (words, wrote) in enumerate((
+        ("W={2}; git worktree add -q $W -b {0} origin/main; echo x > $W/new.txt", True),
+        (ADD + "echo x > ../{1}/new.txt", True), (ADD + "cd ../{1} && " + SAVE + " && git push -q origin HEAD:{0}", True),
+        (CLONE + "echo x > ../{1}/new.txt", True), ("cd .. && git clone -q origin.git {1} && cp rel {1}", True),
+        ("git init -q ../{1} && cd ../{1} && touch f && git add f && " + SAVE, True),
+        (ADD + "cat ../{1}/a.txt", False), (CLONE + "ls ../{1}/", False),
+        (CLONE + "cd ../{1} && git checkout -q ahead && ls", False),
+        (CLONE + "cd ../{1} && git switch -q -c b origin/ahead~1 && git merge -q --ff-only origin/ahead", False))):
+    for there, inside in ((False, False), (True, False), (False, True)):
+        sid = "made%d%s" % (n, "there" if there else "inside" if inside else "")
+        new, words_now = os.path.join(TMP, "new-" + sid), words.format(sid, "new-" + sid, os.path.join(TMP, "new-" + sid))
+        if there:
+            os.makedirs(new)
+        hook("start", {"session_id": sid, "cwd": mine, "source": "startup"})
+        bash(words_now, sid=sid, ends=new if inside else None)
+        with open(os.path.join(DATA, "own", sid)) as f:
+            lines = f.read().split("\n")
+        check("a checkout the call makes%s is %s: %s" % (" in an empty folder" if there else " and ends in" if inside else "",
+              "changed when it writes there" if wrote else "left out when it only makes it", words),
+              os.path.exists(os.path.join(new, ".git")) and (new in lines) is wrote and "?" not in lines, lines)
+# In the background no hook runs once it is made: a doubt, and nothing kept that would count another's checkout there.
+hook("start", {"session_id": "later", "cwd": mine, "source": "startup"})
+bash("git worktree add -q ../later -b later origin/main; echo x > ../later/new.txt", sid="later", background=True, run=False)
+hook("start", {"session_id": "log", "cwd": mine, "source": "startup"})
+bash("sleep 1 > ../later/log.txt", sid="log", background=True, run=False)
+git(mine, "worktree", "add", "-q", os.path.join(TMP, "later"), "-b", "later", "origin/main")
+open(os.path.join(TMP, "later", "new.txt"), "w").close()
+for sid, doubt in (("later", True), ("log", False)):
+    listed(sid=sid)
+    with open(os.path.join(DATA, "own", sid)) as f:
+        lines = f.read().split("\n")
+    check("a background call that %s a checkout" % ("makes" if doubt else "does not make"),
+          ("?" in lines) is doubt and os.path.join(TMP, "later") not in lines, lines)
+
+for words in ("echo x > /System/Library/$a/$b/$c/$d/f", "echo x > $d/f\n" + "cat <<a\n" * 11000, "echo x > $d/f " + "$(" * 7000):
+    hook("start", {"session_id": "quick", "cwd": outside, "source": "startup"})
+    at = time.monotonic()
+    bash(words, sid="quick", cwd=outside, run=False, post=False)
+    with open(os.path.join(DATA, "own", "quick")) as f:
+        lines = f.read().split("\n")
+    check("a command long or wide to read is in doubt at once: %s" % words[:40],
+          "?" in lines and time.monotonic() - at < 3, (lines, time.monotonic() - at))
+    os.remove(os.path.join(DATA, "own", "quick"))
+
+# A file marked skip-worktree or assume-unchanged, whose edits git's status leaves out: a write there is a change.
+for mark in ("skip-worktree", "assume-unchanged"):
+    git(other, "update-index", "--" + mark, "a.txt")
+    hook("start", {"session_id": mark, "cwd": other, "source": "startup"})
+    bash("cat a.txt", sid=mark, cwd=other)
+    check("a read of a file marked %s changes nothing" % mark, listed(sid=mark, cwd=other)[0].get("changed") is False)
+    bash("echo x >> a.txt", sid=mark, cwd=other)
+    check("a write to a file marked %s makes it changed" % mark, listed(sid=mark, cwd=other)[0].get("changed") is True)
+    git(other, "update-index", "--no-" + mark, "a.txt")
+    git(other, "checkout", "-q", "a.txt")
+
 # The checkout the session stands in is then compared with its state at the session's start (server#3270), files from
 # before included; a write there, another checkout's start or a record with no start says nothing.
 with open(os.path.join(mine, "before.txt"), "w") as f:
@@ -233,7 +422,7 @@ check("a commit of edits from before is not claimed unchanged", "changed" not in
 found = through_a_variable("v26", "echo x > $d/r.txt; git -C $d add r.txt; git -C $d commit -qm r; "
                                   "git -C $d revert --no-edit HEAD")
 check("a commit and its revert are not claimed unchanged", "changed" not in found, found)
-found = through_a_variable("v27", "echo x > $d/r.txt; rm $d/r.txt")
+found = through_a_variable("v27", "cp $d/a.txt kept; echo x >> $d/a.txt; cp kept $d/a.txt")
 check("a write fully undone leaves it as it started", found.get("changed") is False, found)
 with open(os.path.join(mine, "before.txt"), "w") as f:
     f.write("from before the session\n")
@@ -301,8 +490,14 @@ found = after_a_pull("git -C $d push -q origin HEAD:pushed-after-a-pull")
 check("a push after a pull is not claimed unchanged", "changed" not in found, found)
 found = after_a_pull("git -C $d checkout -q -B elsewhere origin/main", pulled="git -C $d fetch -q")
 check("a checkout of the new main is not claimed unchanged", "changed" not in found, found)
-found = after_a_pull("git -C $d log -1", setup=lambda c: git(c, "config", "core.logAllRefUpdates", "false"),
-                     pulled="rm -rf $d/.git/logs; git -C $d pull -q --ff-only")
+
+
+def no_reflog(shared):
+    git(shared, "config", "core.logAllRefUpdates", "false")
+    shutil.rmtree(os.path.join(shared, ".git", "logs"))
+
+
+found = after_a_pull("git -C $d log -1", setup=no_reflog)
 check("a move no reflog tells is not claimed unchanged", "changed" not in found, found)
 for words in ("pull", "pull -q --ff-only origin main", "fetch -q origin; merge -q --ff-only origin/HEAD",
               "fetch --all; merge -q refs/remotes/origin/main"):
@@ -359,7 +554,7 @@ for name, words in (
          "git -C $d push -q $(git -C $d remote get-url origin) HEAD:main; git -C $d fetch -q")):
     found = after_a_pull(words)
     check("%s is not claimed unchanged" % name, "changed" not in found, found)
-found = after_a_pull("git -C $d status; rm $d/.git/logs/refs/remotes/origin/main")
+found = after_a_pull("git -C $d status; : > $d/.git/logs/refs/remotes/origin/main")
 check("a pull with no reflog of origin's main is not claimed unchanged", "changed" not in found, found)
 found = after_a_pull("git -C $d status; sed -i.bak '$d' $d/.git/logs/refs/remotes/origin/main",
                      pulled="git -C $d pull -q --ff-only", setup=land_then("pull", "-q", "--ff-only"))
@@ -393,7 +588,7 @@ for name, words, pulled in (
         ("another session's pull", "git -C $d log -1", PULL),
         ("the session's own pull", PULL, "true"),
         ("a pull between a stash and its pop", "git -C $d stash -q; " + PULL + "; git -C $d stash pop -q", "true"),
-        ("a write fully undone after a pull", "echo x > $d/r.txt; rm $d/r.txt", PULL)):
+        ("a write fully undone after a pull", "cp $d/a.txt kept; echo x >> $d/a.txt; cp kept $d/a.txt", PULL)):
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s leaves it as it started" % name,
           found.get("changed") is False and found.get("empty") is False, found)
@@ -418,6 +613,22 @@ for name, words, pulled in (
         ("a pull that touches that file", "git -C $d log -1", TOUCHED + PULL + " --autostash")):
     found = after_a_pull("git -C $d log -1; " + words, pulled=pulled, setup=edited_before)
     check("a tracked file edited before: %s is not claimed unchanged" % name, "changed" not in found, found)
+
+# The reflog's times are whole seconds: HEAD that came back to the start's commit within its second may have moved since.
+def in_the_second():
+    """Shell words that date git's next moves in the second the next checkout's session starts in."""
+    head = os.path.join(DATA, "own", "p%d.head" % (PULLED[0] + 1))
+    return ("export GIT_COMMITTER_DATE=\"@$(%s -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime))' %s) +0000\"; "
+            % (sys.executable, head))
+
+
+THEN_PULL = "; unset GIT_COMMITTER_DATE; git -C $d pull -q --ff-only"
+found = after_a_pull(in_the_second() + "git -C $d commit -q --allow-empty -m mine; git -C $d push -q origin HEAD:mine-%d; "
+                     "git -C $d reset -q --hard HEAD~1" % PULLED[0] + THEN_PULL, pulled="true")
+check("a commit in the start's own second, reset before a pull, is not claimed unchanged", "changed" not in found, found)
+found = after_a_pull(in_the_second() + "git -C $d stash -q; git -C $d stash pop -q" + THEN_PULL, pulled="true",
+                     setup=edited_before)
+check("a stash in the start's own second leaves it as it started", found.get("changed") is False, found)
 
 # That second fingerprint keeps to the caller's time: none is started with too little left, and one cut leaves no process.
 slow = os.path.join(TMP, "slow")
@@ -466,7 +677,7 @@ def shows_signatures(shared):
 SIGNED = ("s=%s; c=$(printf 'tree %%s\\nparent %%s\\nauthor t <t@t> 1 +0000\\ncommitter t <t@t> 1 +0000\\n"
           "gpgsig -----BEGIN PGP SIGNATURE-----\\n \\n x\\n -----END PGP SIGNATURE-----\\n\\nsigned\\n' "
           "$(git -C $s rev-parse HEAD^{tree} HEAD) | git -C $s hash-object -t commit -w --stdin); "
-          "git -C $s push -q origin $c:main; git -C $d pull -q --ff-only; git -C $d log -1; test -e %s; rm %s"
+          "git -C $s push -q origin $c:main; git -C $d pull -q --ff-only; git -C $d log -1; mv %s %s.pulled"
           % (seed, signature, signature))
 found = after_a_pull("git -C $d status", pulled=SIGNED, setup=shows_signatures)
 check("a pulled signed commit leaves it as it started, log.showSignature on", found.get("changed") is False, found)
