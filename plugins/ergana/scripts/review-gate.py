@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 AGENT = "ergana:reviewer"
@@ -24,13 +25,27 @@ PROMPT = re.compile(
 )
 LAUNCH = {"subagent_type", "prompt", "description", "run_in_background"}
 GIT_READS = {"diff", "show", "log", "blame", "status", "ls-files", "ls-tree", "merge-base", "rev-parse"}
-#: Options that write a file, run a program or read outside the repository, in any shortened form git takes.
-GIT_REFUSED = ("--ou", "--ext", "--no-i", "--textc")
-#: `git blame`'s own ways to read another file, a link's target included.
-BLAME_REFUSED = ("--cont", "--ignore-revs-f", "-S")
-#: Said for it, so that no program named by git's configuration runs or writes what it reads.
-UNTOUCHED = {"diff": ["--no-ext-diff", "--no-textconv"], "blame": ["--no-textconv"]}
-UNTOUCHED["show"] = UNTOUCHED["log"] = UNTOUCHED["diff"]
+#: The only options taken, each spelled whole: git also takes shortened and joined ones, and some of its options write a
+#: file, run a program or read outside the repository (--output, --ext-diff, -O, blame's --contents and -S).
+GIT_OPTION = re.compile(
+    r"--|-\d+|-[nULMC]\d*|-L[^-].*|-[abceilmprstuwz]|"
+    r"--(?:abbrev|abbrev-commit|abbrev-ref|after|all|author|before|branch|branches|cached|cc|date|decorate|deleted|"
+    r"diff-algorithm|diff-filter|error-unmatch|exclude-standard|find-copies|find-renames|first-parent|follow|format|"
+    r"full-history|full-index|full-name|function-context|graph|grep|histogram|ignore-all-space|ignore-blank-lines|"
+    r"ignore-space-at-eol|ignore-space-change|is-ancestor|long|max-count|merge-base|merges|minimal|modified|name-only|"
+    r"name-status|no-abbrev|no-color|no-decorate|no-merges|no-patch|no-prefix|no-renames|numstat|oneline|others|patch|"
+    r"patch-with-stat|patience|pickaxe-all|pickaxe-regex|porcelain|pretty|raw|remotes|reverse|root|short|shortstat|"
+    r"show-current|show-toplevel|since|skip|stage|staged|stat|summary|tags|text|unified|until|untracked-files|verify|"
+    r"word-diff)(?:=.*)?", re.S
+)
+PICKAXE = re.compile(r"-[SG].*", re.S)
+#: Said for it, so that no program named by git's configuration runs, in a submodule either.
+UNTOUCHED = {"status": ["--ignore-submodules=dirty"], "blame": ["--no-textconv"]}
+for _read in ("diff", "show", "log"):
+    UNTOUCHED[_read] = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]
+QUIET = ("core.fsmonitor=false", "log.showSignature=false", "gpg.program=false", "gpg.openpgp.program=false",
+         "gpg.x509.program=false", "gpg.ssh.program=false", "diff.submodule=short", "status.submoduleSummary=false",
+         "blame.ignoreRevsFile=")
 PLAIN = re.compile(r"[A-Za-z0-9 _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 #: What the shell reads outside quotes: a brace or a star could write an option of its own.
@@ -53,6 +68,20 @@ def review_folder(session, agent):
     if not data or not all(isinstance(each, str) and IDENTIFIER.fullmatch(each) for each in (session, agent)):
         return None
     return os.path.join(os.path.realpath(data), "review", f"{session}.{agent}")
+
+
+def held(path, folder):
+    """Whether ``path`` is ``folder`` or in it as the disk sees it, which may take a name in another case."""
+    while True:
+        try:
+            if os.path.samefile(path, folder):
+                return True
+        except (OSError, ValueError):
+            pass
+        above = os.path.dirname(path)
+        if above == path:
+            return False
+        path = above
 
 
 def under(path, folder):
@@ -90,6 +119,19 @@ def launch(asked):
         deny(f"Ergana's Reviewer takes no other option: start it again without {', '.join(more)}.")
 
 
+def filters_off(top):
+    """The settings that switch off each filter git's configuration names: comparing a file of the checkout runs one."""
+    asked = ["git", "-C", top, "config", "-z", "--name-only", "--get-regexp", r"^filter\."]
+    try:
+        names = subprocess.run(asked, capture_output=True, timeout=10).stdout.decode("utf-8", "surrogateescape")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    drivers = {name.rpartition(".")[0] for name in names.split("\0") if name}
+    if any("=" in driver or not driver.isprintable() for driver in drivers):
+        return None  # `git -c` would cut the name at its =
+    return [f"{driver}.{key}" for driver in sorted(drivers) for key in ("clean=", "process=", "smudge=", "required=false")]
+
+
 def git_read(command, top, cwd):
     """The command to run for ``command``, one git read of the checkout ``top`` run in ``cwd``; None when it is not one."""
     if not isinstance(command, str) or not PLAIN.fullmatch(command) or not BARE.fullmatch(
@@ -103,15 +145,20 @@ def git_read(command, top, cwd):
     folder = []
     if words[:2] == ["git", "-C"] and len(words) > 2 and os.path.realpath(words[2]) == top:
         folder, words = ["-C", top], ["git", *words[3:]]
-    elif not under(os.path.realpath(cwd), top):
+    elif os.path.realpath(cwd) != top:  # a folder below may be another checkout
         return None
     if len(words) < 2 or words[0] != "git" or words[1] not in GIT_READS:
         return None
-    refused = ("/", "~", *GIT_REFUSED, *(BLAME_REFUSED if words[1] == "blame" else ()))
     for word in words[2:]:
-        if word.startswith(refused) or "=/" in word or ".." in re.split("[/=]", word):
+        if word.startswith(("/", "~")) or "=/" in word or ".." in re.split("[/=]", word):
             return None
-    return shlex.join(["git", *folder, "-c", "core.fsmonitor=false", words[1], *UNTOUCHED.get(words[1], ()), *words[2:]])
+        if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
+            return None
+    off = filters_off(top)
+    if off is None:
+        return None
+    settings = [word for each in (*QUIET, *off) for word in ("-c", each)]
+    return shlex.join(["git", *folder, *settings, words[1], *UNTOUCHED.get(words[1], ()), *words[2:]])
 
 
 def reviewer(hook, tool, asked):
@@ -127,8 +174,9 @@ def reviewer(hook, tool, asked):
         if command:
             decide("allow", "Ergana's Reviewer: a git read.", updatedInput={**asked, "command": command})
         deny("Ergana's Reviewer changes nothing: one git command at a time, among diff, show, log, blame, status, ls-files,"
-             " ls-tree, merge-base and rev-parse, on this repository's own paths, with no pipe and no redirection. From"
-             f" another folder, start it with `git -C {top}`.")
+             " ls-tree, merge-base and rev-parse, on this repository's own paths, with no pipe and no redirection, and"
+             " each usual option spelled whole and apart (`-w -L 1,9`, not `-wL1,9`). From another folder, one below"
+             f" included, start it with `git -C {top}`.")
     named = asked.get("file_path" if tool == "Read" else "path")
     named = named if isinstance(named, str) else ""
     path = os.path.realpath(os.path.join(cwd, named))
@@ -137,8 +185,9 @@ def reviewer(hook, tool, asked):
     handed = os.path.dirname(folder)
     pattern = asked.get("pattern") if tool == "Glob" else asked.get("glob")
     outside = isinstance(pattern, str) and (pattern.startswith(("/", "~")) or ".." in pattern.split("/"))
-    outside = outside or named.startswith("~")  # Claude Code may read it as the home folder
-    if not under(path, top) or under(path, handed) or (tool != "Read" and under(handed, path)) or outside:
+    # Claude Code may read a ~ as the home folder and drop the spaces around a path.
+    outside = outside or named.startswith("~") or any(isinstance(each, str) and each != each.strip() for each in (named, pattern))
+    if not under(path, top) or held(path, handed) or (tool != "Read" and under(handed, path)) or outside:
         deny(f"Ergana's Reviewer reads and searches in the change's checkout only ({top}), and opens the files it was"
              " handed with Read.")
 
@@ -155,8 +204,8 @@ def main():
     elif hook.get("agent_type") == AGENT:
         reviewer(hook, tool, asked)
     elif isinstance(asked.get("file_path"), str):
-        kept = os.path.realpath(os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA") or os.devnull, "review"))
-        if under(os.path.realpath(os.path.join(str(hook.get("cwd") or ""), asked["file_path"])), kept):
+        kept = os.path.join(os.environ.get("CLAUDE_PLUGIN_DATA") or os.devnull, "review")
+        if held(os.path.realpath(os.path.join(str(hook.get("cwd") or ""), asked["file_path"].strip())), kept):
             deny("This is the code Ergana's Reviewer was handed: nobody else opens or changes it.")
 
 

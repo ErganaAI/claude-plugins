@@ -158,7 +158,10 @@ def diffs_of(files, start, head):
     for path, text in list(parts.items()):
         header = text.split("\n@@", 1)[0].split("\n")
         old = next((check["unquote"](line[12:]) for line in header if line.startswith("rename from ")), None)
-        if old is not None and {old, path} <= given:
+        # "\ufffd" may stand for any byte that is no UTF-8: two names could then be taken for one.
+        if "\ufffd" in path + (old or ""):
+            del parts[path]
+        elif old is not None and {old, path} <= given:
             moved[old] = path
         elif old is not None:  # the other name is not handed over: this one is shown whole
             del parts[path]

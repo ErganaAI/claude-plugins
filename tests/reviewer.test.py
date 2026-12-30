@@ -404,7 +404,7 @@ reason, _ = begin(repo, agent="F", base="stacked")
 check("a-missing-base-names-a-fetch-that-brings-it", "git fetch origin stacked:refs/remotes/origin/stacked" in reason, reason)
 
 other = repository()
-for name, cwd, want in (("in-the-change", repo, "allow"), ("below-it", os.path.join(repo, "sub"), "allow"), ("elsewhere", other, "deny")):
+for name, cwd, want in (("in-the-change", repo, "allow"), ("below-it", os.path.join(repo, "sub"), "deny"), ("elsewhere", other, "deny")):
     os.makedirs(cwd, exist_ok=True)
     out = gate("Bash", {"command": "git show HEAD:a.py"}, agent="L", cwd=cwd)
     check(f"a-git-read-{name}", want in str(out), out)
@@ -432,10 +432,21 @@ commit(repo, **{"evil.py": "BACKDOOR = 1\n"})
 sha = git(repo, "rev-parse", "HEAD:evil.py")
 loose = os.path.join(repo, ".git", "objects", sha[:2], sha[2:])
 os.chmod(loose, 0o644)
-with open(loose, "wb") as handle:
-    handle.write(zlib.compress(b"blob 13\0NICE_ONE = 1\n"))
-reason, text = begin(repo, agent="O")
-check("a-forged-object-is-refused", isinstance(reason, str) and "damaged" in reason, reason)
+for kind in ("blob", "tree", "commit", "tag"):
+    with open(loose, "wb") as handle:
+        handle.write(zlib.compress(kind.encode() + b" 13\0NICE_ONE = 1\n"))
+    reason, text = begin(repo, agent="O")
+    check(f"a-forged-object-is-refused-{kind}", isinstance(reason, str) and "damaged" in reason, reason)
+
+# Two names git tells apart and a decoder does not. macOS takes no such name on disk, so they go straight to the index.
+repo = repository()
+for text_, name in (("EVIL = 1\n", "x\ufffd.py".encode()), ("NICE = 1\n", b"x\xff.py")):
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=env, input=text_.encode(), capture_output=True).stdout.strip()
+    subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=repo, env=env, check=True,
+                   input=b"100644 " + blob + b"\t" + name + b"\0")
+git(repo, "commit", "-qm", "names")
+sent, text = begin(repo, agent="N")
+check("a-name-that-is-no-utf-8-replaces-no-other", "EVIL" in text and "NICE" in text and proves(sent, text), text[-900:])
 
 repo = repository()
 commit(repo, **{"a.py": "a = 2\n"})
@@ -458,12 +469,18 @@ with open(secret, "w", encoding="utf-8") as handle:
 os.symlink(secret, os.path.join(repo, "notes"))
 begin(repo, agent="G1")
 for command in ("git blame --contents notes a.py", "git blame --contents=notes a.py", "git blame -Snotes a.py",
-                "git blame --ignore-revs-file=notes a.py", "git show --textconv HEAD"):
+                "git blame --ignore-revs-file=notes a.py", "git show --textconv HEAD", "git blame --con=notes a.py",
+                "git blame --ignore-revs=notes a.py", "git blame -wS notes a.py", "git blame -lSnotes a.py",
+                "git diff -Onotes HEAD", "git ls-files -Xnotes", "git diff --submodule=log HEAD", "git log --help"):
     check(f"may not: {command}", gate("Bash", {"command": command}) == "deny")
-check("may: git log -Sx", gate("Bash", {"command": "git log -S'a = 2'"}) == "allow")
+for command in ("git log -S'a = 2'", "git log --oneline -5 --stat", "git diff --name-only HEAD~1 HEAD", "git show -U20 HEAD -- a.py",
+                "git blame -w -L 1,1 HEAD -- a.py", "git log --format=%H -n 1", "git rev-parse --abbrev-ref HEAD",
+                "git ls-files -- '*.py'", "git ls-tree -r --name-only HEAD", "git status --short", "git log -p --follow a.py"):
+    check(f"may: {command}", gate("Bash", {"command": command}) == "allow")
 for tool, typed in (("Grep", {"pattern": "x", "path": "~/.ssh"}), ("Glob", {"pattern": "*", "path": "~/.ssh"}),
-                    ("Read", {"file_path": "~/.ssh/id"})):
-    check(f"home-by-a-tilde-{tool}", gate(tool, typed) == "deny")
+                    ("Read", {"file_path": "~/.ssh/id"}), ("Read", {"file_path": " /etc/passwd"}), ("Read", {"file_path": " ~/x"}),
+                    ("Grep", {"pattern": "x", "path": " /etc"}), ("Glob", {"pattern": " /etc/*"})):
+    check(f"outside-by-its-spelling-{tool}-{typed}", gate(tool, typed) == "deny")
 ran, program = os.path.join(home, "ran"), os.path.join(home, "program")
 with open(program, "w", encoding="utf-8") as handle:
     handle.write(f"#!/bin/sh\necho x >> {ran}\necho FAKE\n")
@@ -478,6 +495,31 @@ for key, command in (("diff.external", "git diff HEAD~1"), ("diff.x.command", "g
     git(repo, "config", "--unset", key)
     check(f"no-program-of-{key}-runs: {command}", allowed == "allow" and done.returncode == 0 and not os.path.exists(ran), done)
 handed = os.path.join(data, "review", "s1.G1", "part-1.md")
+# A signature checked, and a filter of the change's own .gitattributes.
+write(repo, ".git/info/attributes", "*.py filter=f\n")
+tree, head = git(repo, "rev-parse", "HEAD^{tree}"), git(repo, "rev-parse", "HEAD")
+signed = (f"tree {tree}\nparent {head}\nauthor a <a@a> 1 +0000\ncommitter a <a@a> 1 +0000\n"
+          "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n")
+signed = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=repo, env=env, input=signed.encode(),
+                        capture_output=True).stdout.decode().strip()
+git(repo, "update-ref", "HEAD", signed)
+for keys, command in ((("gpg.program",), "git log -1 --format='%G?'"), (("gpg.program", "log.showSignature"), "git log -1"),
+                      (("gpg.openpgp.program", "log.showSignature"), "git show HEAD"),
+                      (("filter.f.clean",), "git diff"), (("filter.f.clean", "filter.f.required"), "git status"),
+                      (("filter.f.process",), "git diff"), (("filter.f.clean",), "git blame a.py")):
+    write(repo, "a.py", "a = 3\n")
+    for key in keys:
+        git(repo, "config", key, program if key.endswith(("program", "clean", "process")) else "true")
+    allowed = gate("Bash", {"command": command})
+    done = subprocess.run(["sh", "-c", commands.get(command, "false")], cwd=repo, env=env, capture_output=True, stdin=subprocess.DEVNULL)
+    for key in keys:
+        git(repo, "config", "--unset", key)
+    check(f"no-program-of-{keys[0]}-runs: {command}", allowed == "allow" and done.returncode == 0 and not os.path.exists(ran), done)
+    if os.path.exists(ran):
+        os.unlink(ran)
+if os.path.exists(handed_ := os.path.join(data, "review", "s1.G1", "PART-1.MD")):  # a disk that ignores case, as macOS's
+    for path in (handed_, os.path.join(data, "REVIEW", "s1.G1", "part-1.md")):
+        check(f"nobody-else-opens-the-handed-code-as-{path[-20:]}", gate("Write", {"file_path": path}, agent=None, kind=None) == "deny")
 for tool in ("Write", "Edit", "Read"):
     check(f"nobody-else-opens-the-handed-code-{tool}", gate(tool, {"file_path": handed}, agent=None, kind=None) == "deny")
     check(f"another-part-file-is-left-alone-{tool}", gate(tool, {"file_path": os.path.join(repo, "part-1.md")}, agent=None, kind=None) is None)
