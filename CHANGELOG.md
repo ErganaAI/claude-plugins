@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.1 (2026-12-31)
+
+- A session is no longer asked to check old files of the folder it was started in when it left that folder as it was, even after running a command in the background there.
+
 ## 0.57.0 (2026-12-31)
 
 - The rules check reads all of a large change: past 40,000 characters, its answer is refused while a line is unread, and the refusal names the lines left.
