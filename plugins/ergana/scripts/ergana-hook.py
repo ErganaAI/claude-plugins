@@ -247,6 +247,9 @@ def fill_checkout(arguments, top, branch, origin):
 
 #: A literal directory: no variable, substitution, glob, quote, escape or operator.
 PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
+#: A comment, to its line's end, and a line's last backslash when nothing escapes it: the line then goes on.
+COMMENT = re.compile(r"(?:^|(?<=[\s;&|]))#[^\n]*", re.MULTILINE)
+CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
 #: What ends a segment: a line goes on after a `\\`, a `&&`, a `||` or a `|`.
 SEGMENTS = re.compile(r"((?:&&|\|\|?)\s*|;|\n)")
 CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
@@ -254,8 +257,11 @@ GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch)(\s.*)?")
 REDIRECT = re.compile(r"(?:(?<!\d)\d+|&)?>{1,2}\s*&?\S+")
-#: A command run for its exit status: it may well fail.
-CONDITION = re.compile(r"(?:!|\[|\[\[|test|false|grep|git\s+(?:diff|show-ref|rev-parse))(?:\s.*)?")
+#: The commands taken to succeed. Any other may fail, and is followed both ways ("condition").
+SURE = re.compile(r"(?:|:|true|cd|echo|printf|export|set|sleep|head|tail|git(?:\s+-C\s+\S+)?\s+(?:add|commit|config|fetch|log"
+                  r"|merge|mv|pull|push|reset|restore|rm|stash|status))(?:\s.*)?")
+#: A line's own question whether a ref is there: the hook can answer it.
+EXISTS = re.compile(r"git\s+(?:rev-parse|show-ref)\s+(?:(?:--verify|--quiet|-q)\s+)+(?:refs/heads/)?(" + PLAIN_DIR + r")")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
 #: that restore files, and those that change nothing about where the checkout lands.
 CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
@@ -289,12 +295,21 @@ def read_switch(verb, args):
     """What `git switch|checkout|branch <args>` does to the checkout's branch, as (name, how, start point or None):
     "new", "forced" (created or reset), "there" (it must exist), "maybe" (`git checkout <x>`: a branch, a file or a
     commit), "made" (created, not switched to), "renamed" and "renamed-new" (the branch it is on takes the name),
-    "detached", "unread" (the text does not say). None: nothing."""
-    words = REDIRECT.sub(" ", args.replace("\x01", "")).split()
+    "deleted" and "deleted-merged" (the names, the second only when git finds them merged), "detached", "unread" (the
+    text does not say). None: nothing."""
+    words = []
+    for w in REDIRECT.sub(" ", args.replace("\x01", "")).split():
+        short = re.fullmatch(r"-([a-zA-Z]*?)([cCbB])(.*)" if verb != "branch" else r"-([a-zA-Z]+)()()", w)
+        if short:  # `-qb x`, `-bx`: one option a word, then the name
+            words += ["-" + o for o in short.group(1) + short.group(2)] + [short.group(3)] * bool(short.group(3))
+        else:
+            words += w.split("=", 1) if w.startswith("--") else [w]
     create = next((w for w in words if w in CREATES), None)
     options = {w for w in words if w.startswith("-")} - (set() if verb == "branch" else NO_MATTER)
     names, start = [w for w in words if not w.startswith("-")], None
     if verb == "branch":
+        if names and options & {"-d", "-D", "--delete"} and "-r" not in options:
+            return names, "deleted" if "-D" in options or options & {"-f", "--force"} else "deleted-merged", None
         if not names or options - {"-m", "-M", "--move", "-f", "--force"}:
             return None  # a list, a deletion
         how = "made"
@@ -321,9 +336,8 @@ def read_switch(verb, args):
 
 def landed_on(top, folder, steps, branch, until):
     """The branch the last of `steps` (classify_shell) works on, `branch` being the checkout's own now: this hook runs
-    before the line does, so the line is followed as the shell would. A condition (`[ x ]`, `false`) is followed both ways,
-    any other command but a switch is taken to succeed. None: a detached HEAD. When the text does not say, the checkout's
-    own.
+    before the line does, so the line is followed as the shell would. A command that may fail (all but SURE) is
+    followed both ways. None: a detached HEAD. When the text does not say, the checkout's own.
     ponytail: the refs are those before the line. A branch it fetches is known only when `&&` ties it to the commit."""
     if all(switch in (None, "condition") for _, _, switch in steps):
         return branch
@@ -335,7 +349,7 @@ def landed_on(top, folder, steps, branch, until):
         return git(top, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], until)
 
     def follow(holds, trust=False):
-        """(whether the last step runs, the branch it is on), when the line's conditions hold or not. `trust`: a ref
+        """(whether the last step runs, the branch it is on), when the commands that may fail succeed or not. `trust`: a ref
         that is not there is taken to come."""
         now, ok, runs, made = branch, True, True, set(heads)
         for joined, where, switch in steps:
@@ -353,6 +367,11 @@ def landed_on(top, folder, steps, branch, until):
                 now = None
             elif how == "made":
                 made.add(name)
+            elif how == "exists":
+                ok = name in made or name not in heads and bool(commit(name))
+            elif how.startswith("deleted"):
+                ok = now not in name and made.issuperset(name) and (holds or how == "deleted")
+                made -= set(name) - {now} if ok or how == "deleted" else set()
             elif how == "maybe" and name not in made | remotes and git(where, ["ls-files", "--", name], until):
                 pass  # a file
             elif how == "maybe" and name not in made | remotes and commit(name):
@@ -383,10 +402,13 @@ def classify_shell(command, base):
         return None
     here = base
     steps = []
-    parts = SEGMENTS.split(unquoted(command, kept_name).replace("\\\n", " "))
+    text = CONTINUED.sub(r"\1 ", COMMENT.sub("", unquoted(command, kept_name)))
+    parts = SEGMENTS.split(text)
     for joined, segment in zip([""] + parts[1::2], parts[::2]):
         segment, joined = segment.strip(), joined.strip()
-        steps.append((joined, here, "condition" if CONDITION.fullmatch(segment) else None))
+        exists = EXISTS.fullmatch(REDIRECT.sub("", segment).strip())
+        steps.append((joined, here, (exists.group(1), "exists", None) if exists
+                      else None if SURE.fullmatch(segment) else "condition"))
         m = CD.fullmatch(segment)
         if m:
             here = None if here is None else os.path.normpath(os.path.join(here, m.group(1)))
