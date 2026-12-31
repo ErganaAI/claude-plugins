@@ -98,6 +98,9 @@ def usage(i, w, r, o):
             "iterations": [{"input_tokens": 5}]}
 
 
+said = []  # the line each call shows the person, or None
+
+
 def record(typed=None, transcript=main_transcript, agent="J1"):
     given = {"session_id": "s1", "edit_seq": 1, "diff_sha256": "b" * 64, "verdicts": []}
     given.update(typed or {})
@@ -107,6 +110,7 @@ def record(typed=None, transcript=main_transcript, agent="J1"):
                         "--transcript", transcript], input=json.dumps(given), capture_output=True, text=True, env=env,
                        timeout=60)
     out = json.loads(p.stdout)
+    said.append(out.get("systemMessage"))
     return out["hookSpecificOutput"].get("updatedInput", out)
 
 
@@ -225,12 +229,17 @@ put("work.md", "\n".join(code[:1] + ["+x"] * 98 + code[-1:]) + "\n")
 got = answered([l for n in range(2, 100, 2) for l in shown(f"r{n}", n, n, lines=["+x"] * 100)], shown("z", 100, 100))
 check("a-long-list-of-unread-lines-is-cut", isinstance(got, str) and "more" in got and len(got) < 1500, got)
 put("work.md", "\n".join(code) + "\n")
-# what cannot be told refuses nothing: the nonce alone decides, as before
+check("a-read-that-can-be-told-says-nothing", not any(said), said)
+# what cannot be told refuses nothing: the nonce alone decides, as before, and the person is told once
 os.remove(judge)
 got = record({"verdicts": [{"rule": "DR-1", "verdict": "complies"}], "code_nonce": NONCE})
 check("no-transcript-falls-back-to-the-nonce", got.get("verdicts"), got)
+check("no-transcript-tells-the-person", "could not confirm" in (said[-1] or "") or "pas pu confirmer" in (said[-1] or ""), said[-1])
+record({"verdicts": [{"rule": "DR-1", "verdict": "complies"}], "code_nonce": NONCE})
+check("the-person-is-told-once-per-check", said[-1] is None, said[-1])
+os.remove(os.path.join(folder, "existing-told"))
 got = answered(shown("r1", 90, 100, sep=" | "))
-check("an-unknown-format-falls-back-to-the-nonce", isinstance(got, dict), got)
+check("an-unknown-format-falls-back-to-the-nonce", isinstance(got, dict) and said[-1], (got, said[-1]))
 os.remove(work_md)
 got = answered()
 check("inline-code-needs-no-read", isinstance(got, dict), got)

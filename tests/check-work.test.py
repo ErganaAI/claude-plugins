@@ -165,7 +165,7 @@ shutil.rmtree(root)
 # -- past 40,000 characters: work.md ---------------------------------------------------------------
 long_line = "z" * 5000
 files = {f"f{n}.txt": "".join(f"line {k} of file {n}\n" for k in range(900)) for n in range(2)}
-files["wide.txt"] = long_line + "\n" + "é" * 3200 + "\n"
+files["wide.txt"] = long_line + "\n" + "é" * 3200 + "\n" + "\U0001f600" * 1500 + "\n"
 root, repo, data, answer, diffs, folder = prepared(files)
 total = sum(len(d) for d in diffs.values())
 code, out, err = run(data, hook(repo, json.dumps(begun(answer, sorted(files)))))
@@ -178,7 +178,8 @@ body = open(work, encoding="utf-8").read()
 nonce = open(os.path.join(folder, "nonce")).read().strip()
 lines = body.rstrip("\n").split("\n")
 check("nonce-on-the-last-line-only", body.count(nonce) == 1 and nonce in lines[-1] and lines[-1].endswith('">'), lines[-1])
-check("no-line-past-1500-characters", max(len(l) for l in lines) <= 1500, max(len(l) for l in lines))
+widest = max(len(l.encode("utf-16-le")) // 2 for l in lines)
+check("no-line-that-read-would-cut", widest <= 2000, widest)
 pieces = [l for l in lines if "↪ " in l and not l.startswith("line")]
 check("long-lines-split-in-marked-pieces", len(pieces) >= 4 and all(l.startswith("+↪ ") for l in pieces if l.startswith("+")), pieces[:3])
 check("split-pieces-rebuild-the-line", ("+" + long_line) in "\n".join(lines[:]).replace("\n+↪ ", ""), "")

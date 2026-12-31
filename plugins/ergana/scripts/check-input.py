@@ -20,7 +20,8 @@ record_check: denied when the folder holds no files.json (begin_check was not ca
 was recorded already); a record_check with verdicts is denied unless its `code_nonce` is the nonce
 check-work.py stored for the batch it served (the judge saw no code otherwise); one with no verdicts
 (nothing left to judge) needs none; `code_nonce` is dropped. Code past 40,000 characters is in work.md: verdicts are
-denied too while a line of it was not shown to the judge, read in the judge's own transcript (unread), which names them.
+denied too while a line of it was not shown to the judge, read in the judge's own transcript (unread), which names them. When that
+transcript cannot tell, the nonce decides alone and one line tells the person, once per check.
 It adds `files`, `diff` and `check_id`.
 Both are denied when the serialized input would pass 240,000 bytes: Ergana's /mcp takes 262,144,
 and a full batch's verdicts need the room left.
@@ -201,13 +202,15 @@ def check_recorded(entries):
 
 
 def unread(folder, entries):
-    """The lines of work.md that no Read showed this judge, as (first, last) pairs; [] with no such file, or when the
+    """The lines of work.md that no Read showed this judge, as (first, last) pairs; [] with no such file, None when the
     transcript cannot tell. A line counts when it was shown with its own text: the file's name stays the same from one
     batch to the next."""
     path = os.path.join(folder, "work.md")
     text = read(folder, "work.md")
-    if text is None or entries is None:
+    if text is None:
         return []
+    if entries is None:
+        return None
     lines = text.removesuffix("\n").split("\n")
     calls, shown, numbered, plain, known = set(), set(), False, False, False
     for entry in entries:
@@ -236,9 +239,9 @@ def unread(folder, entries):
                         shown.add(number)
                     numbered = numbered or found is not None
     # A transcript in a form this script does not know (no begin_check in it, or reads whose lines carry no number):
-    # nothing can be told, and the nonce decides alone.
+    # nothing can be told.
     if not known or (plain and not numbered):
-        return []
+        return None
     left = []
     for number in range(1, len(lines) + 1):
         if number in shown:
@@ -281,8 +284,9 @@ def existing_units(folder, cwd, seconds):
     return units if is_int(units) and units > 0 else 0, why
 
 
-def skipped_line(folder, why):
-    """The person's line for a check that runs without existing code, or None when this check said it already."""
+def told_once(folder, why):
+    """The person's line for what this check goes without (existing code, or the proof that all of a large change was
+    read), or None when this check said it already."""
     path = os.path.join(folder, "existing-told")
     before = (read(folder, "existing-told") or "").split()
     if not why or why in before:
@@ -293,6 +297,8 @@ def skipped_line(folder, why):
         say = load("texts.py")["say"]
     except Exception:  # noqa: BLE001  a line that cannot be said never stops a check
         return None
+    if why == "unread":
+        return say("check.read_unknown")
     if why == "files":
         return say("check.existing_files")
     if why == "time":
@@ -408,7 +414,7 @@ def main(argv):
                 units, why = existing_units(folder, args.cwd, min(20, left))
             if units:
                 new["existing_code"] = True
-        line = skipped_line(folder, why)
+        line = told_once(folder, why)
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -438,6 +444,8 @@ def main(argv):
                     " begin_check again."
                 )
             left = unread(folder, entries_of(args.transcript, args.session, args.agent_id))
+            if left is None:  # the nonce decides alone, and the person is told
+                line = told_once(folder, "unread")
             if left:
                 named = ", ".join(f"{a} to {b}" if a != b else str(a) for a, b in left[:10])
                 more = f" and {len(left) - 10} more places" if len(left) > 10 else ""

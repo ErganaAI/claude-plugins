@@ -249,6 +249,10 @@ MESSAGES = {
         "en": 'Ergana › this check runs without some of the similar code already in the repository: looking it up took too long',
         "fr": "Ergana › cette vérification se fait sans une partie du code semblable déjà présent dans le dépôt : sa recherche a pris trop de temps",
     },
+    'check.read_unknown': {
+        "en": 'Ergana › this check could not confirm that all of this large change was read: its answer counts all the same',
+        "fr": "Ergana › cette vérification n'a pas pu confirmer que toute cette grande modification a été lue : sa réponse compte quand même",
+    },
     'checks.agent_ask': {
         "en": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',
         "fr": 'Fix the failure and commit again. Only if it cannot be fixed, ask the person with AskUserQuestion, this question alone and word for word; only their own answer lets this one commit past, then run the same commit again. AskUserQuestion input:',
