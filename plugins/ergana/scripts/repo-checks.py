@@ -595,8 +595,9 @@ BRACED = re.compile(r"\$\{(?:[^{}()'\"`\\]|\"[^{}()\"`\\]*\"|\$\{[^{}()'\"`\\]*\
 def tokens(text):
     """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), ("inner", what
     a `$(...)` or backquotes hold), which comes before the word it is in, and ("write", its value, literal) for a
-    redirection to a file, which own-work.py reads; ("silent", ...) when that file is in /dev/, and ("read", ...) for a
-    redirection from a file, which ergana-hook.py reads. Other redirections and comments are left out. A
+    redirection to a file, which own-work.py reads; ("silent", ...) when that file is in /dev/ or a descriptor past 2,
+    and ("read", ...) for what a command is given to read, which ergana-hook.py reads. Other redirections and comments
+    are left out. A
     word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
     makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
     braces)."""
@@ -613,9 +614,10 @@ def tokens(text):
         if word is not None:
             if redirect:
                 target = "".join(word)
-                if ">" in redirect and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
-                    out.append(("silent" if target.startswith("/dev/") else "write", target, literal))
-                elif redirect == "<" and not target.startswith("/dev/"):
+                descriptor = redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)
+                if ">" in redirect and not (descriptor and re.fullmatch(r"[0-2]?-?", target)):
+                    out.append(("silent" if descriptor or target.startswith("/dev/") else "write", target, literal))
+                elif redirect[0] == "<" and not descriptor and not target.startswith("/dev/"):
                     out.append(("read", target, literal))
             else:
                 word, words = "".join(word), None

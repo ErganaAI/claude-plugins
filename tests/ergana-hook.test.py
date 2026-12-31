@@ -930,6 +930,16 @@ for name, command, cwd, branch in [
     ("start-first-typo", "git checkout origin/typo -b feat/new; git commit -m x", work, "feat/work"),
     ("track-remotes", "git checkout -t remotes/origin/feat/remote && git commit -m x", work, "feat/remote"),
     ("stays-more", "git switch -c feat/new && git ls-tree HEAD && git commit -m x", work, "feat/new"),
+    ("after-status", "git status\ngit switch feat/there\ngit commit -m x", work, "feat/there"),
+    ("after-status-output", "git diff --output=app.py\ngit switch feat/there\ngit commit -m x", work, "feat/work"),
+    ("stash", "git stash\ngit switch -c feat/new\ngit stash pop\ngit commit -am x", work, "feat/new"),
+    ("stash-pop-first", "git stash pop\ngit switch -C feat/there\ngit commit -am x", work, "feat/work"),
+    ("symbolic-ref-prints", "git switch -c feat/new && git symbolic-ref --short HEAD && git commit -m x", work, "feat/new"),
+    ("symbolic-ref-sets", "git switch -c feat/new && git symbolic-ref HEAD refs/heads/feat/work && git commit -m x", work, "feat/work"),
+    ("program-variable", "G=git; git switch -C feat/there && $G switch feat/work && git commit -m x", work, "feat/work"),
+    ("shell-heredoc", "git switch -C feat/there && bash <<'EOF' && git commit -m x\ngit switch feat/work\nEOF", work, "feat/work"),
+    ("descriptor", "git switch -C feat/there >&9; git commit -m x", work, "feat/work"),
+    ("quiet-value", "git switch -C feat/there --quiet=HEAD; git commit -m x", work, "feat/work"),
     ("read-fails", "git switch -C feat/there < missing; git commit -m x", work, "feat/work"),
     ("submodule", "git switch -c feat/new && git submodule update --init && git add -A && git commit -m x", work, "feat/new"),
     ("submodule-moves", "git switch -c feat/new && git submodule foreach git checkout main && git commit -m x", work, "feat/work"),
@@ -1076,6 +1086,11 @@ for name, command, branch in (("clash", "git switch feat/far; git commit -am x",
     p, c, n = shell(command)
     check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
 plumb("update-index", "--force-remove", "clash.txt")
+sequencer = os.path.join(work, ".git", "sequencer")  # a cherry-pick of several commits, between two of them
+os.mkdir(sequencer)
+p, c, n = shell("git switch -c feat/new; git commit -m x")
+check("shell-switch-sequencer", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work", c)
+os.rmdir(sequencer)
 os.chmod(os.path.join(work, "app.py"), 0o755)
 p, c, n = shell("git switch feat/far; git commit -m x")
 check("shell-switch-mode", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work", c)
@@ -1096,7 +1111,8 @@ for key in own:
 os.remove(attributes)
 # a long line is read at once: no pattern goes over it again and again
 for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000),
-                      ("shells", "git switch x; " + "sh " * 15000), ("dash-shells", "echo sh " + "-sh " * 40000)):
+                      ("shells", "git switch x; " + "sh " * 15000), ("dash-shells", "echo sh " + "-sh " * 40000),
+                      ("option-shells", "echo sh " + "-o sh " * 20000), ("gits", "echo " + "git " * 50000)):
     began = time.monotonic()
     p, c, n = shell(command + "\ngit commit -m x")
     check("shell-long-" + name, n == 1 and time.monotonic() - began < 10, time.monotonic() - began)

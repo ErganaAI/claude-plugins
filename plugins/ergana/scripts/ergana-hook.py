@@ -258,11 +258,13 @@ GIT_SHELL = re.compile(
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch|worktree|update-ref|symbolic-ref)(\s.*)?")
 #: The commands taken to succeed: a switch that `&&` ties to any other may not run (landed_on).
 SURE = re.compile(r"(?:|(?::|true|echo)(?:\s[^<>&]*)?)")
+#: Those that may fail but change no file.
+READS = re.compile(r"(?!.*\s(?:-o|--output)\b)(?:ls|pwd|cat|git\s+(?:status|log|diff|show|rev-parse|ls-files))(?:\s[^<>&]*)?")
 #: A line's own question whether a branch is there, which the refs answer.
 EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+(?:refs/heads/)?"
                     r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+refs/heads/)(" + PLAIN_DIR + r")")
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
-WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
 BLOCK = re.compile(r".*(?:\(|(?<!\S)(?:\{|if|for|foreach|repeat|while|until|case|select|function)(?!\S))")
 #: A change of folder the hook does not follow.
@@ -275,12 +277,12 @@ STAYS = re.compile(
     r"|submodule|lfs|check-ignore|update-index|diff-index|ls-tree|shortlog|notes|hash-object"
     r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
     r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
-#: What may switch without a git command of the segment saying so: `gh`, or a text given to a shell.
-GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|(?<![\w-])(?:ba|z|da|k)?sh(?:\s+-\w*o\s+\w+|\s+-[\w-]+)*\s+-\w*c\s"
+#: What may switch without a git command of the segment saying so: `gh`, `$GIT switch`, or a text given to a shell.
+GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|\x02\s+(?:switch|checkout)\b|(?<![\w-])(?:ba|z|da|k)?sh(?:\s+-\w*o\s+(?!\w*sh\b)\w+|\s+-[\w-]+)*\s+(?:-\w*c\s|<)"
 #: What a single `&` starts goes on beside the rest of the line.
 BESIDE = re.compile(r"(?<!&)&(?!&)")
 #: Those that may leave a merge waiting, on which git refuses to switch.
-MERGES = re.compile(r"(?:merge|pull|stash|cherry-pick|revert|rebase|am)(?!\S)")
+MERGES = re.compile(r"(?:merge|pull|stash\s+(?:pop|apply)|cherry-pick|revert|rebase|am)(?!\S)")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
 #: that restore files, and those that change nothing about where the checkout lands.
 CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
@@ -327,11 +329,11 @@ def unquoted(command, shell=None, depth=0):
 def moves(segment):
     """What a segment that is no switch may do: "hidden" (move the checkout to another branch, in a text no pattern
     reads: `then git switch x`, `git co x`, `x & y`), "merges" (leave a merge waiting) or None."""
-    verbs = [segment[m.end():] for m in VERB.finditer(segment)]
+    verbs = [m.end() for m in VERB.finditer(segment)]
     if BESIDE.search(segment) or re.search(GIVEN, segment) \
-            or not all(STAYS.match(v) for v in verbs):
+            or not all(STAYS.match(segment, v) for v in verbs):
         return "hidden"
-    return "merges" if any(MERGES.match(v) for v in verbs) else None
+    return "merges" if any(MERGES.match(segment, v) for v in verbs) else None
 
 
 def read_switch(verb, args):
@@ -340,6 +342,8 @@ def read_switch(verb, args):
     commit), "made" (created, not switched to), "renamed" and "renamed-new" (the start point, or the branch it is on,
     takes the name), "touched" (a tuple of names, created or deleted, "*" for any), "detached", "unread" (the text does
     not say). None: nothing."""
+    if verb == "symbolic-ref" and re.fullmatch(r"(?:\s+(?:-q|--quiet|--short))*\s+[^\s-]\S*\s*", args):
+        return None  # it only prints
     if verb in ("worktree", "update-ref", "symbolic-ref"):
         return (None, "unread", None) if verb == "symbolic-ref" else (("*",), "touched", None)
     words = []
@@ -348,7 +352,7 @@ def read_switch(verb, args):
         if short:  # `-qb x`, `-bx`: one option a word, then the name
             words += ["-" + o for o in short.group(1) + short.group(2)] + [short.group(3)] * bool(short.group(3))
         else:
-            words += w.split("=", 1) if w.startswith("--") else [w]
+            words += w.split("=", 1) if w.startswith("--") and w.split("=")[0] not in NO_MATTER else [w]
     back = verb == "checkout" and words[-1:] == ["--"]  # `git checkout x --`: a branch, never a file
     words = words[:-1] if back else words
     create = next((w for w in words if w in CREATES), None)
@@ -557,7 +561,7 @@ def landed_on(top, folder, steps, branch, until):
             if isinstance(safe, str):
                 safe = not unread and safe in heads and not touched & {safe, "*"} and mine(where)
             else:
-                unread = unread or not safe
+                unread = unread or safe is False
             done, before = True if safe and runs else None, None
         else:
             before = (lands(switch, where, now), bool(runs) or joined not in ("||", "|"))
@@ -587,7 +591,7 @@ def classify_shell(command, base):
     `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
     else `base`, each relative to the one before; a directory that is not a literal path gives None. The steps are
     the line's segments up to it, for the branch it lands on (landed_on): (what joins it to the one before, "?"
-    after a block, directory, whether it is sure to succeed or the branch whose presence it asks for, read_switch,
+    after a block, directory, whether it is sure to succeed, None when it may fail but changes no file, or the branch whose presence it asks for, read_switch,
     "hidden" or None). `--head` names the branch by itself."""
     if not isinstance(command, str):
         return None
@@ -603,7 +607,8 @@ def classify_shell(command, base):
         block = block or bool(BLOCK.match(segment))
         joined = joined.strip() if joined.strip() in ("&&", "||", "|") or not block else "?"
         exists = EXISTS.fullmatch(segment)
-        steps.append((joined, here, exists.group(1) if exists else bool(SURE.fullmatch(segment)),
+        safe = True if SURE.fullmatch(segment) else None if READS.fullmatch(segment) else False
+        steps.append((joined, here, exists.group(1) if exists else safe,
                       moves(segment)))
         m = CD.fullmatch(segment)
         if m:
