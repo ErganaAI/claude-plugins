@@ -786,6 +786,8 @@ subprocess.run(["git", "-C", loose, "-c", "user.name=t", "-c", "user.email=t@t",
                check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
 subprocess.run(["git", "-C", loose, "checkout", "-q", "--detach"], check=True)
 os.mkdir(os.path.join(work, "sub"))
+open(os.path.join(work, "app.py"), "w").close()
+subprocess.run(["git", "-C", work, "add", "app.py"], check=True)
 for name, command, cwd, branch in [
     ("new", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "feat/new"),
     ("new-options", "git switch -q -c feat/new --no-track origin/main 2>&1 && git commit -m x", work, "feat/new"),
@@ -820,11 +822,25 @@ for name, command, cwd, branch in [
     ("or-not-run", "git switch feat/there || git switch feat/remote; git commit -m x", work, "feat/there"),
     ("or-after-test", '[ "$(git branch --show-current)" != main ] || git switch -c feat/new; git commit -m x', work, "feat/work"),
     ("or-after-true", "true || git switch -C feat/there; git commit -m x", work, "feat/work"),
+    ("false-and", "false && git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("condition", '[ "$(git branch --show-current)" = main ] && git switch -c feat/new; git commit -m x', work, "feat/work"),
+    ("condition-and", '[ -n "$X" ] && git switch -c feat/new && git commit -m x', work, "feat/new"),
+    ("condition-elsewhere", "git switch -c feat/new && git diff --quiet || echo changed; git commit -m x", work, "feat/new"),
+    # a line goes on after a backslash, `&&` and `||`
+    ("continued", "git switch feat/there \\\n  && git commit -m x", work, "feat/there"),
+    ("continued-or", "true ||\ngit switch -c feat/new\ngit commit -m x", work, "feat/work"),
+    ("continued-and", "git switch feat/typo &&\n  git switch feat/there\ngit commit -m x", work, "feat/work"),
     ("or-exit", "git switch -c feat/new || exit 1; git commit -m x", work, "feat/new"),
     ("and-not-run", "git switch feat/typo && git switch feat/there; git commit -m x", work, "feat/work"),
     # another folder of the same checkout
     ("same-checkout-cd", "git switch -c feat/new && cd sub && git commit -m x", work, "feat/new"),
     ("same-checkout-C", "git -C sub switch -c feat/new; git commit -m x", work, "feat/new"),
+    ("checkout-fetched", "git fetch && git checkout feat/later && git commit -m x", work, "feat/later"),
+    ("checkout-missing", "git checkout feat/typo; git commit -m x", work, "feat/work"),
+    ("checkout-commit", "git checkout origin/feat/remote && git commit -m x", work, None),
+    ("track", "git checkout -t origin/feat/remote && git commit -m x", work, "feat/remote"),
+    ("renamed", "git branch -m feat/new && git push -u origin feat/new", work, "feat/new"),
+    ("renamed-taken", "git branch -m feat/there; git push", work, "feat/work"),
     # restoring files is no switch
     ("theirs", "git switch feat/there; git merge main; git checkout --theirs a.json && git commit -m x", work, "feat/there"),
     ("patch", "git switch feat/there; git checkout -p feat/remote; git commit -m x", work, "feat/there"),
@@ -840,11 +856,17 @@ for name, command, cwd, branch in [
     ("detached-new", "git switch -c feat/new && git commit -m x", loose, "feat/new"),
     ("detached-fails", "git switch feat/typo; git commit -m x", loose, None),
     ("head-wins", "git switch feat/there; gh pr create --head fix/named --fill", work, "fix/named"),
+    ("detached-renamed", "git branch -m feat/new; git commit -m x", loose, None),
     ("detaches", "git switch --detach && git commit -m x", work, None),
 ]:
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
     check("shell-switch-" + name, n == 1 and "shell" in a and a.get("branch") == branch and command not in json.dumps(c["body"]), a)
+# a long line is read at once: no pattern goes over it again and again
+for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000)):
+    began = time.monotonic()
+    p, c, n = shell(command + "\ngit commit -m x")
+    check("shell-long-" + name, n == 1 and time.monotonic() - began < 10, time.monotonic() - began)
 # a PR body's text is data: an -H inside it is never read as the branch, and nothing of it is sent
 p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
 a = c["body"]["params"]["arguments"] if c else {}
