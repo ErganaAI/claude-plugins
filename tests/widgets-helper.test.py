@@ -1622,6 +1622,45 @@ def stopping():
     check("its file is gone", os.listdir(w.folder) == [], os.listdir(w.folder))
 
 
+@group
+def uprooted():
+    """The plugin's folder it runs from is deleted (an update, a copy made to try one): it ends, and the next end of a
+    turn starts the installed one."""
+    w = World("uprooted", tick=0.3)
+    w.script("cpu")
+    open_session, other = claude(), claude()
+    foreign = "another-computer.%d.session" % open_session.pid
+    try:
+        for p in (open_session, other):
+            session(w, p.pid)
+        first = wait_for(w.hello)
+        write(os.path.join(w.folder, foreign), "")
+        time.sleep(1)
+        check("with its files there, it goes on", first and w.hello() == first and len(files(w)) == 4, files(w))
+        shutil.rmtree(os.path.dirname(os.path.dirname(w.helper)))
+        check("its files gone, it ends within a look at the sessions", wait_for(lambda: not w.hello(), 5), w.hello())
+        check("and forgets this computer's sessions, never another's", wait_for(lambda: files(w) == [foreign], 5), files(w))
+        session(w, open_session.pid)  # the installed one, of the same version; the end of a turn: the session has no file any more
+        w.run = wait_for(w.hello)
+        got = w.figures()
+        check("the installed one then answers", w.run and w.run != first and got.status == 200, got)
+    finally:
+        stop_held(w)
+        ended(open_session, other)
+
+    # The page asks before that look: it is never told that nobody is signed in.
+    w = World("uprooted-asked", tick=60)
+    w.script("cpu")
+    w.start()
+    w.sign_in_is("fails")
+    got = w.figures()
+    check("signed out, its files there: it says so", got.is_(401, "not_signed_in") and w.hello() == w.run, got)
+    os.remove(os.path.join(os.path.dirname(w.helper), "ergana-auth.py"))
+    got = w.figures()
+    check("its sign-in's file gone: never \"not signed in\"", got.status != 401, got)
+    check("and it ends at once", w.process.wait(10) == 0 and files(w) == [], files(w))
+
+
 def run_hook(w, name, shell=True, cwd="", **extra):
     """(what came back, seconds) of one of the plugin's hooks, as Claude Code runs it: this test stands for Claude."""
     write(os.path.join(w.bin, "gh"), "#!/bin/sh\nexit 1\n", 0o700)

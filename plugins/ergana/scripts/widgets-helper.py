@@ -45,6 +45,7 @@ SELF = os.path.abspath(__file__)
 #: This Python itself, not the link of a project's virtual environment, which goes with the project.
 PYTHON = os.path.realpath(sys.executable)
 HERE = os.path.dirname(SELF)
+SIGN_IN = os.path.join(HERE, "ergana-auth.py")
 PROD_ORIGIN = "https://app.ergana.ai"
 ADDRESS = "127.0.0.1"
 #: ERGA on a phone's keypad; outside the ports a system hands out at random (Linux's 32768 to 60999, macOS's 49152 to
@@ -370,6 +371,12 @@ def is_session(path, pid):
         return False
     start = started(pid)
     return start is None or start <= os.stat(path).st_mtime + CLOCKS
+
+
+def uprooted():
+    """Whether a file this helper runs is gone: the plugin's folder it was started from, which an update or the end of
+    a copy deletes, or its Python, which an upgrade replaces."""
+    return not all(os.path.exists(path) for path in (SELF, SIGN_IN, PYTHON))
 
 
 # ---- what a request says (sections 2, 3 and 5)
@@ -774,7 +781,7 @@ class Check:
 
     def start(self):
         self.timer = self.loop.at(self.helper.times["sign_in"], self.slow)
-        self.sign_in = self.child([os.path.join(HERE, "ergana-auth.py"), "header", self.says["s"], SIGN_IN_BUDGET],
+        self.sign_in = self.child([SIGN_IN, "header", self.says["s"], SIGN_IN_BUDGET],
                                   b"", self.signed_in)
 
     def child(self, command, given, ended):
@@ -802,6 +809,10 @@ class Check:
         self.helper.next_checks()
 
     def ask(self, code, token):
+        if code != 0 and uprooted():  # nobody was asked who is signed in
+            self.settle(None)
+            self.helper.give_up()
+            return
         if code != 0 or not token:
             self.settle(Refused(401, "not_signed_in"))
             return
@@ -1069,6 +1080,9 @@ class Helper:
 
     def tick(self):
         """Once a minute: the sessions that ended, and the helper's own end ten minutes after the last one."""
+        if uprooted():
+            self.give_up()
+            return
         self.loop.at(self.times["tick"], self.tick)
         now = time.time()
         self.held = {key: expires for key, expires in self.held.items() if expires > now}
@@ -1101,6 +1115,19 @@ class Helper:
             pass  # the folder is gone: no session in it
         self.known = running
         return bool(running)
+
+    def give_up(self):
+        """Its own files are gone: it ends, and this computer's sessions are registered no more, so that the next end
+        of a turn starts the installed one (widgets-session.sh, "missing"). It stops first: a session that registers
+        meanwhile finds the port free."""
+        self.stop()
+        try:
+            for name in os.listdir(self.folder):
+                m = SESSION_FILE.fullmatch(name)
+                if m and m.group(1) in self.names:
+                    os.remove(os.path.join(self.folder, name))
+        except OSError:
+            pass  # the folder is gone, or a session has just removed its file
 
     def stop(self):
         """Nothing more is taken; the running scripts are stopped as at sixty seconds. A page whose request is cut
