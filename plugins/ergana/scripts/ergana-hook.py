@@ -257,12 +257,12 @@ GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch|worktree|update-ref|symbolic-ref)(\s.*)?")
 #: The commands taken to succeed: a switch that `&&` ties to any other may not run (landed_on).
-SURE = re.compile(r"(?:|(?::|true|echo)(?:\s[^<>&]*)?)")
+SURE = re.compile(r"(?!.*\x02\x02)(?:|(?::|true|echo)(?:\s[^<>&]*)?)")
 #: Those that may fail but change no file.
-READS = re.compile(r"(?!.*\s(?:-o|--output)\b)(?:ls|pwd|cat|git\s+(?:status|log|diff|show|rev-parse|ls-files))(?:\s[^<>&]*)?")
+READS = re.compile(r"(?!.*\x02\x02|.*\s(?:-o|--output)\b)(?:(?!GIT_)\w+=\S*|(?:ls|pwd|cat|date|set|export(?!\s+GIT_)|git\s+(?:status|log|diff|show|rev-parse|ls-files))(?:\s[^<>&]*)?)")
 #: A line's own question whether a branch is there, which the refs answer.
-EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+(?:refs/heads/)?"
-                    r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+refs/heads/)(" + PLAIN_DIR + r")")
+EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+(?=\S)"
+                    r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+(?=refs/heads/))(" + PLAIN_DIR + r")")
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
 WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
@@ -274,6 +274,7 @@ VERB = re.compile(r"(?<![\w.-])git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+(?=\S)
 STAYS = re.compile(
     r"(?:add|commit|push|pull|fetch|merge|cherry-pick|revert|status|log|diff|show|blame|grep|describe|rm|mv|restore|reset"
     r"|clean|apply|config|tag|remote|rev-parse|rev-list|show-ref|for-each-ref|cat-file|ls-files|merge-base"
+    r"|symbolic-ref(?:\s+(?:-q|--quiet|--short))*\s+[\w/]+\s*(?:>\s\S+\s*)?$|worktree\s+list"
     r"|submodule|lfs|check-ignore|update-index|diff-index|ls-tree|shortlog|notes|hash-object"
     r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
     r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
@@ -282,7 +283,9 @@ GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|\x02\s+(?:switch|checkout)\b|(?<![\w-]
 #: What a single `&` starts goes on beside the rest of the line.
 BESIDE = re.compile(r"(?<!&)&(?!&)")
 #: Those that may leave a merge waiting, on which git refuses to switch.
-MERGES = re.compile(r"(?:merge|pull|stash\s+(?:pop|apply)|cherry-pick|revert|rebase|am)(?!\S)")
+MERGES = re.compile(r"(?:(?:merge|pull)(?!.*\s--ff-only(?!\S))|cherry-pick|revert|rebase|am)(?!\S)")
+#: Those that may leave a conflict with no merge waiting: a new branch at the same commit keeps it.
+CLASHES = re.compile(r"stash\s+(?:pop|apply)(?!\S)")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
 #: that restore files, and those that change nothing about where the checkout lands.
 CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
@@ -292,7 +295,7 @@ NO_MATTER = {"-q", "--quiet", "--progress", "--no-progress"}
 #: Those with which git may refuse the switch.
 MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track"}
 #: What read_switch says of a switch that lands on the branch it names, whichever the checkout was on.
-LANDS = {"new", "forced", "there", "maybe"}
+LANDS = {"new", "kept", "forced", "there", "maybe"}
 #: A remote's branch, and the name git gives the local one.
 TRACKED = re.compile(r"(?:(?:refs/)?remotes/)?[^/]+/(.+)")
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
@@ -309,16 +312,18 @@ def unquoted(command, shell=None, depth=0):
     comment dropped, every other word (a quoted text, a variable) replaced by MASKED. Data the command only writes or
     prints (a script in a heredoc, a commit message, a PR body) is never read as a command, never splits a segment, and
     never reaches a request. A redirection's file is MASKED, or /dev/null, and a `$(...)` that may move the checkout to
-    another branch or leave a merge waiting is `git ` MASKED or `git merge` before its word, for `moves`. own-work.py
-    reads its commands through this too."""
+    another branch or leave a merge waiting is `git ` MASKED or `git merge` before its word, for `moves`; one that may
+    change a file is MASKED twice, for SURE and READS. own-work.py reads its commands through this too."""
     shell, out = shell or load("repo-checks.py"), []
     for kind, value, *literal in shell["tokens"](shell["without_heredocs"](command)):
         if kind == "op":
             if value != ";" or out[-1:] != ["|"] and out[-2:] != ["&", "&"]:  # a line goes on after `&&`, `||` and `|`
                 out.append(value)
         elif kind == "inner":
-            does = "hidden" if depth > 2 else moves(unquoted(value, shell, depth + 1))
-            out.append({"hidden": " git " + MASKED, "merges": " git merge"}.get(does, ""))
+            text = unquoted(value, shell, depth + 1).replace(SILENT, "") if depth < 3 else "git " + MASKED
+            harmless = all(SURE.fullmatch(s.strip()) or READS.fullmatch(s.strip()) for s in SEGMENTS.split(text)[::2])
+            out.append({"hidden": " git " + MASKED, "merges": " git merge", "clashes": " git stash pop"}.get(
+                moves(text), "" if harmless else " " + MASKED * 2))
         elif kind == "word":
             out.append(" " + (value if value == "{" or literal[0] and re.fullmatch(PLAIN_DIR, value) else MASKED))
         else:
@@ -328,22 +333,25 @@ def unquoted(command, shell=None, depth=0):
 
 def moves(segment):
     """What a segment that is no switch may do: "hidden" (move the checkout to another branch, in a text no pattern
-    reads: `then git switch x`, `git co x`, `x & y`), "merges" (leave a merge waiting) or None."""
+    reads: `then git switch x`, `git co x`, `x & y`), "merges" (leave a merge waiting), "clashes" (a conflict) or None."""
     verbs = [m.end() for m in VERB.finditer(segment)]
     if BESIDE.search(segment) or re.search(GIVEN, segment) \
             or not all(STAYS.match(segment, v) for v in verbs):
         return "hidden"
-    return "merges" if any(MERGES.match(segment, v) for v in verbs) else None
+    return next((does for does, those in (("merges", MERGES), ("clashes", CLASHES))
+                 if any(those.match(segment, v) for v in verbs)), None)
 
 
 def read_switch(verb, args):
     """What `git switch|checkout|branch <args>` does to the checkout's branch, as (name, how, start point or None):
-    "new", "forced" (created or reset), "there" (it must exist), "maybe" (`git checkout <x>`: a branch, a file or a
+    "new", "kept" (`git checkout -b x`: new, in the middle of a merge too), "forced" (created or reset), "there" (it must exist), "maybe" (`git checkout <x>`: a branch, a file or a
     commit), "made" (created, not switched to), "renamed" and "renamed-new" (the start point, or the branch it is on,
     takes the name), "touched" (a tuple of names, created or deleted, "*" for any), "detached", "unread" (the text does
     not say). None: nothing."""
     if verb == "symbolic-ref" and re.fullmatch(r"(?:\s+(?:-q|--quiet|--short))*\s+[^\s-]\S*\s*", args):
         return None  # it only prints
+    if verb == "worktree" and args.split()[:1] == ["list"]:
+        return None
     if verb in ("worktree", "update-ref", "symbolic-ref"):
         return (None, "unread", None) if verb == "symbolic-ref" else (("*",), "touched", None)
     words = []
@@ -357,7 +365,7 @@ def read_switch(verb, args):
     words = words[:-1] if back else words
     create = next((w for w in words if w in CREATES), None)
     options = {w for w in words if w.startswith("-")} - (set() if verb == "branch" else NO_MATTER)
-    unsure = create == "--orphan" or "<" in args or ">" in args
+    unsure = create == "--orphan" and verb == "switch" or "<" in args or ">" in args
     if verb == "branch" and unsure:
         return None, "unread", None
     names, start = [w for w in words if not w.startswith("-")], None
@@ -383,6 +391,8 @@ def read_switch(verb, args):
         # the start point may stand before the option: `git checkout origin/main -b x`
         names, others, how = words[at + 1:], [w for w in words[:at] + words[at + 2:] if not w.startswith("-")], CREATES[create]
         start = others[0] if others else None
+        if verb == "checkout" and create == "-b" and not start:
+            how = "kept"
         if options != {create} or sum(w in CREATES for w in words) > 1 or len(others) > 1:
             return None, "unread", None
     elif options & {"--detach", "-d"}:
@@ -461,7 +471,7 @@ def landed_on(top, folder, steps, branch, until):
     def ready(ref, fresh=False):
         """Whether git lets the checkout go to that commit: no merge or rebase waits, no uncommitted file would change."""
         kept = git(top, ["rev-parse", "--absolute-git-dir"], until)
-        if merged or not kept or any(os.path.exists(os.path.join(kept, n)) for n in WAITING):
+        if merged or clashed and not fresh or not kept or any(os.path.exists(os.path.join(kept, n)) for n in WAITING):
             return False
         # `ls-files -u`: a conflict that `git stash pop` left, with no merge waiting; a plain `git switch -c` keeps it
         if not fresh and git(top, ["ls-files", "-u"], until) != "":
@@ -511,11 +521,11 @@ def landed_on(top, folder, steps, branch, until):
             landed = lands(switch, where, now)
             return landed is now and now is not None or landed is None and ready(target(switch))
         if name in heads:
-            return how not in ("new", "made", "renamed-new") and name not in taken and (
+            return how not in ("new", "kept", "made", "renamed-new") and name not in taken and (
                 how == "renamed" or ready(target(switch)))
         if how in ("there", "maybe"):
             return False  # a branch git would make from a remote's: only `&&` tells
-        if how not in ("made", "renamed", "renamed-new") and not ready(target(switch), how == "new" and not start):
+        if how not in ("kept", "made", "renamed", "renamed-new") and not ready(target(switch), how == "new" and not start):
             return False
         return bool(git(top, ["check-ref-format", "--branch", name], until)) and not any(
             h.startswith(name + "/") or name.startswith(h + "/") for h in heads)
@@ -524,7 +534,7 @@ def landed_on(top, folder, steps, branch, until):
         """Whether git refuses the switch for certain, on these refs."""
         name, how, _ = switch
         return name in heads and not touched & {name, "*"} and (
-            how in ("new", "made") or how in ("there", "maybe") and name in taken)
+            how in ("new", "kept", "made") or how in ("there", "maybe") and name in taken)
 
     tied = len(steps) - 1  # from there on, every step is done when the last one runs
     while steps[tied][0] == "&&":
@@ -532,7 +542,8 @@ def landed_on(top, folder, steps, branch, until):
     # done: whether the step before succeeded (None: the text does not say). unread: a command before may have changed a
     # ref or a file. ran: whether the step before ran. chain: whether what `&&`, `||` and `|` tie together starts for sure.
     now, done, touched, before, unread, ran, chain = branch, True, set(), None, False, True, True
-    at, merged = "HEAD", False  # the commit the checkout is on, and whether the line may have left a merge waiting
+    # the commit the checkout is on, and whether the line may have left a merge waiting, or a conflict without one
+    at, merged, clashed = "HEAD", False, False
     head = tied
     while steps[head][0] == "|":
         head -= 1
@@ -549,6 +560,7 @@ def landed_on(top, folder, steps, branch, until):
         runs = ran if joined == "|" else joined != "?" and (joined not in ("&&", "||") or done is (joined == "&&"))
         ran = False if skipped else runs or None
         merged = merged or switch in ("merges", "hidden") and not skipped
+        clashed = clashed or switch == "clashes" and not skipped
         if switch == "hidden":
             now, done, before, unread = unknown, None, None, True
         elif i > tied or i == tied and (steps[head][0] != "||" or either or runs):
@@ -559,10 +571,13 @@ def landed_on(top, folder, steps, branch, until):
             continue
         elif not here:
             if isinstance(safe, str):
-                safe = not unread and safe in heads and not touched & {safe, "*"} and mine(where)
+                name = safe.replace("refs/heads/", "", 1) if safe.startswith("refs/heads/") else safe
+                told = not unread and not touched & {name, "*"} and mine(where)
+                # without refs/heads/, a tag or a commit may answer too
+                no, safe = told and name not in heads and name != safe, told and name in heads
             else:
-                unread = unread or safe is False
-            done, before = True if safe and runs else None, None
+                no, unread = False, unread or safe is False
+            done, before = None if not runs else True if safe else False if no else None, None
         else:
             before = (lands(switch, where, now), bool(runs) or joined not in ("||", "|"))
             if certain(switch, where, now) and (runs or either):
