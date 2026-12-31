@@ -247,13 +247,19 @@ def fill_checkout(arguments, top, branch, origin):
 
 #: A literal directory: no variable, substitution, glob, quote, escape or operator.
 PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
-SEGMENTS = re.compile(r"&&|\|\||;|\||\n")
+SEGMENTS = re.compile(r"(&&|\|\||;|\||\n)")
 CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
 GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
-    r"|--paginate|-p|-P))*)\s+(commit|push)(?:\s.*)?")
-#: `git checkout <x>` alone is left out: x may be a file.
-SWITCH = re.compile(r"git\s+(?:switch(?:\s+(?:-c|-C|--create))?|checkout\s+-[bB])\s+(?!-)(" + PLAIN_DIR + r")(?:\s+[^\s-]\S*)?")
+    r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout)(\s.*)?")
+REDIRECT = re.compile(r"&?\d*>{1,2}\s*&?\S+")
+#: A quoted branch name on a `git switch` or `git checkout`: plain characters only.
+QUOTED_BRANCH = re.compile(r"(\bgit\b[^\n;&|'\"]*\s(?:switch|checkout)\s[^\n;&|'\"]*)(['\"])([\w./-]+)\2")
+#: The options of `git switch` and `git checkout` that create the branch named next (True: it must not exist yet), and
+#: those that change nothing about where the checkout lands.
+CREATES = {"-c": True, "--create": True, "-b": True, "--orphan": True, "-C": False, "--force-create": False, "-B": False}
+NO_MATTER = {"-q", "--quiet", "-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "--progress",
+             "--no-progress", "--ignore-other-worktrees"}
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
@@ -269,17 +275,59 @@ def unquoted(command):
     return QUOTED.sub("Q", command)
 
 
+def switched(args, before, retry):
+    """The branches a line may have switched its checkout to, `before` and then what `git switch|checkout <args>` names:
+    (name, "new", "there" or "sure"), the last one that can succeed being where it lands (landed_on). (None, "sure") is
+    a detached HEAD. Empty when the text does not say: the checkout's own branch is told, as without a switch.
+    `retry`: it runs only when the segment before failed, so `git switch -c b || git switch b` lands on b for sure."""
+    words = REDIRECT.sub(" ", args).split()
+    create = next((w for w in words if w in CREATES), None)
+    if create:
+        name, needs = "".join(words[words.index(create) + 1:][:1]), "new" if CREATES[create] else "sure"
+    elif "--" in words:
+        return before  # files
+    else:
+        words = [w for w in words if w not in NO_MATTER]
+        if "--detach" in words or "-d" in words:
+            return before + [(None, "sure")]
+        if len(words) > 1 and not any(w.startswith("-") for w in words):
+            return before  # files
+        name, needs = "".join(words), "there"  # `git checkout <x>`: a file, unless a branch has that name
+    if name == "Q" or name.startswith("-") or not re.fullmatch(PLAIN_DIR, name):
+        return []
+    if retry and before and before[-1][0] == name:
+        return before[:-1] + [(name, "sure")]
+    return before + [(name, needs)]
+
+
+def landed_on(top, branches, branch, until):
+    """The branch a line's commit lands on: the last of `branches` (switched) that its switch can reach, else
+    `branch`, the checkout's own: this hook runs before the line does.
+    ponytail: the refs as they are before the line, so a branch it fetches or deletes itself is not known."""
+    for name, needs in reversed(branches):
+        if needs != "sure":
+            refs = (git(top, ["for-each-ref", "--format=%(refname)", "refs/heads/" + name, "refs/remotes/*/" + name],
+                        until) or "").split("\n")
+            if needs == "new" and "refs/heads/" + name in refs:
+                continue
+            if needs == "there" and not any(re.fullmatch(r"refs/(heads|remotes/[^/]+)/" + re.escape(name), r) for r in refs):
+                continue
+        return name
+    return branch
+
+
 def classify_shell(command, base):
-    """(kind, directory, branch or None) of a shell command that commits, pushes or opens a pull request, or None.
+    """(kind, directory, branches) of a shell command that commits, pushes or opens a pull request, or None.
     Fixed anchored patterns on each segment (split on && ; || |): `git [global options, -C dir] commit|push`,
     `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
-    else `base`, each relative to the one before; a directory that is not a literal path gives None. The branch is
-    `--head`'s, or the one the line switches to there first: this hook runs before it."""
+    else `base`, each relative to the one before; a directory that is not a literal path gives None. The branches are
+    `--head`'s, or those the line switches to there first (switched)."""
     if not isinstance(command, str):
         return None
     here = base
-    switched = {}
-    for segment in SEGMENTS.split(unquoted(command)):
+    branches = {}  # by directory
+    parts = SEGMENTS.split(unquoted(QUOTED_BRANCH.sub(r"\1\3", command)))
+    for joined, segment in zip([""] + parts[1::2], parts[::2]):
         segment = segment.strip()
         m = CD.fullmatch(segment)
         if m:
@@ -288,23 +336,22 @@ def classify_shell(command, base):
         if re.fullmatch(r"cd(\s.*)?", segment):
             here = None  # a directory the hook cannot read from the text
             continue
-        m = SWITCH.fullmatch(segment)
-        if m:
-            switched[here] = m.group(1) if m.group(1) != "Q" else None
-            continue
         m = GIT_SHELL.fullmatch(segment)
         if m:
             where = here
             for d in GIT_C.findall(m.group(1)):
                 where = None if where is None else os.path.normpath(os.path.join(where, d))
-            return (m.group(2), where, switched.get(where)) if where else None
+            if m.group(2) in ("switch", "checkout"):
+                branches[where] = switched(m.group(3) or "", branches.get(where, []), joined == "||")
+                continue
+            return (m.group(2), where, branches.get(where, [])) if where else None
         m = GH_PR.fullmatch(segment)
         if m:
             head = GH_HEAD.search(m.group(1) or "")
             # `--head owner:branch` names a fork's branch: the branch is after the owner.
             value = head.group(1).rsplit(":", 1)[-1] if head else ""
-            branch = value if value and value != "Q" and ONE_TOKEN.fullmatch(value) else None
-            return ("pr", here, branch) if here else None
+            named = [(value, "sure")] if value and value != "Q" and ONE_TOKEN.fullmatch(value) else branches.get(here, [])
+            return ("pr", here, named) if here else None
     return None
 
 
@@ -312,17 +359,15 @@ def shell_checkout(arguments, found, until):
     """before_edit for a shell command: `shell` (commit, push or pr) and the checkout's root hash, branch and
     origin (DR-0038.D1), never the command. The checkout's root, or None when the directory is no checkout:
     nothing is sent."""
-    kind, folder, named = found
+    kind, folder, branches = found
     if not os.path.isdir(folder):
         return None
     checked = checkout_of(folder, until)
     if checked is None:
         return None
     top, branch, origin, _ = checked
-    fill_checkout(arguments, top, branch, origin)
+    fill_checkout(arguments, top, landed_on(top, branches, branch, until), origin)
     arguments["shell"] = kind
-    if named:
-        arguments["branch"] = named
     return top
 
 

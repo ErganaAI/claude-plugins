@@ -765,16 +765,6 @@ for name, command, cwd, kind, top, branch, origin in [
      "git@github.com:acme/work.git"),
     ("shell-commit-options", "git -c user.name=x --no-pager commit -m x", work, "commit", work, "feat/work",
      "git@github.com:acme/work.git"),
-    ("shell-commit-new-branch", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "commit", work,
-     "feat/new", "git@github.com:acme/work.git"),
-    ("shell-commit-checkout-b", "git checkout -b feat/new\ngit commit -m x", work, "commit", work, "feat/new",
-     "git@github.com:acme/work.git"),
-    ("shell-commit-switch-elsewhere", "git switch -c feat/new; git -C other commit -m x", work, "commit", other,
-     "feat/other", "https://github.com/acme/other.git"),
-    ("shell-commit-checkout-file", "git checkout app.py && git commit -m x", work, "commit", work, "feat/work",
-     "git@github.com:acme/work.git"),
-    ("shell-commit-switch-back", "git switch - && git commit -m x", work, "commit", work, "feat/work",
-     "git@github.com:acme/work.git"),
 ]:
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
@@ -788,6 +778,52 @@ for name, command, cwd, kind, top, branch, origin in [
     check(name + "-no-path", all(top not in str(v) for v in a.values()), a)
 p, c, n = shell("echo a && git commit -m 'quoted secret-word'")
 check("shell-no-command-anywhere", "secret-word" not in json.dumps(c["body"]) and "echo" not in json.dumps(c["body"]))
+# a line that switches branch first: the hook runs before it, and tells the branch the commit lands on
+subprocess.run(["git", "-C", work, "branch", "feat/there"], check=True)
+subprocess.run(["git", "-C", work, "update-ref", "refs/remotes/origin/feat/remote", "HEAD"], check=True)
+loose = repo()  # a detached HEAD
+subprocess.run(["git", "-C", loose, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"],
+               check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+subprocess.run(["git", "-C", loose, "checkout", "-q", "--detach"], check=True)
+for name, command, cwd, branch in [
+    ("new", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "feat/new"),
+    ("new-options", "git switch -q -c feat/new --no-track origin/main 2>&1 && git commit -m x", work, "feat/new"),
+    ("checkout-b", "git checkout -b feat/new\ngit commit -m x", work, "feat/new"),
+    ("quoted", "git switch -c 'feat/new' && git commit -m \"git switch 'x'; y\"", work, "feat/new"),
+    ("there", "git switch feat/there && git commit -m x", work, "feat/there"),
+    ("checkout-there", "git checkout feat/there && git commit -m x", work, "feat/there"),
+    ("remote", "git switch feat/remote && git commit -m x", work, "feat/remote"),
+    ("push", "git switch feat/there && git push", work, "feat/there"),
+    ("pr", "git switch feat/there && gh pr create --fill", work, "feat/there"),
+    # several switches: the last one that lands somewhere
+    ("several", "git switch feat/there && git pull; git switch -c feat/new && git commit -m x", work, "feat/new"),
+    ("several-back", "git switch -c feat/new; git checkout feat/there; git commit -m x", work, "feat/there"),
+    ("several-file", "git switch -c feat/new && git checkout app.py && git checkout feat/there -- a && git commit -m x", work,
+     "feat/new"),
+    ("several-unread", "git switch -c feat/new; git switch $B; git commit -m x", work, "feat/work"),
+    # a switch in another folder says nothing of this one
+    ("elsewhere", "git switch -c feat/new; git -C other commit -m x", work, "feat/other"),
+    ("elsewhere-C", "git -C other switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("elsewhere-cd", "cd other && git switch -c feat/new && cd .. && git commit -m x", work, "feat/work"),
+    ("same-C", "git -C other switch -c feat/new && git -C other commit -m x", work, "feat/new"),
+    # a switch that fails leaves the checkout where it was
+    ("fails-new", "git switch -c feat/there; git commit -m x", work, "feat/work"),
+    ("fails-missing", "git switch feat/typo; git commit -m x", work, "feat/work"),
+    ("fails-folder", "git switch feat; git commit -m x", work, "feat/work"),
+    ("fails-then-lands", "git switch -c feat/there 2>/dev/null || git switch feat/there; git commit -m x", work, "feat/there"),
+    ("lands-or-creates", "git switch feat/there || git switch -c feat/there; git commit -m x", work, "feat/there"),
+    ("forced", "git switch -C feat/there && git commit -m x", work, "feat/there"),
+    ("file", "git checkout app.py && git commit -m x", work, "feat/work"),
+    ("back", "git switch - && git commit -m x", work, "feat/work"),
+    # a detached HEAD has no branch to tell
+    ("detached", "git commit -m x", loose, None),
+    ("detached-new", "git switch -c feat/new && git commit -m x", loose, "feat/new"),
+    ("detached-fails", "git switch feat/typo; git commit -m x", loose, None),
+    ("detaches", "git switch --detach && git commit -m x", work, None),
+]:
+    p, c, n = shell(command, cwd)
+    a = c["body"]["params"]["arguments"] if c else {}
+    check("shell-switch-" + name, n == 1 and "shell" in a and a.get("branch") == branch and command not in json.dumps(c["body"]), a)
 # a PR body's text is data: an -H inside it is never read as the branch, and nothing of it is sent
 p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
 a = c["body"]["params"]["arguments"] if c else {}
