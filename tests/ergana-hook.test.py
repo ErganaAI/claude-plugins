@@ -1024,10 +1024,20 @@ for number, (name, command, branch) in enumerate([
     check("committed-" + name, told == ([(branch, ORIGIN)] if branch else []) and calls == len(told)
           and (after.returncode, after.stdout, after.stderr) == (0, "", ""), (told, calls, after))
 subprocess.run(["git", "config", "--unset", "core.logAllRefUpdates"], cwd=made, check=True)
-# an Ergana from before this field refuses the call: the person sees nothing of it
-srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid arguments"}})
-told, calls, after = own(C, 99)
-check("committed-old-server", calls == 1 and (after.returncode, after.stdout, after.stderr) == (0, "", ""), (told, after))
+# an Ergana from before "committed" refuses the call, and the person sees nothing of it; any other failure is shown
+for number, (name, answer, line) in enumerate([
+    ("old-server", (200, ok_body("Some arguments aren't valid: shell.", True), []), ""),
+    ("refused", (200, ok_body("Some arguments aren't valid: branch.", True), []), "Some arguments aren't valid: branch.\n"),
+    ("server-error", (500, b"boom", []), "Ergana › HTTP 500\n"),
+], 90):
+    srv.mcp = answer
+    told, calls, after = own(C, number)
+    check("committed-" + name, calls == 1 and (after.returncode, after.stdout, after.stderr) == (1 if line else 0, "", line),
+          (told, after))
+srv.mcp = lambda handler: time.sleep(8)
+told, calls, after = own(C, 95)
+check("committed-too-slow", (after.returncode, after.stderr) == (1, "Ergana › server too slow\n"), after)
+srv.mcp = (200, ok_body(), [("Content-Type", "application/json")])
 
 # The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.
 where = repo()

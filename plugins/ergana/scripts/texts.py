@@ -397,6 +397,10 @@ MESSAGES = {
         "en": 'one of its keys is written twice',
         "fr": 'une de ses clés est écrite deux fois',
     },
+    'hook.branch_not_read': {
+        "en": "Ergana › the commit's branch was not recorded",
+        "fr": "Ergana › la branche du commit n'a pas été enregistrée",
+    },
     'hook.redirected_request_not_followed': {
         "en": 'Ergana › redirected, request not followed',
         "fr": 'Ergana › réponse redirigée, requête non suivie',

@@ -725,20 +725,23 @@ def committed(hook, sid):
 def tell_branch(hook, top, sha):
     """Tells Ergana the branch the commit `sha` was made on (before_edit, `shell` "committed"), as git says it once the
     command ended. HEAD's reflog, read after the branch, must have that commit as its last move: a line that left the
-    branch since, a detached HEAD or no reflog tells nothing. An older Ergana refuses the call, and nobody is told."""
-    until = time.monotonic() + GIT_SECONDS
+    branch since, a detached HEAD or no reflog tells nothing. The line that says why it failed, or None: an Ergana
+    from before "committed", which refuses `shell`, is no failure."""
+    scope, until = load("ergana-hook.py"), time.monotonic() + GIT_SECONDS
     try:
-        found = load("ergana-hook.py")["checkout_of"](top, until)
-        moves = moves_of(top, "HEAD", until)
-        if not (found and found[1] and found[2] and moves and moves[0][1] == sha and moves[0][2].startswith("commit")):
-            return
+        found, moves = scope["checkout_of"](top, until), moves_of(top, "HEAD", until)
+        if found is None or moves is None:
+            return scope["say"]("hook.branch_not_read")
+        if not (found[1] and found[2] and moves and moves[0][1] == sha and moves[0][2].startswith("commit")):
+            return None
         said = {key: hook.get(key) for key in ("session_id", "cwd", "agent_type", "agent_id")}
-        subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "before_edit", "5", "shell=committed",
-                        *("%s=.%s" % (key, key) for key in ("agent_type", "agent_id", "branch", "repo"))],
-                       input=json.dumps(dict(said, branch=found[1], repo=found[2])), capture_output=True, text=True,
-                       timeout=5)
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "before_edit", "5",
+                            "shell=committed", *("%s=.%s" % (k, k) for k in ("agent_type", "agent_id", "branch", "repo"))],
+                           input=json.dumps(dict(said, branch=found[1], repo=found[2])), capture_output=True, text=True,
+                           timeout=6)
     except (OSError, ValueError, subprocess.SubprocessError):
-        pass
+        return scope["say"]("hook.branch_not_read")
+    return r.stderr.strip() if r.returncode and "aren't valid: shell." not in r.stderr else None
 
 
 def post(hook, sid):
@@ -766,8 +769,9 @@ def post(hook, sid):
         os.remove(path)
     except OSError:
         pass
-    for top, sha in commits:  # last: a slow answer costs the record nothing
-        tell_branch(hook, top, sha)
+    failures = [tell_branch(hook, top, sha) for top, sha in commits]  # last: a slow answer costs the record nothing
+    if any(failures):  # shown as the hook before the command shows its own: nothing is refused
+        sys.exit("\n".join(filter(None, failures)))
 
 
 def start(hook, sid):
