@@ -281,6 +281,7 @@ VERB = re.compile(r"(?<![\w.-])git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+(?=\S)
 STAYS = re.compile(
     r"(?:add|commit|push|pull|fetch|merge|cherry-pick|revert|status|log|diff|show|blame|grep|describe|rm|mv|restore|reset"
     r"|clean|apply|config|tag|remote|rev-parse|rev-list|show-ref|for-each-ref|cat-file|ls-files|merge-base"
+    r"|submodule|lfs|check-ignore|update-index"
     r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
     r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
 #: What may switch without a git command of the segment saying so: `gh`, or a text given to a shell.
@@ -486,7 +487,8 @@ def landed_on(top, folder, steps, branch, until):
             return True
         staged = git(top, ["diff-index", "--cached", "--name-only", "-z", "HEAD", "--"], until)
         changes = git(top, ["diff-tree", "-r", "-z", "HEAD", ref, "--"], until)
-        if unread or staged is None or changes is None:
+        # `ls-files -u`: a conflict that `git stash pop` left, with no merge waiting
+        if unread or staged is None or changes is None or git(top, ["ls-files", "-u"], until) != "":
             return False
         changes = changes.split("\0")
         blobs = {path: how.split()[2] for how, path in zip(changes[::2], changes[1::2])}

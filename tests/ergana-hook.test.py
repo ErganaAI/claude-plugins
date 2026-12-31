@@ -913,6 +913,9 @@ for name, command, cwd, branch in [
     ("track-forced", "git switch -f --track origin/feat/remote && git commit -m x", work, "feat/remote"),
     ("no-track", "git switch -c feat/new --no-track origin/feat/remote\ngit commit -m x", work, "feat/new"),
     ("am-waits", "git am fix.patch; git switch -c feat/new; git add -A; git commit -m x", work, "feat/work"),
+    ("submodule", "git switch -c feat/new && git submodule update --init && git add -A && git commit -m x", work, "feat/new"),
+    ("submodule-moves", "git switch -c feat/new && git submodule foreach git checkout main && git commit -m x", work, "feat/work"),
+    ("lfs", "git switch -c feat/new && git lfs track a && git commit -m x", work, "feat/new"),
     ("options-apart", "git switch -f -m -C feat/passed; git commit -m x", work, "feat/work"),
     ("options-tied", "git switch -f -C feat/passed && git commit -m x", work, "feat/passed"),
     ("creates-twice", "git switch -C feat/passed -c main; git commit -m x", work, "feat/work"),
@@ -1036,16 +1039,24 @@ os.utime(os.path.join(work, "app.py"), (1, 1))
 p, c, n = shell("git switch feat/there; git commit -m x")
 check("shell-switch-starts-nothing", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/there"
       and not os.path.exists(started), c)
-# nor is an object that is not there fetched, by a program that the checkout names
 def plumb(*args, given=""):
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     return subprocess.run(["git", "-C", work, *args], input=given, capture_output=True, text=True, check=True, env=env).stdout.strip()
 
 
+# nor is an object that is not there fetched, by a program that the checkout names
 tree = plumb("mktree", given="100644 blob %s\tfar.txt\n" % plumb("hash-object", "-w", "--stdin", given="far"))
 plumb("branch", "feat/far", plumb("commit-tree", tree, "-m", "far"))
 p, c, n = shell("git switch feat/far; git commit -m x")
 check("shell-switch-other-tree", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/far", c)
+# a conflict with no merge waiting (`git stash pop`), in a file that both branches hold alike: git refuses the switch
+stages = "".join("100644 %s %d\tclash.txt\n" % (plumb("hash-object", "-w", "--stdin", given=str(n)), n) for n in (1, 2, 3))
+plumb("update-index", "--index-info", given=stages)
+for name, command, branch in (("clash", "git switch feat/far; git commit -am x", "feat/work"),
+                              ("clash-new", "git switch -c feat/new; git commit -am x", "feat/new")):
+    p, c, n = shell(command)
+    check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
+plumb("update-index", "--force-remove", "clash.txt")
 lacks = {"extensions.partialclone": "origin", "remote.origin.promisor": "true", "core.sshCommand": "touch %s; false" % started}
 for key, value in lacks.items():
     subprocess.run(["git", "-C", work, "config", key, value], check=True)
