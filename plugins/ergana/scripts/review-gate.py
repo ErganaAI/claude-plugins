@@ -44,7 +44,7 @@ PICKAXE = re.compile(r"-[SG].*", re.S)
 #: `git grep`'s options, a list of its own: -O runs a program, -f reads a file, --no-index and --untracked leave the commits.
 #: Those of one letter may be joined, as everyone types them; the last one of a word may take the next word.
 SEARCH_FLAG = re.compile(
-    r"-(?!h$)[EFGPWchilnoprvw]+|-[EFGPWchilnoprvw]*[ABCm]\d+|-\d+|--(?:after-context|before-context|context|max-count)=\d+|"
+    r"-[EFGPWchilnoprvw]+|-[EFGPWchilnoprvw]*[ABCm]\d+|-\d+|--(?:after-context|before-context|context|max-count)=\d+|"
     r"--(?:all-match|and|basic-regexp|cached|count|extended-regexp|files-with-matches|fixed-strings|function-context|"
     r"ignore-case|invert-match|line-number|no-color|not|only-matching|or|perl-regexp|show-function|word-regexp)"
 )

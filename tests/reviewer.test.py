@@ -872,6 +872,8 @@ for command, want in (
     ("git grep -n -A 1 'def pay'", "app/pay.py:1:def pay():\napp/pay.py-2-    return charge('/api/pay')  # $5!\n"),
     ("git grep -nB1 'return 1' -- app", "app/pay.py-5-def refund():\napp/pay.py:6:    return 1\n"),
     ("git grep --line-number --context=0 refund --", "app/pay.py:5:def refund():\n"),
+    ("git grep -h refund -- app", "def refund():\n"),
+    ("git grep -n -h refund", "5:def refund():\n"),
     ("git grep -n --cached refund", "app/pay.py:5:def refund():\n"),
     ("git grep -n Pay -- 'docs/a b.md'", "docs/a b.md:1:Pay here\n"),
     ("git grep -ni 'écrit'", "accent.txt:1:Écrit ici\n"),
