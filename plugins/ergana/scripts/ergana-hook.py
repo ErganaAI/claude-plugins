@@ -723,6 +723,8 @@ def main():
                            text=True, timeout=max(deadline - time.monotonic(), 0.1))
         headers = json.loads(r.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
+        if arguments.get("shell") == "committed":  # own-work.py: the commit is made, and nothing else would say it
+            fail(say("hook.branch_not_read"))
         return 0
     if not isinstance(headers, dict) or not isinstance(headers.get("Authorization"), str):
         return 0  # no workspace: nothing is sent

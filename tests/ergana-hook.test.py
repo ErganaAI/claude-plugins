@@ -1034,6 +1034,22 @@ for number, (name, answer, line) in enumerate([
     told, calls, after = own(C, number)
     check("committed-" + name, calls == 1 and (after.returncode, after.stdout, after.stderr) == (1 if line else 0, "", line),
           (told, after))
+store(srv.origin, access="OLD", expires_in=-10)
+srv.renew_delay = 6
+told, calls, after = own(C, 94)
+check("committed-slow-sign-in", calls == 0 and (after.returncode, after.stderr)
+      == (1, "Ergana › the commit's branch was not recorded\n"), (told, after))
+srv.renew_delay = 0
+store(srv.origin)
+# a repository of another workspace: its branch and address never go with this session's token
+srv.mcp = (200, ok_body(), [])
+for number, workspace in enumerate(("acme", "other"), 96):
+    beside = repo(workspace)
+    subprocess.run(GIT_C + "commit -q --allow-empty -m a && git remote add origin " + ORIGIN, shell=True, cwd=beside,
+                   check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+    told, calls, after = own("cd '%s' && " % beside + C, number)
+    check("committed-beside-" + workspace, told == [("main", ORIGIN)] * (workspace == "acme") and calls == len(told)
+          and (after.returncode, after.stderr) == (0, ""), (told, calls, after))
 srv.mcp = lambda handler: time.sleep(8)
 told, calls, after = own(C, 95)
 check("committed-too-slow", (after.returncode, after.stderr) == (1, "Ergana › server too slow\n"), after)
