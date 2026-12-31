@@ -238,7 +238,7 @@
             "type": "command",
             "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/own-work.py post",
             "async": true,
-            "timeout": 10
+            "timeout": 60
           }
         ]
       },
@@ -322,7 +322,7 @@
             "type": "command",
             "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/scripts/own-work.py post",
             "async": true,
-            "timeout": 10
+            "timeout": 60
           }
         ]
       },
