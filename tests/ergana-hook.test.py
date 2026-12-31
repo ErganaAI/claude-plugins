@@ -920,6 +920,16 @@ for name, command, cwd, branch in [
     ("nested-deep", 'V=$(echo $(echo $(echo $(echo $(git switch x))))); git switch -c feat/new; git commit -m x', work, "feat/work"),
     ("brace-hash", "echo ${T% #*} && git switch -c feat/new && git commit -m x", work, "feat/new"),
     ("no-break-space", "echo a\u00a0# && git switch -c feat/new && git commit -m x", work, "feat/new"),
+    ("brace-quotes", 'echo "${MSG:-"Fix #12"}" && git switch -c feat/new && git commit -m x', work, "feat/new"),
+    ("device-fails", "git switch -C feat/there > /dev/missing/log; git commit -m x", work, "feat/work"),
+    ("shell-option-value", 'git switch -C feat/there && bash -euo pipefail -c "git switch feat/work" && git commit -m x', work, "feat/work"),
+    ("setting-refused", "git -c core.abbrev=1 switch -C feat/there; git commit -m x", work, "feat/work"),
+    ("setting", "git -c core.abbrev=9 switch -c feat/new && git commit -m x", work, "feat/new"),
+    ("repeat", "repeat 0\ndo\ngit switch -C feat/there\ndone\ngit commit -m x", work, "feat/work"),
+    ("start-first", "git checkout HEAD -b feat/new && git commit -m x", work, "feat/new"),
+    ("start-first-typo", "git checkout origin/typo -b feat/new; git commit -m x", work, "feat/work"),
+    ("track-remotes", "git checkout -t remotes/origin/feat/remote && git commit -m x", work, "feat/remote"),
+    ("stays-more", "git switch -c feat/new && git ls-tree HEAD && git commit -m x", work, "feat/new"),
     ("read-fails", "git switch -C feat/there < missing; git commit -m x", work, "feat/work"),
     ("submodule", "git switch -c feat/new && git submodule update --init && git add -A && git commit -m x", work, "feat/new"),
     ("submodule-moves", "git switch -c feat/new && git submodule foreach git checkout main && git commit -m x", work, "feat/work"),
@@ -1061,10 +1071,15 @@ check("shell-switch-other-tree", n == 1 and c["body"]["params"]["arguments"].get
 stages = "".join("100644 %s %d\tclash.txt\n" % (plumb("hash-object", "-w", "--stdin", given=str(n)), n) for n in (1, 2, 3))
 plumb("update-index", "--index-info", given=stages)
 for name, command, branch in (("clash", "git switch feat/far; git commit -am x", "feat/work"),
+                              ("clash-forced", "git switch -C feat/new; git commit -am x", "feat/work"),
                               ("clash-new", "git switch -c feat/new; git commit -am x", "feat/new")):
     p, c, n = shell(command)
     check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
 plumb("update-index", "--force-remove", "clash.txt")
+os.chmod(os.path.join(work, "app.py"), 0o755)
+p, c, n = shell("git switch feat/far; git commit -m x")
+check("shell-switch-mode", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work", c)
+os.chmod(os.path.join(work, "app.py"), 0o644)
 lacks = {"extensions.partialclone": "origin", "remote.origin.promisor": "true", "core.sshCommand": "touch %s; false" % started}
 for key, value in lacks.items():
     subprocess.run(["git", "-C", work, "config", key, value], check=True)
@@ -1081,7 +1096,7 @@ for key in own:
 os.remove(attributes)
 # a long line is read at once: no pattern goes over it again and again
 for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000),
-                      ("shells", "git switch x; " + "sh " * 15000)):
+                      ("shells", "git switch x; " + "sh " * 15000), ("dash-shells", "echo sh " + "-sh " * 40000)):
     began = time.monotonic()
     p, c, n = shell(command + "\ngit commit -m x")
     check("shell-long-" + name, n == 1 and time.monotonic() - began < 10, time.monotonic() - began)

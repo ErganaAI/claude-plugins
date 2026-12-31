@@ -264,7 +264,7 @@ EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--ver
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
 WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
-BLOCK = re.compile(r".*(?:\(|(?<!\S)(?:\{|if|for|while|until|case|select|function)(?!\S))")
+BLOCK = re.compile(r".*(?:\(|(?<!\S)(?:\{|if|for|foreach|repeat|while|until|case|select|function)(?!\S))")
 #: A change of folder the hook does not follow.
 MOVES = re.compile(r"(?:pushd|popd)(?!\S)|.*[\s({`](?:cd|pushd|popd)(?!\S)")
 #: Every git command of a segment, and those that leave the checkout on its branch: any other may move it ("hidden").
@@ -272,11 +272,11 @@ VERB = re.compile(r"(?<![\w.-])git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+(?=\S)
 STAYS = re.compile(
     r"(?:add|commit|push|pull|fetch|merge|cherry-pick|revert|status|log|diff|show|blame|grep|describe|rm|mv|restore|reset"
     r"|clean|apply|config|tag|remote|rev-parse|rev-list|show-ref|for-each-ref|cat-file|ls-files|merge-base"
-    r"|submodule|lfs|check-ignore|update-index"
+    r"|submodule|lfs|check-ignore|update-index|diff-index|ls-tree|shortlog|notes|hash-object"
     r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
     r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
 #: What may switch without a git command of the segment saying so: `gh`, or a text given to a shell.
-GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|\b(?:ba|z|da|k)?sh(?:\s+-[\w-]+)*\s+-\w*c\s"
+GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|(?<![\w-])(?:ba|z|da|k)?sh(?:\s+-\w*o\s+\w+|\s+-[\w-]+)*\s+-\w*c\s"
 #: What a single `&` starts goes on beside the rest of the line.
 BESIDE = re.compile(r"(?<!&)&(?!&)")
 #: Those that may leave a merge waiting, on which git refuses to switch.
@@ -291,12 +291,14 @@ NO_MATTER = {"-q", "--quiet", "--progress", "--no-progress"}
 MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track"}
 #: What read_switch says of a switch that lands on the branch it names, whichever the checkout was on.
 LANDS = {"new", "forced", "there", "maybe"}
+#: A remote's branch, and the name git gives the local one.
+TRACKED = re.compile(r"(?:(?:refs/)?remotes/)?[^/]+/(.+)")
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
 #: What stands for a word that is no plain name: no branch the hook sends holds it.
 MASKED = "\x02"
-#: What stands for a redirection to /dev/: it cannot fail.
+#: What stands for a redirection to /dev/null: it cannot fail.
 SILENT = " > /dev/null"
 
 
@@ -318,7 +320,7 @@ def unquoted(command, shell=None, depth=0):
         elif kind == "word":
             out.append(" " + (value if value == "{" or literal[0] and re.fullmatch(PLAIN_DIR, value) else MASKED))
         else:
-            out.append({"write": " > " + MASKED, "read": " < " + MASKED, "silent": SILENT}[kind])
+            out.append(SILENT if value == "/dev/null" else (" < " if kind == "read" else " > ") + MASKED)
     return "".join(out)
 
 
@@ -373,16 +375,18 @@ def read_switch(verb, args):
     elif create in (("-b", "-B") if verb == "switch" else ("-c", "-C", "--create", "--force-create")):
         return None, "unread", None  # the other command's option
     elif create:
-        names, how = words[words.index(create) + 1:], CREATES[create]
-        start = next((w for w in names[1:] if not w.startswith("-")), None)
-        if options != {create} or sum(w in CREATES for w in words) > 1 or len([w for w in names if w[0] != "-"]) > 2:
+        at = words.index(create)
+        # the start point may stand before the option: `git checkout origin/main -b x`
+        names, others, how = words[at + 1:], [w for w in words[:at] + words[at + 2:] if w[0] != "-"], CREATES[create]
+        start = others[0] if others else None
+        if options != {create} or sum(w in CREATES for w in words) > 1 or len(others) > 1:
             return None, "unread", None
     elif options & {"--detach", "-d"}:
         return None, "detached", MASKED if unsure else names[0] if names else None
     elif verb == "checkout" and (options & FILES or len(names) > 1 and not options):
         return None
-    elif options and options <= {"-t", "--track"} and len(names) == 1 and "/" in names[0]:
-        names, how, start = [names[0].split("/", 1)[1]], "new", names[0]
+    elif options and options <= {"-t", "--track"} and len(names) == 1 and TRACKED.fullmatch(names[0]):
+        names, how, start = [TRACKED.fullmatch(names[0]).group(1)], "new", names[0]
     elif options or len(names) != 1:
         return None, "unread", None
     else:
@@ -430,8 +434,8 @@ def landed_on(top, folder, steps, branch, until):
             return heads.get(start, start) if start else at
         return heads.get(name) or name
 
-    def unchanged(path, blob):
-        """Whether the file is still that blob, all zeros for no file. The hook reads it itself: git would run the programs that
+    def unchanged(path, mode, blob):
+        """Whether the file is still that blob, all zeros for no file, with that mode. The hook reads it itself: git would run the programs that
         the checkout's own configuration names (a filter, a file watcher)."""
         path = os.path.join(top, path)
         if not blob.strip("0"):
@@ -441,6 +445,7 @@ def landed_on(top, folder, steps, branch, until):
             return there != path and os.path.isdir(there)
         try:
             if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 10 ** 7 \
+                    or bool(os.stat(path).st_mode & 0o100) != mode.endswith("755") \
                     or time.monotonic() > until:
                 return False
             with open(path, "rb") as f:
@@ -449,23 +454,25 @@ def landed_on(top, folder, steps, branch, until):
             return False
         return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == blob
 
-    def ready(ref):
+    def ready(ref, fresh=False):
         """Whether git lets the checkout go to that commit: no merge or rebase waits, no uncommitted file would change."""
         kept = git(top, ["rev-parse", "--absolute-git-dir"], until)
         if merged or not kept or any(os.path.exists(os.path.join(kept, n)) for n in WAITING):
+            return False
+        # `ls-files -u`: a conflict that `git stash pop` left, with no merge waiting; a plain `git switch -c` keeps it
+        if not fresh and git(top, ["ls-files", "-u"], until) != "":
             return False
         if ref == at:
             return True
         staged = git(top, ["diff-index", "--cached", "--name-only", "-z", "HEAD", "--"], until)
         changes = git(top, ["diff-tree", "-r", "-z", "HEAD", ref, "--"], until)
-        # `ls-files -u`: a conflict that `git stash pop` left, with no merge waiting
-        if unread or staged is None or changes is None or git(top, ["ls-files", "-u"], until) != "":
+        if unread or staged is None or changes is None:
             return False
         changes = changes.split("\0")
-        blobs = {path: how.split()[2] for how, path in zip(changes[::2], changes[1::2])}
+        blobs = {path: how.split()[:3:2] for how, path in zip(changes[::2], changes[1::2])}
         # ponytail: 2,000 files at most, past which only `&&` tells
         return len(blobs) <= 2000 and not blobs.keys() & set(staged.split("\0")) and all(
-            unchanged(path, blob) for path, blob in blobs.items())
+            unchanged(path, mode[1:], blob) for path, (mode, blob) in blobs.items())
 
     def lands(switch, where, now):
         """The branch the checkout is on once the switch is done."""
@@ -504,7 +511,7 @@ def landed_on(top, folder, steps, branch, until):
                 how == "renamed" or ready(target(switch)))
         if how in ("there", "maybe"):
             return False  # a branch git would make from a remote's: only `&&` tells
-        if how not in ("made", "renamed", "renamed-new") and not ready(target(switch)):
+        if how not in ("made", "renamed", "renamed-new") and not ready(target(switch), how == "new" and not start):
             return False
         return bool(git(top, ["check-ref-format", "--branch", name], until)) and not any(
             h.startswith(name + "/") or name.startswith(h + "/") for h in heads)
@@ -612,7 +619,9 @@ def classify_shell(command, base):
             for d in GIT_C.findall(m.group(1)):
                 where = None if where is None else os.path.normpath(os.path.join(where, d))
             if m.group(2) not in ("commit", "push"):
-                steps[-1] = (joined, where, None, "hidden" if lost or BESIDE.search(segment) else read_switch(m.group(2), m.group(3) or ""))
+                # a setting git refuses (`-c core.abbrev=1`) stops the switch, as a file the shell cannot open does
+                args = (m.group(3) or "") + (" > " + MASKED if re.search(r"\s-c\s", m.group(1)) else "")
+                steps[-1] = (joined, where, None, "hidden" if lost or BESIDE.search(segment) else read_switch(m.group(2), args))
                 continue
             steps[-1] = (joined, where, None, None)
             return (m.group(2), where, steps) if where else None

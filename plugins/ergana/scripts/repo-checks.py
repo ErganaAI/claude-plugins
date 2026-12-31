@@ -588,8 +588,8 @@ def braces(word, live, depth=0):
     return [word]
 
 
-#: A `${...}` that holds no quote and no command.
-BRACED = re.compile(r"\$\{(?:[^{}()'\"`\\]|\$\{[^{}()'\"`\\]*\})*\}")
+#: A `${...}` that holds no command: its quoted texts, spaces and `#` are the word's.
+BRACED = re.compile(r"\$\{(?:[^{}()'\"`\\]|\"[^{}()\"`\\]*\"|\$\{[^{}()'\"`\\]*\})*\}")
 
 
 def tokens(text):
@@ -649,6 +649,10 @@ def tokens(text):
             out.append(("inner", held))
             add(text[i:stop + 1])
             literal, known, i = False, False, stop
+        elif text.startswith("${", i) and BRACED.match(text, i):
+            value = BRACED.match(text, i).group()
+            add(value)
+            literal, known, i = False, False, i + len(value) - 1
         elif quote:
             if c == '"':
                 quote = ""
@@ -658,10 +662,6 @@ def tokens(text):
         elif text.startswith("$'", i):
             value, i = ansi(text, i + 2)
             add(value)
-        elif text.startswith("${", i) and BRACED.match(text, i):  # its spaces and its `#` are the word's
-            value = BRACED.match(text, i).group()
-            add(value)
-            literal, known, i = False, False, i + len(value) - 1
         elif text.startswith('$"', i):
             quote, word, i = '"', word or [], i + 1
         elif c in "'\"":
