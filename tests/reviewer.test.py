@@ -843,7 +843,7 @@ for tool in ("Write", "Edit", "Read"):
 repo = repository(**{"app/old.py": "def gone():\n    return token\n"})
 os.remove(os.path.join(repo, "app/old.py"))
 commit(repo, **{"app/pay.py": "def pay():\n    return charge('/api/pay')  # $5!\n\n\ndef refund():\n    return 1\n",
-                "app/ui.js": "pay()\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"), "wide.txt": "wide " * 2_000 + "\n",
+                "app/ui.js": "pay()\nsay(\"later\")\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"), "wide.txt": "wide " * 2_000 + "\n",
                 "many.txt": "many lines of it\n" * 5_000, **{f"names/{n:04}-{'n' * 60}.txt": "" for n in range(600)}})
 os.symlink("app", os.path.join(repo, "inner"))
 os.symlink(home, os.path.join(repo, "outer"))
@@ -869,6 +869,8 @@ for command, want in (
     ("git grep -lF '/api/pay'", "app/pay.py\n"),
     ("git grep -nF -e '../x' -e '$5!'", "app/pay.py:2:    return charge('/api/pay')  # $5!\n"),
     ("git grep -n 'pay():$' app/pay.py", "app/pay.py:1:def pay():\n"),
+    ('git grep -n "\\"later\\"" app', 'app/ui.js:2:say("later")\n'),
+    ('git grep -nE "say\\(\\"(later|now)\\"\\)" -- "app/*.js"', 'app/ui.js:2:say("later")\n'),
     ("git grep -n -A 1 'def pay'", "app/pay.py:1:def pay():\napp/pay.py-2-    return charge('/api/pay')  # $5!\n"),
     ("git grep -nB1 'return 1' -- app", "app/pay.py-5-def refund():\napp/pay.py:6:    return 1\n"),
     ("git grep --line-number --context=0 refund --", "app/pay.py:5:def refund():\n"),
@@ -902,6 +904,8 @@ for command in ("git grep -O pay", "git grep -Ovi pay", "git grep -nO pay", "git
                 "git grep --no-exclude-standard pay", "git grep --threads=99 pay", "git grep --help", "git grep -h", "git grep",
                 "git grep -n", "git grep -e", "git grep -A", "git grep -A x pay", "git grep -n pay -n", "git grep pay -- -O",
                 "git grep pay | tee x", "git grep pay > x", "git grep pay; rm a.py", "git grep pay && rm a.py", "git grep $(rm a.py)",
+                'git grep "a\\" $(rm a.py) \\"b"', 'git grep "a\\"" $(rm a.py)', 'git grep "a\\\\" ; rm a.py ; "b"', 'git grep "a\\"; rm a.py',
+                'git grep \\"a\\"', 'git grep "a\\"" | tee x', 'git grep "\\$HOME"', 'git grep "\\`id\\`"',
                 'git grep "$(rm a.py)"', 'git grep "`rm a.py`"', "git grep pay\nrm a.py", "git grep pay *", "git grep {-O,pay}",
                 "git grep pay /etc", "git grep pay -- /etc", "git grep pay -- ../data", "git grep pay -- app/../../data", "git grep pay -- ~/x",
                 "git grep pay -- outer", "git grep pay -- outer/secret.txt", "git grep pay -- outer/", "git grep pay -- inner/pay.py",
