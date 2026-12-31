@@ -489,6 +489,8 @@ for sid, background, before in (("h3", False, ""), ("h4", True, ""), ("h7", True
 
 # The same, then a pull that moves main: its entries alone cannot tell the commit, whose dates are from before.
 home, away = home_of("h8")
+git(seed, "fetch", "-q", "origin")
+git(seed, "reset", "-q", "--hard", "origin/main")
 with open(os.path.join(seed, "landed.txt"), "a") as f:
     f.write("x\n")
 git(seed, "add", "landed.txt")
