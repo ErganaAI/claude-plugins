@@ -839,6 +839,101 @@ for tool in ("Write", "Edit", "Read"):
     check(f"nobody-else-opens-the-handed-code-{tool}", gate(tool, {"file_path": handed}, agent=None, kind=None) == "deny")
     check(f"another-part-file-is-left-alone-{tool}", gate(tool, {"file_path": os.path.join(repo, "part-1.md")}, agent=None, kind=None) is None)
 
+# A search of the code, for a session with no Grep tool: git's own, on the version under review.
+repo = repository(**{"app/old.py": "def gone():\n    return token\n"})
+os.remove(os.path.join(repo, "app/old.py"))
+commit(repo, **{"app/pay.py": "def pay():\n    return charge('/api/pay')  # $5!\n\n\ndef refund():\n    return 1\n",
+                "app/ui.js": "pay()\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"), "wide.txt": "wide " * 2_000 + "\n",
+                "many.txt": "many lines of it\n" * 5_000, **{f"names/{n:04}-{'n' * 60}.txt": "" for n in range(600)}})
+os.symlink("app", os.path.join(repo, "inner"))
+os.symlink(home, os.path.join(repo, "outer"))
+git(repo, "add", "-A")
+git(repo, "commit", "-qm", "links")
+begin(repo, agent="G1")
+
+
+def searched(command, **more):
+    """What the Reviewer reads of the command, run as Claude Code runs it; None when it is refused."""
+    if gate("Bash", {"command": command}, **more) != "allow":
+        return None
+    return subprocess.run(["sh", "-c", commands[command]], cwd=repo, env=env, capture_output=True).stdout.decode("utf-8", "replace")
+
+
+base = git(repo, "rev-parse", "main")
+for command, want in (
+    ("git grep -n 'def pay'", "app/pay.py:1:def pay():\n"),
+    ("git grep -n -e 'def pay' -e 'def refund' -- app", "app/pay.py:1:def pay():\napp/pay.py:5:def refund():\n"),
+    ("git grep -nE 'def (pay|refund)' -- 'app/*.py'", "app/pay.py:1:def pay():\napp/pay.py:5:def refund():\n"),
+    ('git grep -n "def pay\\|def refund" app', "app/pay.py:1:def pay():\napp/pay.py:5:def refund():\n"),
+    ("git grep -rniw pay -- app docs ':!app/pay.py'", "app/ui.js:1:pay()\ndocs/a b.md:1:Pay here\n"),
+    ("git grep -lF '/api/pay'", "app/pay.py\n"),
+    ("git grep -nF -e '../x' -e '$5!'", "app/pay.py:2:    return charge('/api/pay')  # $5!\n"),
+    ("git grep -n 'pay():$' app/pay.py", "app/pay.py:1:def pay():\n"),
+    ("git grep -n -A 1 'def pay'", "app/pay.py:1:def pay():\napp/pay.py-2-    return charge('/api/pay')  # $5!\n"),
+    ("git grep -nB1 'return 1' -- app", "app/pay.py-5-def refund():\napp/pay.py:6:    return 1\n"),
+    ("git grep --line-number --context=0 refund --", "app/pay.py:5:def refund():\n"),
+    ("git grep -h refund -- app", "def refund():\n"),
+    ("git grep -n -h refund", "5:def refund():\n"),
+    ("git grep -n --cached refund", "app/pay.py:5:def refund():\n"),
+    ("git grep -n Pay -- 'docs/a b.md'", "docs/a b.md:1:Pay here\n"),
+    ("git grep -ni 'écrit'", "accent.txt:1:Écrit ici\n"),
+    ("git grep -n '^.crit'", "accent.txt:1:Écrit ici\n"),
+    ("git grep -n latin", "latin.txt:1:caf\ufffd latin\n"),
+    ("git grep -n token main -- app", "main:app/old.py:2:    return token\n"),
+    (f"git grep -n token {base}", f"{base}:app/old.py:2:    return token\n"),
+    ("git grep -n token HEAD app", "Nothing found.\n"),
+    ("git grep -n token", "Nothing found.\n"),
+    ("git ls-files '*pay*'", "app/pay.py\n"),
+    ("git ls-files -z -- 'app/*'", "app/pay.py\napp/ui.js\n"),
+    ("git ls-files '*absent*'", "Nothing found.\n"),
+):
+    check(f"found: {command}", searched(command) == want, searched(command))
+check("found-from-another-folder", searched(f"git -C {repo} grep -n refund", cwd=other) == "app/pay.py:5:def refund():\n")
+check("an-error-of-git-is-said", "nowhere" in (searched("git grep -n pay nowhere") or ""))
+for command in ("git grep -n many", "git ls-files names"):
+    found = searched(command) or ""
+    check(f"cut-short-and-said: {command}", 10_000 < len(found) < 21_000 and "Cut here" in found.splitlines()[-1], found[-300:])
+found = searched("git grep -n wide") or ""
+check("a-long-line-is-cut", found.startswith("wide.txt:1:wide") and len(found) < 700 and "line cut" in found, found[-300:])
+for command in ("git grep -O pay", "git grep -Ovi pay", "git grep -nO pay", "git grep pay -O", "git grep --open-files-in-pager pay",
+                "git grep --open-files-in-pager=vi pay", "git grep --open pay", "git grep -f outer/secret.txt", "git grep -fnotes",
+                "git grep -nf notes", "git grep --file=notes", "git grep --no-index pay", "git grep --no-ind pay",
+                "git grep --ext-grep pay", "git grep --textconv pay", "git grep --recurse-submodules pay", "git grep --untracked pay",
+                "git grep --no-exclude-standard pay", "git grep --threads=99 pay", "git grep --help", "git grep -h", "git grep",
+                "git grep -n", "git grep -e", "git grep -A", "git grep -A x pay", "git grep -n pay -n", "git grep pay -- -O",
+                "git grep pay | tee x", "git grep pay > x", "git grep pay; rm a.py", "git grep pay && rm a.py", "git grep $(rm a.py)",
+                'git grep "$(rm a.py)"', 'git grep "`rm a.py`"', "git grep pay\nrm a.py", "git grep pay *", "git grep {-O,pay}",
+                "git grep pay /etc", "git grep pay -- /etc", "git grep pay -- ../data", "git grep pay -- app/../../data", "git grep pay -- ~/x",
+                "git grep pay -- outer", "git grep pay -- outer/secret.txt", "git grep pay -- outer/", "git grep pay -- inner/pay.py",
+                "git grep pay -- ':!../x'", "git grep pay -- ':(top)app'", "git grep pay -- ':/app'", "git grep pay -- ':(attr:x)'",
+                "git -c grep.fallbackToNoIndex=true grep pay", "git --git-dir=/x grep pay", "GIT_PAGER=x git grep pay",
+                "git -C /etc grep pay", "grep -rn pay .", "rg pay", "find . -name x", "git diff 'a\\b'", "git log --grep='a$'", "git diff HEAD 'grep' 'a\\b'"):
+    check(f"may not: {command}", gate("Bash", {"command": command}) == "deny")
+# A refusal says a search that works, from where the Reviewer is.
+for cwd in (repo, other):
+    said_ = said(["sh", os.path.join(SCRIPTS, "review-gate.sh")],
+                 hook_input(cwd, "Bash", {"command": "grep -rn pay app"}, agent="G1")).get("permissionDecisionReason", "")
+    forms = re.findall(r"`(git [^`]*(?:grep|ls-files) [^`]*)`", said_)
+    check("a-refused-search-says-the-form-that-works", len(forms) == 2 and all(searched(each, cwd=cwd) for each in forms), said_)
+# Neither what is written after the review began, nor what the repository's configuration or another agent's names, counts.
+write(repo, "app/pay.py", "def later():\n    return refund\n")
+write(repo, "app/new.py", "refund\n")
+write(repo, ".gitattributes", "*.py -diff -text binary\n")
+git(repo, "add", "-A")
+for committed in (False, True):
+    if committed:
+        git(repo, "commit", "-qm", "later")
+    for command, want in (("git grep -n refund", "app/pay.py:5:def refund():\n"), ("git grep -n refund HEAD", "HEAD:app/pay.py:5:def refund():\n"),
+                          ("git grep -n refund work", "work:app/pay.py:5:def refund():\n"), ("git ls-files '*new*'", "Nothing found.\n")):
+        check(f"the-version-under-review-{'committed' if committed else 'staged'}: {command}", searched(command) == want, searched(command))
+write(repo, ".git/info/attributes", "*.py diff=x\n")
+for key, value in (("diff.x.textconv", program), ("core.pager", program), ("pager.grep", program), ("core.fsmonitor", program),
+                   ("grep.fallbackToNoIndex", "true"), ("alias.grep", f"!{program}"), ("submodule.recurse", "true")):
+    git(repo, "config", key, value)
+    found = searched("git grep -n refund")
+    git(repo, "config", "--unset", key)
+    check(f"no-program-of-{key}-runs: git grep", found == "app/pay.py:5:def refund():\n" and not os.path.exists(ran), found)
+
 # What a clone holds only in part: fetched at once for the review, said for the rest.
 full = repository(**{f"f{n}.py": f"v = {n}\n" for n in range(12)})
 commit(full, **{f"f{n}.py": f"w = {n}\n" for n in range(12)})
