@@ -256,30 +256,42 @@ CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
 GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch|worktree|update-ref|symbolic-ref)(\s.*)?")
+#: The redirections that cannot fail.
+NO_FILE = re.compile(r"(?:\d|&)?>{1,2}\s*(?:/dev/null|&\d)(?!\S)")
 REDIRECT = re.compile(r"(?:(?<!\d)\d+|&)?>{1,2}\s*&?\S+")
 #: The commands taken to succeed: a switch that `&&` ties to any other may not run (landed_on).
-SURE = re.compile(r"(?:|(?::|true|echo)(?:\s[^<>]*)?)")
+SURE = re.compile(r"(?:|(?::|true|echo)(?:\s[^<>&]*)?)")
 #: A line's own question whether a branch is there, which the refs answer.
-EXISTS = re.compile(r"git\s+(?=(?:\S+\s+)+?--verify\s)(?:rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+\x01?(?:refs/heads/)?"
+EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+\x01?(?:refs/heads/)?"
                     r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+\x01?refs/heads/)(" + PLAIN_DIR +
                     r")(?:\s*[&\d]?>{1,2}\s*(?:/dev/null|&\d))*")
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
 WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
-BLOCK = re.compile(r"(?:if|for|while|until|case|select|function)\s|.*[({]")
+BLOCK = re.compile(r"(?:if|for|while|until|case|select|function)(?!\S)|.*[({]")
 #: A value inside a word, closed: no block.
 VALUE = re.compile(r"\$\([^(){}]*\)|[$@]\{[^(){}]*\}")
 #: A change of folder the hook does not follow.
 MOVES = re.compile(r"(?:pushd|popd|[({]\s*(?:cd|pushd|popd))(?:\s.*)?")
-#: A switch inside a text no pattern reads (`then git switch x`, `(git checkout x)`).
-HIDDEN = re.compile(r"\b(?:git|gh)\s(?:.*\s)?(?:switch|checkout)(?:\s|$)")
+#: Every git command of a segment, and those that leave the checkout on its branch: any other may move it ("hidden").
+VERB = re.compile(r"(?<![\w.-])git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+(?=\S)")
+STAYS = re.compile(
+    r"(?:add|commit|push|pull|fetch|merge|cherry-pick|revert|status|log|diff|show|blame|grep|describe|rm|mv|restore|reset"
+    r"|clean|apply|config|tag|remote|rev-parse|rev-list|show-ref|for-each-ref|cat-file|ls-files|merge-base"
+    r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
+    r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
+#: What a single `&` starts goes on beside the rest of the line.
+BESIDE = re.compile(r"(?<![>&])&(?![>&])")
+#: Those that may leave a merge waiting, on which git refuses to switch.
+MERGES = re.compile(r"(?:merge|pull|stash|cherry-pick|revert|rebase|am)(?!\S)")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
 #: that restore files, and those that change nothing about where the checkout lands.
 CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
            "-C": "forced", "--force-create": "forced", "-B": "forced"}
 FILES = {"--", "-p", "--patch", "--ours", "--theirs", "-2", "-3", "--overlay", "--no-overlay"}
-NO_MATTER = {"-q", "--quiet", "-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "--progress",
-             "--no-progress"}
+NO_MATTER = {"-q", "--quiet", "--progress", "--no-progress"}
+#: Those with which git may refuse the switch.
+MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track", "--no-track"}
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
@@ -299,18 +311,28 @@ def unquoted(command):
         comment = word.group(1)
         if not comment:
             return word.group().replace("\\\n", "")
-        # A `#` inside a nested quote or a `${}` is no comment: what closes them then follows it. That text stays, so that
-        # no commit is hidden, and a switch in it is one no pattern reads (HIDDEN).
-        bare = comment
-        for _ in range(3):
-            bare = re.sub(r"\([^(){}]*\)|\{[^(){}]*\}", "", bare)
-        if re.search(r"[)}`]", bare) or comment.count('"') % 2:
-            return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", comment)
-        return ""
+        if word.start() < nested:
+            return ""
+        # Inside a quote that holds another, a `#` may be no comment. The text stays, without its quotes, so that no
+        # commit is hidden, and a switch in it is one no pattern reads (moves).
+        return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", re.sub(r"['\"]", "", comment))
 
     if "<<" in command:
         command = load("repo-checks.py")["without_heredocs"](command)
+    quote, value = command.find('"'), re.search(r"\$\{", command)
+    inner = quote >= 0 and re.compile(r"\$\(|`").search(command, quote)
+    nested = min([m.start() for m in (value, inner) if m] or [len(command)])
     return QUOTED.sub(kept, WORD.sub(read, command))
+
+
+def moves(segment):
+    """What a segment that is no switch may do: "hidden" (move the checkout to another branch, in a text no pattern
+    reads: `then git switch x`, `git co x`, `x & y`), "merges" (leave a merge waiting) or None."""
+    verbs = [segment[m.end():] for m in VERB.finditer(segment)]
+    if BESIDE.search(segment) or re.search(r"\bgh\s+pr\s+checkout\b", segment) \
+            or not all(STAYS.match(v) for v in verbs):
+        return "hidden"
+    return "merges" if any(MERGES.match(v) for v in verbs) else None
 
 
 def read_switch(verb, args):
@@ -330,7 +352,13 @@ def read_switch(verb, args):
             words += w.split("=", 1) if w.startswith("--") else [w]
     create = next((w for w in words if w in CREATES), None)
     options = {w for w in words if w.startswith("-")} - (set() if verb == "branch" else NO_MATTER)
+    unsure = bool(re.search(r"[<>]", NO_FILE.sub("", args)))
+    if verb == "branch" and unsure:
+        return None, "unread", None
     names, start = [w for w in words if not w.startswith("-")], None
+    if verb != "branch" and options != {"-t"} and options != {"--track"}:
+        unsure = unsure or bool(options & MAY_REFUSE)
+        options -= MAY_REFUSE
     if verb == "branch":
         if not names or options & {"-l", "--list", "-r", "-a", "--contains", "--merged"}:
             return None
@@ -346,10 +374,10 @@ def read_switch(verb, args):
     elif create:
         names, how = words[words.index(create) + 1:], CREATES[create]
         start = next((w for w in names[1:] if not w.startswith("-")), None)
-        if options - set(CREATES) - {"-t", "--track", "--no-track"} or len([w for w in names if w[0] != "-"]) > 2:
+        if options != {create} or sum(w in CREATES for w in words) > 1 or len([w for w in names if w[0] != "-"]) > 2:
             return None, "unread", None
     elif options & {"--detach", "-d"}:
-        return None, "detached", names[0] if names else None
+        return None, "detached", "Q" if unsure else names[0] if names else None
     elif verb == "checkout" and (options & FILES or len(names) > 1 and not options):
         return None
     elif options and options <= {"-t", "--track"} and len(names) == 1 and "/" in names[0]:
@@ -363,7 +391,7 @@ def read_switch(verb, args):
         return None
     if name == "Q" or name.startswith("-") or not re.fullmatch(PLAIN_DIR, name):
         return None, "unread", None
-    return name, how, start if not start or re.fullmatch(PLAIN_DIR, start) else "Q"
+    return name, how, "Q" if unsure or start and not re.fullmatch(PLAIN_DIR, start) else start
 
 
 def landed_on(top, folder, steps, branch, until):
@@ -371,7 +399,7 @@ def landed_on(top, folder, steps, branch, until):
     before the line does. A switch counts only when it is certain: `&&` ties it to the last step, which then runs only
     once it is done, or the checkout says that git accepts it and nothing before it can skip it. Otherwise the checkout's
     own branch is told, as when the line has no switch. None: a detached HEAD."""
-    if all(switch is None for _, _, _, switch in steps):
+    if not any(isinstance(switch, tuple) for _, _, _, switch in steps):
         return branch
     unknown = object()
     heads, remotes, taken = {}, [], set()  # name to ref, names, names open in another worktree
@@ -407,7 +435,7 @@ def landed_on(top, folder, steps, branch, until):
     def ready(ref):
         """Whether git lets the checkout go to that commit: no merge or rebase waits, no uncommitted file would change."""
         kept = git(top, ["rev-parse", "--absolute-git-dir"], until)
-        if not kept or any(os.path.exists(os.path.join(kept, n)) for n in WAITING):
+        if merged or not kept or any(os.path.exists(os.path.join(kept, n)) for n in WAITING):
             return False
         if ref == at:
             return True
@@ -470,12 +498,12 @@ def landed_on(top, folder, steps, branch, until):
     # done: whether the step before succeeded (None: the text does not say). unread: a command before may have changed a
     # ref or a file. ran: whether the step before ran. chain: whether what `&&`, `||` and `|` tie together starts for sure.
     now, done, touched, before, unread, ran, chain = branch, True, set(), None, False, True, True
-    at = "HEAD"  # the commit the checkout is on
+    at, merged = "HEAD", False  # the commit the checkout is on, and whether the line may have left a merge waiting
     head = tied
     while steps[head][0] == "|":
         head -= 1
     for i, (joined, where, safe, switch) in enumerate(steps):
-        here = switch and switch != "hidden" and mine(where)
+        here = isinstance(switch, tuple) and mine(where)
         if joined not in ("&&", "||", "|"):
             chain = joined != "?"
         # `git switch x || git switch -c x`: both land on the same branch
@@ -484,6 +512,7 @@ def landed_on(top, folder, steps, branch, until):
         skipped = joined == "||" and done or joined == "&&" and done is False or joined == "|" and ran is False
         runs = ran if joined == "|" else joined != "?" and (joined not in ("&&", "||") or done is (joined == "&&"))
         ran = False if skipped else runs or None
+        merged = merged or switch == "merges" and not skipped
         if switch == "hidden":
             now, done, before, unread = unknown, None, None, True
         elif i > tied or i == tied and (steps[head][0] != "||" or either or runs):
@@ -538,10 +567,10 @@ def classify_shell(command, base):
         segment = segment.strip()
         lost = lost or bool(MOVES.fullmatch(segment))
         block = block or bool(BLOCK.match(VALUE.sub("", segment)))
-        joined = joined.strip() if joined.strip() in ("&&", "||") or not block else "?"
+        joined = joined.strip() if joined.strip() in ("&&", "||", "|") or not block else "?"
         exists = EXISTS.fullmatch(segment)
         steps.append((joined, here, exists.group(1) if exists else bool(SURE.fullmatch(segment)),
-                      "hidden" if HIDDEN.search(segment) else None))
+                      moves(segment)))
         m = CD.fullmatch(segment)
         if m:
             here = None if here is None else os.path.normpath(os.path.join(here, m.group(1)))
