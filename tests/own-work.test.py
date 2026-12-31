@@ -740,6 +740,7 @@ FORMS = [
     ("quiet, then a failure", 'cd "%s" && git ' + E + " -qm m" + NO_PUSH, False),
     ("nothing to commit", 'cd "%s" && git commit -m m; true', False),
     ("a pipe in the message only", 'cd "%s" && git commit -m "a | b > c -q"; true', False),
+    ("a message read from a file", 'cd "%s" && git commit -F - < /etc/hosts; true', False),
     ("a masked failure", 'cd "%s" && git commit -m m || true', False),
     ("the word alone", 'cd "%s" && echo git commit | cat', False),
 ]

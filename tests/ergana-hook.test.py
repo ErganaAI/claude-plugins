@@ -913,6 +913,14 @@ for name, command, cwd, branch in [
     ("track-forced", "git switch -f --track origin/feat/remote && git commit -m x", work, "feat/remote"),
     ("no-track", "git switch -c feat/new --no-track origin/feat/remote\ngit commit -m x", work, "feat/new"),
     ("am-waits", "git am fix.patch; git switch -c feat/new; git add -A; git commit -m x", work, "feat/work"),
+    # what repo-checks.py's reader tells: a quote inside a quoted `$(...)`, a `#` inside a `${...}`, a no-break space
+    ("nested-quotes", 'V="$(jq -r ".version" package.json)" && git switch -c feat/new && git commit -m x', work, "feat/new"),
+    ("nested-switch", 'V="$(git switch ".x")"; git switch -c feat/new; git commit -m x', work, "feat/work"),
+    ("nested-merge", 'V="$(git merge "x")"; git switch feat/there; git commit -m x', work, "feat/work"),
+    ("nested-deep", 'V=$(echo $(echo $(echo $(echo $(git switch x))))); git switch -c feat/new; git commit -m x', work, "feat/work"),
+    ("brace-hash", "echo ${T% #*} && git switch -c feat/new && git commit -m x", work, "feat/new"),
+    ("no-break-space", "echo a\u00a0# && git switch -c feat/new && git commit -m x", work, "feat/new"),
+    ("read-fails", "git switch -C feat/there < missing; git commit -m x", work, "feat/work"),
     ("submodule", "git switch -c feat/new && git submodule update --init && git add -A && git commit -m x", work, "feat/new"),
     ("submodule-moves", "git switch -c feat/new && git submodule foreach git checkout main && git commit -m x", work, "feat/work"),
     ("lfs", "git switch -c feat/new && git lfs track a && git commit -m x", work, "feat/new"),
@@ -1081,8 +1089,9 @@ for name, command in (("switches", "git switch " * 4000), ("digits", "git switch
 p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
 a = c["body"]["params"]["arguments"] if c else {}
 check("shell-pr-body-is-data", n == 1 and a.get("branch") == "feat/work" and "secret-123" not in json.dumps(c["body"]), a)
-# a quoted --head falls back to the checkout's branch; a fork's owner:branch sends the branch alone
-for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "feat/work"),
+# a --head in a variable falls back to the checkout's branch; a fork's owner:branch sends the branch alone
+for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "fix/x"),
+                              ("shell-pr-head-variable", 'gh pr create --head "$BRANCH" --fill', "feat/work"),
                               ("shell-pr-head-fork", "gh pr create --head acme:fix/x --fill", "fix/x")):
     p, c, n = shell(command)
     a = c["body"]["params"]["arguments"] if c else {}

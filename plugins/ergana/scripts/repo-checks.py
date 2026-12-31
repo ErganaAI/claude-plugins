@@ -588,10 +588,15 @@ def braces(word, live, depth=0):
     return [word]
 
 
+#: A `${...}` that holds no quote and no command.
+BRACED = re.compile(r"\$\{(?:[^{}()'\"`\\]|\$\{[^{}()'\"`\\]*\})*\}")
+
+
 def tokens(text):
     """The command's words and operators: ("word", value, literal, words), ("op", one of ; & | ( )), ("inner", what
     a `$(...)` or backquotes hold), which comes before the word it is in, and ("write", its value, literal) for a
-    redirection to a file (/dev/ apart), which own-work.py reads. Other redirections and comments are left out. A
+    redirection to a file, which own-work.py reads; ("silent", ...) when that file is in /dev/, and ("read", ...) for a
+    redirection from a file, which ergana-hook.py reads. Other redirections and comments are left out. A
     word is not literal when a shell would change it (a variable, a substitution, a glob); `words` is what the shell
     makes of it, globs left to git, or None when the text does not tell (a variable, a substitution, too many
     braces)."""
@@ -608,9 +613,10 @@ def tokens(text):
         if word is not None:
             if redirect:
                 target = "".join(word)
-                if ">" in redirect and not target.startswith("/dev/") \
-                        and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
-                    out.append(("write", target, literal))
+                if ">" in redirect and not (redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)):
+                    out.append(("silent" if target.startswith("/dev/") else "write", target, literal))
+                elif redirect == "<" and not target.startswith("/dev/"):
+                    out.append(("read", target, literal))
             else:
                 word, words = "".join(word), None
                 if known:
@@ -652,6 +658,10 @@ def tokens(text):
         elif text.startswith("$'", i):
             value, i = ansi(text, i + 2)
             add(value)
+        elif text.startswith("${", i) and BRACED.match(text, i):  # its spaces and its `#` are the word's
+            value = BRACED.match(text, i).group()
+            add(value)
+            literal, known, i = False, False, i + len(value) - 1
         elif text.startswith('$"', i):
             quote, word, i = '"', word or [], i + 1
         elif c in "'\"":
@@ -920,7 +930,7 @@ def read_line(command, base, line, depth=0, read=True):
         if token[0] == "word":
             words.append(token[1:])
             continue
-        if token[0] == "write":
+        if token[0] in ("write", "silent", "read"):
             continue
         if token[0] == "inner":  # it runs first, from the folder reached so far
             read_line(token[1], here, line, depth + 1, read)

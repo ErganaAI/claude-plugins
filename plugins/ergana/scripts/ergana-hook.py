@@ -250,30 +250,21 @@ def fill_checkout(arguments, top, branch, origin):
 
 #: A literal directory: no variable, substitution, glob, quote, escape or operator.
 PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
-#: A comment, a line that goes on, or a word with what it quotes and escapes, read from left to right as the shell does.
-WORD = re.compile(r"(#[^\n]*)|(?:\\\n)+|(?:\\[\s\S]|\$'(?:\\[\s\S]|[^'\\])*'|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\""
-                  r"|[^\s;&|\\'\"])+")
-#: What ends a segment: a line goes on after a `\\`, a `&&`, a `||` or a `|`.
-SEGMENTS = re.compile(r"((?:&&|\|\|?)\s*|;|\n)")
+#: What ends a segment.
+SEGMENTS = re.compile(r"(&&|\|\|?|;)")
 CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
 GIT_SHELL = re.compile(
     r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch|worktree|update-ref|symbolic-ref)(\s.*)?")
-#: The redirections that cannot fail.
-NO_FILE = re.compile(r"(?:\d|&)?>{1,2}\s*(?:/dev/null|&\d)(?!\S)")
-REDIRECT = re.compile(r"(?:(?<!\d)\d+|&)?>{1,2}\s*&?\S+")
 #: The commands taken to succeed: a switch that `&&` ties to any other may not run (landed_on).
 SURE = re.compile(r"(?:|(?::|true|echo)(?:\s[^<>&]*)?)")
 #: A line's own question whether a branch is there, which the refs answer.
-EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+\x01?(?:refs/heads/)?"
-                    r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+\x01?refs/heads/)(" + PLAIN_DIR +
-                    r")(?:\s*[&\d]?>{1,2}\s*(?:/dev/null|&\d))*")
+EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--verify|--quiet|-q)\s+)+(?:refs/heads/)?"
+                    r"|show-ref\s+(?:(?:--verify|--quiet|-q)\s+)+refs/heads/)(" + PLAIN_DIR + r")")
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
 WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
-BLOCK = re.compile(r".*(?:[({`]|(?<!\S)(?:if|for|while|until|case|select|function)(?!\S))")
-#: A value inside a word, closed: no block.
-VALUE = re.compile(r"\$\([^(){}]*\)|[$@]\{[^(){}]*\}")
+BLOCK = re.compile(r".*(?:\(|(?<!\S)(?:\{|if|for|while|until|case|select|function)(?!\S))")
 #: A change of folder the hook does not follow.
 MOVES = re.compile(r"(?:pushd|popd)(?!\S)|.*[\s({`](?:cd|pushd|popd)(?!\S)")
 #: Every git command of a segment, and those that leave the checkout on its branch: any other may move it ("hidden").
@@ -287,7 +278,7 @@ STAYS = re.compile(
 #: What may switch without a git command of the segment saying so: `gh`, or a text given to a shell.
 GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|\b(?:ba|z|da|k)?sh(?:\s+-[\w-]+)*\s+-\w*c\s"
 #: What a single `&` starts goes on beside the rest of the line.
-BESIDE = re.compile(r"(?<![>&])&(?![>&])")
+BESIDE = re.compile(r"(?<!&)&(?!&)")
 #: Those that may leave a merge waiting, on which git refuses to switch.
 MERGES = re.compile(r"(?:merge|pull|stash|cherry-pick|revert|rebase|am)(?!\S)")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
@@ -303,52 +294,32 @@ LANDS = {"new", "forced", "there", "maybe"}
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
-#: What stands for a quoted text: no branch the hook sends holds it.
+#: What stands for a word that is no plain name: no branch the hook sends holds it.
 MASKED = "\x02"
-QUOTED = re.compile(r"\\[\s\S]|\$?'[^'\\]*'|\$'(?:\\[\s\S]|[^'\\])*'|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"")
-#: A value that opens and does not close: the quote that seems to end it opens another.
-OPEN = re.compile(r"\$[({]|`")
+#: What stands for a redirection to /dev/: it cannot fail.
+SILENT = " > /dev/null"
 
 
-def unquoted(command):
-    """The command with every heredoc's body and every comment dropped and every quoted string replaced by MASKED: data
-    the command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a command,
-    never splits a segment, and never reaches a request. A quoted plain word keeps its text behind a control character,
-    for read_switch alone: no other pattern takes it for a name or a folder that exists."""
-    nested, ticks = False, 0  # ticks: the backquotes outside quotes so far
-
-    def opens(text):
-        for _ in range(3):
-            text = VALUE.sub("", text)
-        return bool(OPEN.search(re.sub(r"`[^`]*`", "", text)))
-
-    def kept(quoted):
-        nonlocal nested
-        text = quoted.group()
-        if text[0] == "\\":
-            return "" if text[1] == "\n" else text if re.match(r"\w", text[1]) else MASKED
-        nested = nested or text[0] == '"' and opens(text)
-        word = text[1:-1]
-        return "\x01" + word if text[0] != "$" and re.fullmatch(r"[\w./-]+", word) else MASKED
-
-    def read(word):
-        nonlocal nested, ticks
-        text = word.group(1)
-        if not text:
-            text = QUOTED.sub(kept, word.group())
-            nested = nested or opens(text[text.find("${"):] if "${" in text else "")
-            ticks += text.count("`")
-        elif ticks % 2:
-            nested = True
-        elif not nested:
-            return ""
-        # Past a quote or a backquote that holds another, what is quoted, a comment or a command is not told apart. The text stays, so
-        # that no commit is hidden, and a switch in it is one no pattern reads (moves).
-        return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", re.sub(r"['\"]", "", text)) if nested else text
-
-    if "<<" in command:
-        command = load("repo-checks.py")["without_heredocs"](command)
-    return WORD.sub(read, command)
+def unquoted(command, shell=None, depth=0):
+    """The command as repo-checks.py reads it, on one line: its operators and its plain words, a heredoc's body and a
+    comment dropped, every other word (a quoted text, a variable) replaced by MASKED. Data the command only writes or
+    prints (a script in a heredoc, a commit message, a PR body) is never read as a command, never splits a segment, and
+    never reaches a request. A redirection's file is MASKED, or /dev/null, and a `$(...)` that may move the checkout to
+    another branch or leave a merge waiting is `git ` MASKED or `git merge` before its word, for `moves`. own-work.py
+    reads its commands through this too."""
+    shell, out = shell or load("repo-checks.py"), []
+    for kind, value, *literal in shell["tokens"](shell["without_heredocs"](command)):
+        if kind == "op":
+            if value != ";" or out[-1:] != ["|"] and out[-2:] != ["&", "&"]:  # a line goes on after `&&`, `||` and `|`
+                out.append(value)
+        elif kind == "inner":
+            does = "hidden" if depth > 2 else moves(unquoted(value, shell, depth + 1))
+            out.append({"hidden": " git " + MASKED, "merges": " git merge"}.get(does, ""))
+        elif kind == "word":
+            out.append(" " + (value if value == "{" or literal[0] and re.fullmatch(PLAIN_DIR, value) else MASKED))
+        else:
+            out.append({"write": " > " + MASKED, "read": " < " + MASKED, "silent": SILENT}[kind])
+    return "".join(out)
 
 
 def moves(segment):
@@ -370,7 +341,7 @@ def read_switch(verb, args):
     if verb in ("worktree", "update-ref", "symbolic-ref"):
         return (None, "unread", None) if verb == "symbolic-ref" else (("*",), "touched", None)
     words = []
-    for w in REDIRECT.sub(" ", args.replace("\x01", "")).split():
+    for w in re.sub("[<>] " + MASKED, "", args).split():
         short = re.fullmatch(r"-([a-zA-Z]*?)([cCbB])(.*)" if verb != "branch" else r"-([a-zA-Z]+)()()", w)
         if short:  # `-qb x`, `-bx`: one option a word, then the name
             words += ["-" + o for o in short.group(1) + short.group(2)] + [short.group(3)] * bool(short.group(3))
@@ -380,7 +351,7 @@ def read_switch(verb, args):
     words = words[:-1] if back else words
     create = next((w for w in words if w in CREATES), None)
     options = {w for w in words if w.startswith("-")} - (set() if verb == "branch" else NO_MATTER)
-    unsure = create == "--orphan" or bool(re.search(r"[<>]", NO_FILE.sub("", args)))
+    unsure = create == "--orphan" or "<" in args or ">" in args
     if verb == "branch" and unsure:
         return None, "unread", None
     names, start = [w for w in words if not w.startswith("-")], None
@@ -613,14 +584,16 @@ def classify_shell(command, base):
     "hidden" or None). `--head` names the branch by itself."""
     if not isinstance(command, str):
         return None
+    if not re.search("commit|push|create", command):
+        return None  # most lines: nothing more to read
     here = base
     steps = []
     block = lost = False
-    parts = SEGMENTS.split(unquoted(command))
+    parts = SEGMENTS.split(unquoted(command).replace(SILENT, ""))
     for joined, segment in zip([""] + parts[1::2], parts[::2]):
         segment = segment.strip()
         lost = lost or bool(MOVES.match(segment))
-        block = block or bool(BLOCK.match(VALUE.sub("", segment)))
+        block = block or bool(BLOCK.match(segment))
         joined = joined.strip() if joined.strip() in ("&&", "||", "|") or not block else "?"
         exists = EXISTS.fullmatch(segment)
         steps.append((joined, here, exists.group(1) if exists else bool(SURE.fullmatch(segment)),

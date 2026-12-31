@@ -528,13 +528,13 @@ def written_plainly(command):
             for n, (kind, *token) in enumerate(tokens[:-1]):
                 if kind == "inner":
                     read(token[0], True, depth + 1)
-                elif kind != "op":
+                elif kind in ("word", "write"):
                     word, literal, *words = token
                     # a brace the text tells is each of its words
                     words = not literal and words and words[0] or ()
                     words = [(w, not set("$`*?[") & set(w)) for w in words]
                     (line if kind == "word" else files).extend(words or [(word, literal)])
-                else:
+                elif kind == "op":
                     nested = nested or token[0] in "()" or bool(line) and line[0][0] in NESTS
                     found = [] if line[:1] == [("[[", False)] else files
                     gives = []
