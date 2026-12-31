@@ -352,7 +352,7 @@ def read_switch(verb, args):
         if short:  # `-qb x`, `-bx`: one option a word, then the name
             words += ["-" + o for o in short.group(1) + short.group(2)] + [short.group(3)] * bool(short.group(3))
         else:
-            words += w.split("=", 1) if w.startswith("--") and w.split("=")[0] not in NO_MATTER else [w]
+            words += w.split("=", 1) if w.split("=")[0] in CREATES else [w]
     back = verb == "checkout" and words[-1:] == ["--"]  # `git checkout x --`: a branch, never a file
     words = words[:-1] if back else words
     create = next((w for w in words if w in CREATES), None)
@@ -381,7 +381,7 @@ def read_switch(verb, args):
     elif create:
         at = words.index(create)
         # the start point may stand before the option: `git checkout origin/main -b x`
-        names, others, how = words[at + 1:], [w for w in words[:at] + words[at + 2:] if w[0] != "-"], CREATES[create]
+        names, others, how = words[at + 1:], [w for w in words[:at] + words[at + 2:] if not w.startswith("-")], CREATES[create]
         start = others[0] if others else None
         if options != {create} or sum(w in CREATES for w in words) > 1 or len(others) > 1:
             return None, "unread", None

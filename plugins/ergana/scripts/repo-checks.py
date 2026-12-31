@@ -588,8 +588,10 @@ def braces(word, live, depth=0):
     return [word]
 
 
-#: A `${...}` that holds no command: its quoted texts, spaces and `#` are the word's.
-BRACED = re.compile(r"\$\{(?:[^{}()'\"`\\]|\"[^{}()\"`\\]*\"|\$\{[^{}()'\"`\\]*\})*\}")
+#: A `${...}` that holds no command, outside quotes and inside double ones, where a single quote quotes nothing: its
+#: quoted texts, spaces and `#` are the word's.
+BRACED = {quote: re.compile(r"\$\{(?:[^{}()'\"`\\]|\"[^{}()\"`\\]*\"|\$\{[^{}()'\"`\\]*\}%s)*\}" % more)
+          for quote, more in (("", "|'[^']*'"), ('"', "|'"))}
 
 
 def tokens(text):
@@ -615,16 +617,18 @@ def tokens(text):
             if redirect:
                 target = "".join(word)
                 descriptor = redirect.endswith("&") and re.fullmatch(r"[0-9]*-?", target)
-                if ">" in redirect and not (descriptor and re.fullmatch(r"[0-2]?-?", target)):
+                if descriptor and re.fullmatch(r"[0-2]?-?", target):
+                    pass
+                elif ">" in redirect:
                     out.append(("silent" if descriptor or target.startswith("/dev/") else "write", target, literal))
-                elif redirect[0] == "<" and not descriptor and not target.startswith("/dev/"):
+                elif redirect[0] == "<" and target != "/dev/null":
                     out.append(("read", target, literal))
             else:
                 word, words = "".join(word), None
                 if known:
                     try:
                         words = [os.path.expanduser(w) if w[:1] == "~" and live[0] else w for w in braces(word, live)]
-                    except TooMany:
+                    except (TooMany, ValueError):  # a home folder's name that holds a NUL
                         pass
                 out.append(("word", word, literal, words))
             word, literal, known, redirect = None, True, True, ""
@@ -651,8 +655,8 @@ def tokens(text):
             out.append(("inner", held))
             add(text[i:stop + 1])
             literal, known, i = False, False, stop
-        elif text.startswith("${", i) and BRACED.match(text, i):
-            value = BRACED.match(text, i).group()
+        elif text.startswith("${", i) and BRACED[quote].match(text, i):
+            value = BRACED[quote].match(text, i).group()
             add(value)
             literal, known, i = False, False, i + len(value) - 1
         elif quote:
