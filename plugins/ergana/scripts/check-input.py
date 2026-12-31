@@ -390,7 +390,7 @@ def main(argv):
     known = BEGIN if args.tool == "begin_check" else RECORD
     new = {k: v for k, v in given.items() if k in known and known[k](v)}
     new["session_id"] = args.session
-    line = None
+    why = None  # what the call goes without, told to the person only once it is let through
     if args.tool == "begin_check":
         prepared = prepare(args.session, args.cwd, args.fingerprint)
         if isinstance(prepared, str):
@@ -414,7 +414,6 @@ def main(argv):
                 units, why = existing_units(folder, args.cwd, min(20, left))
             if units:
                 new["existing_code"] = True
-        line = told_once(folder, why)
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -445,7 +444,7 @@ def main(argv):
                 )
             left = unread(folder, entries_of(args.transcript, args.session, args.agent_id))
             if left is None:  # the nonce decides alone, and the person is told
-                line = told_once(folder, "unread")
+                why = "unread"
             if left:
                 named = ", ".join(f"{a} to {b}" if a != b else str(a) for a, b in left[:10])
                 more = f" and {len(left) - 10} more places" if len(left) > 10 else ""
@@ -501,6 +500,7 @@ def main(argv):
             " change holds too many files or verdicts for one check. Split the change, or leave"
             " out files that are not part of it."
         )
+    line = told_once(folder, why)
     print(
         json.dumps(
             {
