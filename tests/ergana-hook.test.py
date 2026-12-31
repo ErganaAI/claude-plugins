@@ -48,6 +48,7 @@ class Fake:
         self.token_calls = 0
         self.mcp = None
         self.renew_delay = 0
+        self.renew_status = 200
         self.next_access = "NEW-1"
         outer = self
 
@@ -71,7 +72,7 @@ class Fake:
                 if self.path == "/oauth/token":
                     outer.token_calls += 1
                     time.sleep(outer.renew_delay)
-                    return self.reply(200, json.dumps({
+                    return self.reply(outer.renew_status, json.dumps({
                         "access_token": outer.next_access, "refresh_token": "REFRESH-%d" % outer.token_calls,
                         "expires_in": 3600}).encode(), [("Content-Type", "application/json")])
                 outer.calls.append({"path": self.path, "headers": dict(self.headers), "body": json.loads(raw)})
@@ -971,6 +972,112 @@ for name, command in (("push", "git push"), ("commit-then-push", "git commit -m 
     check("old-server-packs-" + name, p.returncode == 0 and p.stdout == "{}" and p.stderr == "" and n == 1
           and c["body"]["params"]["name"] == "before_edit" and "pack_folders" not in c["body"]["params"]["arguments"],
           (p.stdout, p.stderr, n, c))
+
+# The branch a commit was made on, told once the command ended (own-work.py): git's word, never the command's.
+OWN = os.path.join(ROOT, "plugins", "ergana", "scripts", "own-work.py")
+GIT_C = "git -c user.name=t -c user.email=t@t "
+made = repo()
+ORIGIN = "git@github.com:acme/made.git"
+subprocess.run(GIT_C + "commit -q --allow-empty -m a && git remote add origin " + ORIGIN + " && git branch there",
+               shell=True, cwd=made, check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+
+
+def own(command, number, limit=30):
+    """What Ergana is told after `command` ran between the two hooks, as (branch, repo) pairs, and the hook's output,
+    with what it wrote to its log (`logged`): Claude Code shows nobody the stderr of an async hook. `limit`: the
+    seconds after which the hook after the command is killed."""
+    srv.calls = []
+    log = os.path.join(TMP, "own-data", "checks", "report.log")
+    os.makedirs(os.path.join(TMP, "own-data"), exist_ok=True)
+    if os.path.exists(log):
+        os.remove(log)
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": made,
+           "CLAUDE_PLUGIN_DATA": os.path.join(TMP, "own-data")}
+    hook = {"session_id": "s9", "cwd": made, "tool_name": "Bash", "tool_use_id": "t%d" % number, "agent_type": "main",
+            "tool_input": {"command": command}}
+
+    def call(mode, limit=30):
+        try:
+            return subprocess.run([sys.executable, "-I", OWN, mode], input=json.dumps(hook), capture_output=True, text=True,
+                                  env=env, timeout=limit)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(OWN, -9, "", "")
+    call("pre")
+    ran = subprocess.run(command, shell=True, cwd=made, capture_output=True, text=True, env=env)
+    hook.update({"hook_event_name": "PostToolUseFailure", "error": ran.stdout + ran.stderr} if ran.returncode else
+                {"hook_event_name": "PostToolUse", "tool_response": {"stdout": ran.stdout, "stderr": ran.stderr}})
+    after = call("post", limit)
+    after.logged = [line.split(": ", 1)[1].strip() for line in open(log, encoding="utf-8")] if os.path.exists(log) else []
+    told = [c["body"]["params"]["arguments"] for c in srv.calls]
+    return [(a.get("branch"), a.get("repo")) for a in told if a.get("shell") == "committed"], len(told), after
+
+
+def ended(after, *outcomes):
+    """Whether the log says "not told yet" first, then each of these outcomes and nothing else."""
+    return after.logged[:1] != [] and after.logged[0].startswith("not told yet, in [") \
+        and len(after.logged) == 1 + len(outcomes) and all(map(str.startswith, after.logged[1:], outcomes))
+
+
+C = GIT_C + "commit --allow-empty -m x"
+Q = GIT_C + "commit -q --allow-empty -m x"
+srv.mcp = (200, ok_body(), [("Content-Type", "application/json")])
+for number, (name, command, branch) in enumerate([
+    ("own-branch", C, "main"),
+    ("new", "git switch -c feat/one && " + C, "feat/one"),
+    ("quiet", "git switch -c feat/two && " + Q, "feat/two"),
+    ("variable", "B=there; git switch $B && " + C, "there"),
+    ("failed-switch", "git switch nowhere; " + C, "there"),
+    ("failed-after", "git switch main && " + C + " && false", "main"),
+    ("several", "git switch feat/one && git switch feat/two && " + C, "feat/two"),
+    ("left", C + " && git switch main", None),
+    ("left-quiet", "git switch there && " + Q + " && git switch main", None),
+    ("left-same-commit", C + " && git switch -c feat/three", None),
+    ("detached", "git switch --detach && " + C, None),
+    ("nothing-to-commit", "git switch main; " + GIT_C + "commit -m x", None),
+    ("no-reflog", "git config core.logAllRefUpdates false; rm -r .git/logs; " + C, None),
+]):
+    told, calls, after = own(command, number)
+    check("committed-" + name, told == ([(branch, ORIGIN)] if branch else []) and calls == len(told)
+          and (after.returncode, after.stdout) == (0, "")
+          and ended(after, "told, %s (" % branch if branch else "nothing to tell, "), (told, calls, after, after.logged))
+subprocess.run(["git", "config", "--unset", "core.logAllRefUpdates"], cwd=made, check=True)
+# only Ergana's answer logs "told": every other end leaves "not told"
+for number, (name, answer, line) in enumerate([
+    ("old-server", (200, ok_body("Some arguments aren't valid: shell.", True), []), "Some arguments aren't valid: shell."),
+    ("refused", (200, ok_body("Some arguments aren't valid: branch.", True), []), "Some arguments aren't valid: branch."),
+    ("server-error", (500, b"boom", []), "Ergana › HTTP 500"),
+    ("empty-answer", (200, ok_body(""), []), "nothing was sent"),
+], 100):
+    srv.mcp = answer
+    told, calls, after = own(C, number)
+    check("committed-" + name, calls == 1 and (after.returncode, after.stdout) == (0, "")
+          and ended(after, "not told, " + line), (told, after, after.logged))
+store(srv.origin, access="OLD", expires_in=-10)
+for number, (name, srv.renew_delay, srv.renew_status) in enumerate([("slow", 6, 200), ("failed", 0, 500)], 110):
+    told, calls, after = own(C, number)
+    check("committed-%s-sign-in" % name, calls == 0 and ended(after, "not told, nothing was sent"),
+          (told, after, after.logged))
+srv.renew_delay, srv.renew_status = 0, 200
+store(srv.origin)
+told, calls, after = own('X=.; git -c user.name=t -c user.email=t@t -C "$X" commit --allow-empty -m x', 112)
+check("committed-folder-not-read", calls == 0 and ended(after), (told, after, after.logged))
+# a repository of another workspace: its branch and address never go with this session's token
+srv.mcp = (200, ok_body(), [])
+for number, workspace in enumerate(("acme", "other"), 96):
+    beside = repo(workspace)
+    beside_ours = beside if workspace == "acme" else beside_ours
+    subprocess.run(GIT_C + "commit -q --allow-empty -m a && git remote add origin " + ORIGIN, shell=True, cwd=beside,
+                   check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+    told, calls, after = own("cd '%s' && " % beside + C, number)
+    check("committed-beside-" + workspace, told == [("main", ORIGIN)] * (workspace == "acme") and calls == len(told)
+          and ended(after, "told, main (" if workspace == "acme" else "nothing to tell, "), (told, calls, after.logged))
+srv.mcp = lambda handler: time.sleep(8)
+told, calls, after = own(C + "; git -C '%s' -c user.name=t -c user.email=t@t commit --allow-empty -m x" % beside_ours, 95)
+check("committed-too-slow", ended(after, *["not told, Ergana › server too slow"] * 2), (after, after.logged))
+told, calls, after = own(C, 98, limit=2)
+check("committed-killed", after.returncode == -9 and ended(after), (after, after.logged))
+srv.mcp = (200, ok_body(), [("Content-Type", "application/json")])
 
 # The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.
 where = repo()
