@@ -125,7 +125,9 @@ workspace has a voice, only the script's words are sent to be spoken.
   (or as a file it reads, `work.md`, past 40,000 characters; a file past 1,000,000 characters refuses the check, naming
   it), read by nothing else (the subagent's tools are Read, limited to that folder, and Ergana's two check tools), and
   deleted after the check is recorded, or within a day. A verdict that does not carry the nonce of the code the subagent
-  was handed is refused. `check-input.py` builds the two check tools' input from known fields only, so the file list
+  was handed is refused. So is one recorded while a line of `work.md` was not shown to it: the plugin compares the file
+  with the subagent's own transcript, on your machine, and names the lines left to read; when it cannot read
+  that transcript, one line says so. `check-input.py` builds the two check tools' input from known fields only, so the file list
   and the check's id never come from the agent.
   Ergana remembers, per connection and for 7 days, which file and rule pairs complied, keyed by hashes (never a path or code), so
   a re-check judges only what changed; it forgets them at once when the connection is revoked.

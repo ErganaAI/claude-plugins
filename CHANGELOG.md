@@ -2,6 +2,12 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.0 (2026-12-31)
+
+- The rules check reads all of a large change: past 40,000 characters, its answer is refused while a line is unread, and the refusal names the lines left.
+- That comparison is made on your machine; when it cannot be made, one line says so.
+- The check opens only the code it is given to judge, and a carriage return inside a changed line can no longer pass for a line of its own.
+
 ## 0.56.4 (2026-12-31)
 
 - Ergana's Reviewer can search for a text that holds double quotes: `git grep "a \"quoted\" word"` is no longer refused.

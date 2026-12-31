@@ -247,6 +247,8 @@ data="$tmp/data"
 mkdir -p "$data/check/s1.111" "$data/check/s2.222" "$tmp/elsewhere"
 printf 'code\n' >"$data/check/s1.111/work.md"
 printf 'code\n' >"$data/check/s1.111/abc.diff"
+printf 'code\n' >"$data/check/s1.111/existing.md"
+printf 'code\n' >"$data/check/s1.111/nonce"
 printf 'code\n' >"$data/check/s2.222/work.md"
 printf 'secret\n' >"$tmp/elsewhere/secret.txt"
 ln -s "$tmp/elsewhere/secret.txt" "$data/check/s1.111/link.md"
@@ -265,7 +267,9 @@ want() { # <name> <output> <allow|deny|silent>
   echo "FAIL $1: got '$2', want $3"; failed=1
 }
 want read-work-md-allowed "$(read_hook ergana:check "$data/check/s1.111/work.md")" allow
-want read-prepared-diff-allowed "$(read_hook ergana:check "$data/check/s1.111/abc.diff")" allow
+want read-existing-md-allowed "$(read_hook ergana:check "$data/check/s1.111/existing.md")" allow
+want read-nonce-denied "$(read_hook ergana:check "$data/check/s1.111/nonce")" deny
+want read-prepared-diff-denied "$(read_hook ergana:check "$data/check/s1.111/abc.diff")" deny
 want read-other-session-denied "$(read_hook ergana:check "$data/check/s2.222/work.md")" deny
 want read-elsewhere-denied "$(read_hook ergana:check "$tmp/elsewhere/secret.txt")" deny
 want read-etc-passwd-denied "$(read_hook ergana:check /etc/passwd)" deny

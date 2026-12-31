@@ -19,7 +19,10 @@ why, once per reason and check (#204); the check runs without it.
 record_check: denied when the folder holds no files.json (begin_check was not called, or the check
 was recorded already); a record_check with verdicts is denied unless its `code_nonce` is the nonce
 check-work.py stored for the batch it served (the judge saw no code otherwise); one with no verdicts
-(nothing left to judge) needs none; `code_nonce` is dropped. It adds `files`, `diff` and `check_id`.
+(nothing left to judge) needs none; `code_nonce` is dropped. Code past 40,000 characters is in work.md: verdicts are
+denied too while a line of it was not shown to the judge, read in the judge's own transcript (unread), which names them. When that
+transcript cannot tell, the nonce decides alone and one line tells the person, once per check.
+It adds `files`, `diff` and `check_id`.
 Both are denied when the serialized input would pass 240,000 bytes: Ergana's /mcp takes 262,144,
 and a full batch's verdicts need the room left.
 """
@@ -198,6 +201,58 @@ def check_recorded(entries):
     return recorded
 
 
+def unread(folder, entries):
+    """The lines of work.md that no Read showed this judge, as (first, last) pairs; [] with no such file, None when the
+    transcript cannot tell. A line counts when it was shown with its own text: the file's name stays the same from one
+    batch to the next."""
+    path = os.path.join(folder, "work.md")
+    text = read(folder, "work.md")
+    if text is None:
+        return []
+    if entries is None:
+        return None
+    lines = text.removesuffix("\n").split("\n")
+    calls, shown, numbered, plain, known = set(), set(), False, False, False
+    for entry in entries:
+        content = entry["message"].get("content")
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                known = known or str(block.get("name")).endswith("__begin_check")
+                given = block.get("input")
+                named = given.get("file_path") if isinstance(given, dict) else None
+                if block.get("name") == "Read" and isinstance(named, str) and os.path.realpath(named) == os.path.realpath(path):
+                    calls.add(str(block.get("id")))
+            if block.get("type") != "tool_result" or str(block.get("tool_use_id")) not in calls or block.get("is_error"):
+                continue
+            answer = block.get("content")
+            texts = [answer] if isinstance(answer, str) else [
+                part.get("text") for part in answer if isinstance(part, dict)] if isinstance(answer, list) else []
+            for part in texts:
+                # Text with no numbered line at all, but for the notice of a read past the end.
+                plain = plain or (isinstance(part, str) and not part.lstrip().startswith("<system-reminder>"))
+                for line in part.split("\n") if isinstance(part, str) else ():
+                    found = re.match(r" *([0-9]{1,8})(?:\t|\u2192)(.*)", line, re.DOTALL)
+                    number = int(found[1]) if found else 0
+                    if 0 < number <= len(lines) and found[2].rstrip() == lines[number - 1].rstrip():
+                        shown.add(number)
+                    numbered = numbered or found is not None
+    # A transcript in a form this script does not know (no begin_check in it, or reads whose lines carry no number):
+    # nothing can be told.
+    if not known or (plain and not numbered):
+        return None
+    left = []
+    for number in range(1, len(lines) + 1):
+        if number in shown:
+            continue
+        if left and left[-1][1] == number - 1:
+            left[-1] = (left[-1][0], number)
+        else:
+            left.append((number, number))
+    return left
+
+
 def final_tokens(path, session, agent_id, agent_type, reply=None):
     """What a stopped judge or simulation agent used, to its last reply (at_last_reply), or None. A judge that recorded
     no check has none to send: Ergana would write them on the session's last check, another judge's."""
@@ -229,8 +284,9 @@ def existing_units(folder, cwd, seconds):
     return units if is_int(units) and units > 0 else 0, why
 
 
-def skipped_line(folder, why):
-    """The person's line for a check that runs without existing code, or None when this check said it already."""
+def told_once(folder, why):
+    """The person's line for what this check goes without (existing code, or the proof that all of a large change was
+    read), or None when this check said it already."""
     path = os.path.join(folder, "existing-told")
     before = (read(folder, "existing-told") or "").split()
     if not why or why in before:
@@ -241,6 +297,8 @@ def skipped_line(folder, why):
         say = load("texts.py")["say"]
     except Exception:  # noqa: BLE001  a line that cannot be said never stops a check
         return None
+    if why == "unread":
+        return say("check.read_unknown")
     if why == "files":
         return say("check.existing_files")
     if why == "time":
@@ -332,7 +390,7 @@ def main(argv):
     known = BEGIN if args.tool == "begin_check" else RECORD
     new = {k: v for k, v in given.items() if k in known and known[k](v)}
     new["session_id"] = args.session
-    line = None
+    why = None  # what the call goes without, told to the person only once it is let through
     if args.tool == "begin_check":
         prepared = prepare(args.session, args.cwd, args.fingerprint)
         if isinstance(prepared, str):
@@ -356,7 +414,6 @@ def main(argv):
                 units, why = existing_units(folder, args.cwd, min(20, left))
             if units:
                 new["existing_code"] = True
-        line = skipped_line(folder, why)
         new["left_out"] = prepared["left_out"]
         new["left_out_count"] = prepared["left_out_count"]
         if prepared.get("diff") is not None:
@@ -384,6 +441,17 @@ def main(argv):
                     " were given: judge the code that follows begin_check's answer (or the file it"
                     " names), then pass its nonce as code_nonce. If no code followed, call"
                     " begin_check again."
+                )
+            left = unread(folder, entries_of(args.transcript, args.session, args.agent_id))
+            if left is None:  # the nonce decides alone, and the person is told
+                why = "unread"
+            if left:
+                named = ", ".join(f"{a} to {b}" if a != b else str(a) for a, b in left[:10])
+                more = f" and {len(left) - 10} more places" if len(left) > 10 else ""
+                return deny(
+                    f"Ergana's plugin refuses this answer: you have not read all of the code in"
+                    f" {os.path.join(folder, 'work.md')}. Lines not read: {named}{more}. Read them (offset and limit),"
+                    " judge them with the rest, then record every verdict of the batch again."
                 )
         new.pop("code_nonce", None)
         if os.path.exists(os.path.join(folder, "existing", "handed")):
@@ -432,6 +500,7 @@ def main(argv):
             " change holds too many files or verdicts for one check. Split the change, or leave"
             " out files that are not part of it."
         )
+    line = told_once(folder, why)
     print(
         json.dumps(
             {

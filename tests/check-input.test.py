@@ -98,6 +98,9 @@ def usage(i, w, r, o):
             "iterations": [{"input_tokens": 5}]}
 
 
+said = []  # the line each call shows the person, or None
+
+
 def record(typed=None, transcript=main_transcript, agent="J1"):
     given = {"session_id": "s1", "edit_seq": 1, "diff_sha256": "b" * 64, "verdicts": []}
     given.update(typed or {})
@@ -107,6 +110,7 @@ def record(typed=None, transcript=main_transcript, agent="J1"):
                         "--transcript", transcript], input=json.dumps(given), capture_output=True, text=True, env=env,
                        timeout=60)
     out = json.loads(p.stdout)
+    said.append(out.get("systemMessage"))
     return out["hookSpecificOutput"].get("updatedInput", out)
 
 
@@ -167,6 +171,84 @@ got = record().get("checkouts")
 check("checkouts-own-first-changed-left-out", isinstance(got, list) and len(got) == 1 and "changed" not in got[0]
       and len(got[0].get("fingerprint", "")) == 64 and "branch" in got[0], got)
 check("checkouts-no-path", repo not in json.dumps(got), got)
+
+# code past 40,000 characters (work.md): an answer is refused while a line of it was not shown to the judge
+srv.lists = {"record_check": ["session_id"]}
+forget_fields()
+NONCE = "0123456789abcdef"
+code = ["The code to judge", "<code-to-judge>", *(f"+line {n}" for n in range(3, 100)), f'</code-to-judge nonce="{NONCE}">']
+work_md = os.path.join(folder, "work.md")
+
+
+def put(name, text):
+    with open(os.path.join(folder, name), "w") as f:
+        f.write(text)
+
+
+def used(call, name, given):
+    return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": name, "input": given}]}})
+
+
+def shown(call, first, last, lines=code, path=work_md, error=False, sep="\t"):
+    """A Read of lines first to last, as Claude Code writes it in a subagent's transcript."""
+    text = "\n".join(f"{n}{sep}{lines[n - 1]}" for n in range(first, last + 1))
+    result = {"type": "tool_result", "tool_use_id": call, "content": text + "\n\n<system-reminder>\nnote\n</system-reminder>"}
+    if error:
+        result = {"type": "tool_result", "tool_use_id": call, "content": "File content exceeds 25000 tokens", "is_error": True}
+    return [used(call, "Read", {"file_path": path, "offset": first}),
+            json.dumps({"type": "user", "message": {"content": [result]}})]
+
+
+def answered(*reads):
+    write_judge([used("b", "mcp__plugin_ergana_ergana__begin_check", {"session_id": "s1"}), *(l for r in reads for l in r)])
+    got = record({"verdicts": [{"rule": "DR-1", "verdict": "complies"}], "code_nonce": NONCE})
+    return got.get("hookSpecificOutput", {}).get("permissionDecisionReason", "") if "hookSpecificOutput" in got else got
+
+
+put("work.md", "\n".join(code) + "\n")
+put("nonce", NONCE + "\n")
+got = answered(shown("r1", 1, 100))
+check("large-code-read-whole-passes", isinstance(got, dict) and "code_nonce" not in got, got)
+got = answered(shown("r1", 1, 60), shown("r2", 55, 100, sep="\u2192"))
+check("large-code-read-in-parts-passes", isinstance(got, dict), got)
+got = answered(shown("r1", 90, 100))
+check("a-jump-to-the-last-line-is-refused", isinstance(got, str) and "1 to 89" in got and work_md in got, got)
+got = answered(shown("r1", 1, 20), shown("r2", 41, 60), shown("r3", 100, 100))
+check("the-unread-lines-are-named", isinstance(got, str) and "21 to 40, 61 to 99" in got, got)
+got = answered(shown("r1", 1, 100, error=True), shown("r2", 100, 100))
+check("a-refused-read-shows-nothing", isinstance(got, str) and "1 to 99" in got, got)
+got = answered(shown("r1", 1, 99, lines=["of the last batch"] * 100), shown("r2", 100, 100))
+check("lines-of-an-earlier-batch-do-not-count", isinstance(got, str) and "1 to 99" in got, got)
+got = answered(shown("r1", 1, 99, path=os.path.join(folder, "existing.md")), shown("r2", 100, 100))
+check("another-file-does-not-count", isinstance(got, str) and "1 to 99" in got, got)
+got = answered(shown("r1", 1, 100, error=True))
+check("only-a-refused-read-is-no-read", isinstance(got, str) and "1 to 100" in got, got)
+got = answered()
+check("codes-handed-by-another-agent-are-refused", isinstance(got, str) and "1 to 100" in got, got)
+put("work.md", "\n".join(code[:1] + ["+x"] * 98 + code[-1:]) + "\n")
+got = answered([l for n in range(2, 100, 2) for l in shown(f"r{n}", n, n, lines=["+x"] * 100)], shown("z", 100, 100))
+check("a-long-list-of-unread-lines-is-cut", isinstance(got, str) and "more" in got and len(got) < 1500, got)
+put("work.md", "\n".join(code) + "\n")
+check("a-read-that-can-be-told-says-nothing", not any(said), said)
+# what cannot be told refuses nothing: the nonce alone decides, as before, and the person is told once
+os.remove(judge)
+os.makedirs(os.path.join(folder, "existing"), exist_ok=True)
+put("existing/handed", "1\n")
+got = record({"verdicts": [{"rule": "DR-1", "verdict": "complies", "file": "not/in/the/check.py"}], "code_nonce": NONCE})
+check("a-refused-answer-tells-the-agent-alone", "hookSpecificOutput" in got and said[-1] is None, (got, said[-1]))
+os.remove(os.path.join(folder, "existing", "handed"))
+got = record({"verdicts": [{"rule": "DR-1", "verdict": "complies"}], "code_nonce": NONCE})
+check("no-transcript-falls-back-to-the-nonce", got.get("verdicts"), got)
+check("no-transcript-tells-the-person", "could not confirm" in (said[-1] or "") or "pas pu confirmer" in (said[-1] or ""), said[-1])
+record({"verdicts": [{"rule": "DR-1", "verdict": "complies"}], "code_nonce": NONCE})
+check("the-person-is-told-once-per-check", said[-1] is None, said[-1])
+os.remove(os.path.join(folder, "existing-told"))
+got = answered(shown("r1", 90, 100, sep=" | "))
+check("an-unknown-format-falls-back-to-the-nonce", isinstance(got, dict) and said[-1], (got, said[-1]))
+os.remove(work_md)
+got = answered()
+check("inline-code-needs-no-read", isinstance(got, dict), got)
+os.remove(os.path.join(folder, "nonce"))
 
 shutil_ok = __import__("shutil").rmtree(TMP, ignore_errors=True)
 if failed:
