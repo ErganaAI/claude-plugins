@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.56.3 (2026-12-31)
+
+- Ergana's Reviewer can search the code again in sessions where Claude Code has no Grep tool: it uses `git grep`, on the version under review.
+- A long answer of a search or a file list is cut and says so, and a refused command says which search works.
+
 ## 0.56.2 (2026-12-31)
 
 - A commit on a line that switches branch first (`git switch -c new && git commit`) is now kept on the branch it was made on: the plugin asks git once the command has ended.
