@@ -8,7 +8,8 @@ stdin; no output means no opinion.
 - SendMessage: nobody writes to a Reviewer once it runs.
 - Read, Edit and Write by anyone else: never the folder a Reviewer is handed its code in.
 - In the Reviewer itself: Read, Grep and Glob in the change's checkout; Read alone in the folder of the code it was
-  handed, since a search there would give the code of each part without its text; Bash for git's reads only.
+  handed, since a search there would give the code of each part without its text; Bash for git's reads only, its search
+  included (`git grep`): most sessions have no Grep and no Glob tool.
 """
 
 import json
@@ -40,6 +41,19 @@ GIT_OPTION = re.compile(
     r"word-diff)(?:=.*)?", re.S
 )
 PICKAXE = re.compile(r"-[SG].*", re.S)
+#: `git grep`'s options, a list of its own: -O runs a program, -f reads a file, --no-index and --untracked leave the commits.
+#: Those of one letter may be joined, as everyone types them; the last one of a word may take the next word.
+SEARCH_FLAG = re.compile(
+    r"-(?!h$)[EFGPWchilnoprvw]+|-[EFGPWchilnoprvw]*[ABCm]\d+|-\d+|--(?:after-context|before-context|context|max-count)=\d+|"
+    r"--(?:all-match|and|basic-regexp|cached|count|extended-regexp|files-with-matches|fixed-strings|function-context|"
+    r"ignore-case|invert-match|line-number|no-color|not|only-matching|or|perl-regexp|show-function|word-regexp)"
+)
+SEARCH_VALUE = re.compile(r"(-[EFGPWchilnoprvw]*)([ABCem])")
+EXCLUDED = re.compile(r":(?:[!^]|\(exclude\))")
+#: Claude Code keeps an output of more than 30,000 characters in a file that the Reviewer may not open.
+BOUNDED = " 2>&1 | LC_ALL=C tr '\\000' '\\n' | LC_ALL=C awk " + shlex.quote(
+    'size > 20000 { cut = 1; exit } length($0) > 500 { $0 = substr($0, 1, 500) " [line cut]" } { size += length($0) + 1; print }'
+    ' END { if (cut) print "[Cut here, there is more: name a folder or a longer pattern]"; else if (!NR) print "Nothing found." }')
 PLAIN = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 #: What the shell reads outside quotes: a brace or a star could write an option of its own.
@@ -121,33 +135,89 @@ def launch(asked):
                additionalContext="Ergana's Reviewer runs on its own model: the one this call named was left out.")
 
 
+def unescaped(quoted):
+    """A quoted text without what a pattern may hold and the shell keeps as it is there."""
+    return re.sub(r"[\\!$]" if quoted[0][0] == "'" else r"[\\!]", "", quoted[0])
+
+
+def search(words, top):
+    """The arguments of ``git grep`` for those a Reviewer typed, or None. What git searches is always a commit's: the one
+    named, else the one under review, as the Reviewer's own index holds it. Never a file of the disk."""
+    flags, patterns, at = [], [], 0
+    while at < len(words) and words[at].startswith("-") and words[at] != "--":
+        word, value = words[at], SEARCH_VALUE.fullmatch(words[at])
+        at += 1
+        if value and at < len(words) and (value[2] == "e" or re.fullmatch(r"\d+", words[at])):
+            flags += [word, words[at]]
+            patterns += [words[at]] if value[2] == "e" else []
+            at += 1
+        elif SEARCH_FLAG.fullmatch(word):
+            flags += [word] if word != "--cached" else []
+        else:
+            return None
+    if not patterns:
+        if at == len(words) or words[at] == "--":
+            return None
+        flags += ["-e", words[at]]
+        at += 1
+    named, paths = words[at:], []
+    if "--" in named:
+        cut = named.index("--")
+        named, paths = named[:cut], named[cut + 1 :]
+    else:  # git's own order: commits, then paths. A name that is neither is an error git says.
+        cut = next((n for n, word in enumerate(named) if word.startswith(":") or "*" in word
+                    or os.path.lexists(os.path.join(top, word))), len(named))
+        named, paths = named[:cut], named[cut:]
+    for word in named + paths:
+        path = os.path.normpath(os.path.join(top, EXCLUDED.sub("", word, count=1)))
+        if leaves(word) or leaves(EXCLUDED.sub("", word, count=1)) or word.startswith("-") or (
+            word.startswith(":") and not EXCLUDED.match(word)
+        ) or os.path.realpath(path) != path:  # through a link, where git finds nothing and would not say why
+            return None
+    return [*flags, *(named or ["--cached"]), "--", *paths]
+
+
+def leaves(word):
+    """Whether a word may name something outside the checkout."""
+    return word.startswith(("/", "~")) or "=/" in word or ".." in re.split("[/=]", word)
+
+
 def git_read(command, top, cwd, own):
     """The command to run for ``command``, one git read of the checkout ``top`` run in ``cwd``; None when it is not one.
     It runs in ``own``, the Reviewer's git folder (review-input.py, ``own_git``): no configuration but git's defaults, so
     no program that the developer's, the repository's or another agent's names (filters, hooks, signature checks...)."""
-    if not isinstance(command, str) or not PLAIN.fullmatch(command) or not BARE.fullmatch(
-        QUOTED.sub("", command)
-    ):
-        return None
     try:
-        words = shlex.split(command)
+        words = shlex.split(command) if isinstance(command, str) else []
     except ValueError:
+        return None
+    searches = (words[3:4] if words[1:2] == ["-C"] else words[1:2]) == ["grep"]
+    typed = QUOTED.sub(unescaped, command) if searches else command
+    if not words or not PLAIN.fullmatch(typed) or not BARE.fullmatch(QUOTED.sub("", command)):
         return None
     if words[:2] == ["git", "-C"] and len(words) > 2 and os.path.realpath(words[2]) == top:
         words = ["git", *words[3:]]
     elif os.path.realpath(cwd) != top:  # a folder below may be another checkout
         return None
-    if len(words) < 2 or words[0] != "git" or words[1] not in GIT_READS:
+    if len(words) < 2 or words[0] != "git" or words[1] not in GIT_READS | {"grep"}:
         return None
-    for word in words[2:]:
-        if word.startswith(("/", "~")) or "=/" in word or ".." in re.split("[/=]", word):
+    if words[1] == "grep":
+        asked = search(words[2:], top)
+        if asked is None:
             return None
-        if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
-            return None
+        words[2:] = asked
+    else:
+        for word in words[2:]:
+            if leaves(word):
+                return None
+            if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
+                return None
     submodules = ["--ignore-submodules=dirty"] if words[1] in ("diff", "show", "log", "status") else []
+    # Which files are text is read in the commit too: an attribute written since could hide one from a search.
+    attributes = ["GIT_ATTR_SOURCE=HEAD"] if words[1] == "grep" else []
     return 'env -i PATH="$PATH" ' + shlex.join([
-        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", "git", "-C", top, f"--git-dir={own}", f"--work-tree={top}", "-c",
-        "core.quotePath=false", words[1], *submodules, *words[2:]])  # a submodule has a configuration of its own
+        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", *attributes, "git", "--no-pager", "-C", top, f"--git-dir={own}",
+        f"--work-tree={top}", "-c", "core.quotePath=false", words[1], *submodules, *words[2:]]) + (  # a submodule has a configuration of its own
+        BOUNDED if words[1] in ("grep", "ls-files") else "")
 
 
 def reviewer(hook, tool, asked):
@@ -162,10 +232,14 @@ def reviewer(hook, tool, asked):
         command = git_read(asked.get("command"), top, cwd, os.path.join(folder, "git"))
         if command:
             decide("allow", "Ergana's Reviewer: a git read.", updatedInput={**asked, "command": command})
-        deny("Ergana's Reviewer changes nothing: one git command at a time, among diff, show, log, blame, status, ls-files,"
-             " ls-tree, merge-base and rev-parse, on this repository's own paths, with no pipe and no redirection, and"
-             " each usual option spelled whole and apart (`-w -L 1,9`, not `-wL1,9`). From another folder, one below"
-             f" included, start it with `git -C {top}`.")
+        git = "git" if os.path.realpath(cwd) == top else f"git -C {shlex.quote(top)}"
+        deny(f"To search the code, `{git} grep -nE 'one|two' -- 'folder/*.py'`. To find a file by its name,"
+             f" `{git} ls-files '*name*'`. Both read the version under review, and grep takes the pattern in quotes after"
+             " its options, which are -n -i -w -l -c -o -p -W -v -h -r, -E -F -G -P, -e, and -A -B -C -m with a number."
+             " Ergana's Reviewer changes nothing: one git command at a time, among grep, diff, show, log, blame, status,"
+             " ls-files, ls-tree, merge-base and rev-parse, on this repository's own paths, through no link, with no pipe"
+             " and no redirection, and, but for grep, each usual option spelled whole and apart (`-w -L 1,9`, not"
+             f" `-wL1,9`). From another folder, one below included, start it with `git -C {top}`.")
     named = asked.get("file_path" if tool == "Read" else "path")
     named = named if isinstance(named, str) else ""
     path = os.path.realpath(os.path.join(cwd, named))

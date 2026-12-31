@@ -269,7 +269,9 @@ workspace has a voice, only the script's words are sent to be spoken.
   recorded, or a day; the hashes of what each Reviewer read stay 30 days (`reviewed/`), so that a second review is
   handed only what moved. The Reviewer changes nothing: `scripts/review-gate.py` keeps its reading and its searches in
   the change's folder and its commands to a list of git's reads and options, run in a git folder of its own with no
-  configuration, so that no program one names runs (filters, hooks, signature checks). It refuses any other prompt,
+  configuration, so that no program one names runs (filters, hooks, signature checks). Its search is `git grep`, with a
+  list of options of its own, on the version under review and never on the files on disk, and a long answer is cut and
+  says so. It refuses any other prompt,
   option or later message to it, and any other agent that opens the parts. From 0.53.1 a model named in its start is
   left out instead, the start approved and the session told so: it runs on its own, unless another hook of yours
   rewrites the same call. The change and the Reviewer's kind are read in the first message of the subagent's
