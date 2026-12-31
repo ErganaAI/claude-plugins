@@ -785,6 +785,7 @@ loose = repo()  # a detached HEAD
 subprocess.run(["git", "-C", loose, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"],
                check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
 subprocess.run(["git", "-C", loose, "checkout", "-q", "--detach"], check=True)
+os.mkdir(os.path.join(work, "sub"))
 for name, command, cwd, branch in [
     ("new", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "feat/new"),
     ("new-options", "git switch -q -c feat/new --no-track origin/main 2>&1 && git commit -m x", work, "feat/new"),
@@ -812,6 +813,25 @@ for name, command, cwd, branch in [
     ("fails-folder", "git switch feat; git commit -m x", work, "feat/work"),
     ("fails-then-lands", "git switch -c feat/there 2>/dev/null || git switch feat/there; git commit -m x", work, "feat/there"),
     ("lands-or-creates", "git switch feat/there || git switch -c feat/there; git commit -m x", work, "feat/there"),
+    ("fails-start", "git switch -c feat/new origin/typo; git commit -m x", work, "feat/work"),
+    ("fails-start-after-and", "git fetch && git switch -c feat/new origin/later && git commit -m x", work, "feat/new"),
+    ("fetched", "git fetch && git switch feat/later && git commit -m x", work, "feat/later"),
+    # `||`: what follows runs only when the one before failed
+    ("or-not-run", "git switch feat/there || git switch feat/remote; git commit -m x", work, "feat/there"),
+    ("or-after-test", '[ "$(git branch --show-current)" != main ] || git switch -c feat/new; git commit -m x', work, "feat/work"),
+    ("or-after-true", "true || git switch -C feat/there; git commit -m x", work, "feat/work"),
+    ("or-exit", "git switch -c feat/new || exit 1; git commit -m x", work, "feat/new"),
+    ("and-not-run", "git switch feat/typo && git switch feat/there; git commit -m x", work, "feat/work"),
+    # another folder of the same checkout
+    ("same-checkout-cd", "git switch -c feat/new && cd sub && git commit -m x", work, "feat/new"),
+    ("same-checkout-C", "git -C sub switch -c feat/new; git commit -m x", work, "feat/new"),
+    # restoring files is no switch
+    ("theirs", "git switch feat/there; git merge main; git checkout --theirs a.json && git commit -m x", work, "feat/there"),
+    ("patch", "git switch feat/there; git checkout -p feat/remote; git commit -m x", work, "feat/there"),
+    # a branch the line itself created
+    ("made-by-branch", "git branch feat/new; git switch feat/new; git commit -m x", work, "feat/new"),
+    ("made-then-back", "git switch -c feat/new; git switch feat/there; git switch feat/new; git commit -m x", work, "feat/new"),
+    ("branch-list", "git branch; git branch -d feat/there; git commit -m x", work, "feat/work"),
     ("forced", "git switch -C feat/there && git commit -m x", work, "feat/there"),
     ("file", "git checkout app.py && git commit -m x", work, "feat/work"),
     ("back", "git switch - && git commit -m x", work, "feat/work"),
@@ -819,6 +839,7 @@ for name, command, cwd, branch in [
     ("detached", "git commit -m x", loose, None),
     ("detached-new", "git switch -c feat/new && git commit -m x", loose, "feat/new"),
     ("detached-fails", "git switch feat/typo; git commit -m x", loose, None),
+    ("head-wins", "git switch feat/there; gh pr create --head fix/named --fill", work, "fix/named"),
     ("detaches", "git switch --detach && git commit -m x", work, None),
 ]:
     p, c, n = shell(command, cwd)
