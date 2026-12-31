@@ -394,8 +394,8 @@ def fingerprint_from(top, base, until):
 def as_started(sid, top, fingerprint, until):
     """Whether this checkout is as the session's start left it, for a record that began there but could not read a
     command's folder (server#3270) or holds it (`untouched`). Its fingerprint, which hashes the
-    checkout's path, is the start's; so is its HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
-    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
+    checkout's path, is the start's; so is its HEAD (a commit of edits from before, or a commit and its revert,
+    leaves the fingerprint as it was), and no branch of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
     file edited before the start then gives another fingerprint, since the pull moved the base it hashes, so the same
     edits on the start's HEAD are compared too (claude-plugins#338). An edit
     fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged. Once
