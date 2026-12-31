@@ -55,7 +55,8 @@ BOUNDED = " 2>&1 | LC_ALL=C tr '\\000' '\\n' | LC_ALL=C awk " + shlex.quote(
     'size > 20000 { cut = 1; exit } length($0) > 500 { $0 = substr($0, 1, 500) " [line cut]" } { size += length($0) + 1; print }'
     ' END { if (cut) print "[Cut here, there is more: name a folder or a longer pattern]"; else if (!NR) print "Nothing found." }')
 PLAIN = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
-QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+#: A quoted text, ended where the shell ends it: between double quotes, a backslash keeps the quote after it in the text.
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.S)
 #: What the shell reads outside quotes: a brace or a star could write an option of its own.
 BARE = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~-]*")
 

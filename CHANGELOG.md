@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.56.4 (2026-12-31)
+
+- Ergana's Reviewer can search for a text that holds double quotes: `git grep "a \"quoted\" word"` is no longer refused.
+
 ## 0.56.3 (2026-12-31)
 
 - Ergana's Reviewer can search the code again in sessions where Claude Code has no Grep tool: it uses `git grep`, on the version under review.
