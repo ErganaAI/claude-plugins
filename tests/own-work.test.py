@@ -441,11 +441,9 @@ os.remove(os.path.join(mine, "before.txt"))
 # The folder a session started in, recorded on a doubt (a command in the background), is asked for no check while it is
 # as it started, from there and from a worktree; the session's own work there still is (claude-plugins#397).
 def home_of(sid, start=True):
-    """A clone cloned an hour ago with a file from before, a worktree of it, and a session started in the clone."""
+    """A clone with a file from before, a worktree of it, and a session started in the clone."""
     home, away = os.path.join(TMP, "home-" + sid), os.path.join(TMP, "away-" + sid)
-    subprocess.run(["git", "clone", "-q", os.path.join(TMP, "origin.git"), home], check=True, capture_output=True,
-                   env=env(GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
-                           GIT_COMMITTER_DATE="%d +0000" % (time.time() - 3600)))
+    clone("home-" + sid)
     git(home, "config", "user.name", "t")
     git(home, "config", "user.email", "t@t")
     git(home, "worktree", "add", "-q", "-b", "away-" + sid, away, "origin/main")
@@ -478,13 +476,15 @@ with open(os.path.join(home, "old.txt"), "a") as f:
 check("an edit of a file from before is changed", of_home("h2", away) == [True], listed(sid="h2", cwd=away))
 
 SIDE = "git switch -q -c side-%s; echo x > side.txt; git add side.txt; git commit -qm side; git switch -q main"
-for sid, background in (("h3", False), ("h4", True)):
+DATED = "export GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'; "
+for sid, background, before in (("h3", False, ""), ("h4", True, ""), ("h7", True, DATED)):
     home, away = home_of(sid)
     bash("sleep 0", sid=sid, cwd=home, background=True)
-    bash(SIDE % sid, sid=sid, cwd=home, background=background)
+    bash(before + SIDE % sid, sid=sid, cwd=home, background=background)
     head = subprocess.run(["git", "-C", home, "log", "-1", "--format=%s", "side-" + sid], capture_output=True, text=True)
+    # h3 in the foreground, h4 in the background, h7 with a date from before the session
     check("the commit was made (%s)" % sid, head.stdout.strip() == "side", head)
-    check("a commit on another branch, then back, stays changed (background: %s)" % background,
+    check("a commit on another branch, then back, stays changed (%s)" % sid,
           of_home(sid, home) == [True], listed(sid=sid, cwd=home))
 
 home, away = home_of("h5")
