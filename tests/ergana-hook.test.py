@@ -790,6 +790,8 @@ subprocess.run(["git", "-C", loose, "checkout", "-q", "--detach"], check=True)
 os.mkdir(os.path.join(work, "sub"))
 open(os.path.join(work, "app.py"), "w").close()
 subprocess.run(["git", "-C", work, "add", "app.py"], check=True)
+subprocess.run(["git", "-C", work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app"], check=True,
+               env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
 for name, command, cwd, branch in [
     ("new", "git switch -c feat/new origin/main && git add -A && git commit -m x", work, "feat/new"),
     ("new-options", "git switch -q -c feat/new --no-track origin/main 2>&1 && git commit -m x", work, "feat/new"),
@@ -843,6 +845,35 @@ for name, command, cwd, branch in [
      work, "feat/new"),
     ("switch-in-a-path", "git switch -c feat/new && git add ui/switch.tsx checkout.py && git commit -m x", work, "feat/new"),
     ("block-tied", 'if [ "$X" = main ]; then\n  echo a && git switch -c feat/new\nfi\ngit commit -m x', work, "feat/work"),
+    ("exists-then", "git rev-parse --verify feat/there 2>/dev/null && git switch feat/there || git switch -c feat/there; git commit -m x",
+     work, "feat/there"),
+    ("exists-quoted", 'git show-ref --verify --quiet "refs/heads/feat/there" && git switch feat/there || git switch -c feat/there; git commit -m x',
+     work, "feat/there"),
+    ("exists-after-unread", "make clean; git rev-parse --verify feat/there && git switch -C feat/passed; git commit -m x", work, "feat/work"),
+    ("exists-elsewhere", "cd other; git rev-parse --verify feat/there && git -C ../ switch -C feat/passed; git -C .. commit -m x", work,
+     "feat/work"),
+    ("refused-or", "git switch feat/tree || git switch -c feat/new; git commit -m x", work, "feat/new"),
+    ("refused-and-or", "git switch feat/tree && git pull || git switch -c feat/new; git commit -m x", work, "feat/new"),
+    ("refused-unread", "git worktree remove feat/tree; git switch feat/tree || git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("refused-ignored", "git switch --ignore-other-worktrees feat/tree || git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("made-by-worktree", "git worktree add -b feat/new ../w; git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("comment-switch", '# run "make"; git switch -C feat/passed\ngit commit -m x', work, "feat/work"),
+    ("dollar-quote", "echo $'it\\'s done\n# notes'; git commit -m x", work, "feat/work"),
+    ("pipe-skipped", "false && echo a | git switch -C feat/passed; git commit -m x", work, "feat/work"),
+    ("pipe-skipped-or", "true || echo a | git switch -C feat/passed && git commit -m x", work, "feat/work"),
+    ("pipe", "git switch -c feat/new 2>&1 | tail -1\ngit commit -m x", work, "feat/new"),
+    ("block-either", 'if [ "$X" ]; then\n  git switch feat/there || git switch feat/there\nfi\ngit commit -m x', work, "feat/work"),
+    ("printf-fails", "printf %d x && git switch -C feat/passed; git commit -m x", work, "feat/work"),
+    ("bad-name", "git switch -c a..b; git commit -m x", work, "feat/work"),
+    ("wrong-option", "git switch -B feat/passed; git commit -m x", work, "feat/work"),
+    ("either-guarded", '[ "$X" ] || git switch feat/new || git switch -c feat/new; git commit -m x', work, "feat/work"),
+    ("either-guarded-tied", '[ "$X" ] || git switch feat/new || git switch -c feat/new && git commit -m x', work, "feat/work"),
+    ("pushd", "pushd other && git switch -c feat/x && popd && git commit -m x", work, "feat/work"),
+    ("parenthesis-cd", "(cd other && git switch -c feat/x && git pull) && git commit -m x", work, "feat/work"),
+    ("value", "N=$(date +%s) R=${N}\ngit switch -c feat/new\ngit commit -m x", work, "feat/new"),
+    ("value-open", "X=$(false && true; git switch -C feat/passed; true)\ngit commit -m x", work, "feat/work"),
+    ("comment-parenthesis", '# Create the "new" branch (from main)\ngit switch -c feat/new\ngit commit -m x', work, "feat/new"),
+    ("comment-end", "git switch -c feat/new # let's start\ngit commit -m 'x'", work, "feat/new"),
     ("either-unsure", "ls missing && git switch feat/there || git switch -c feat/there; git commit -m x", work, "feat/work"),
     ("deleted", "git branch -D feat/there; git switch -c feat/there && git commit -m x", work, "feat/there"),
     ("deleted-itself", "git branch -D feat/work && git switch feat/there; git commit -m x", work, "feat/work"),
@@ -913,6 +944,23 @@ for name, command, cwd, branch in [
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
     check("shell-switch-" + name, n == 1 and "shell" in a and a.get("branch") == branch and command not in json.dumps(c["body"]), a)
+# git refuses to change a file that is not committed, and any switch while a merge waits
+open(os.path.join(work, "other.txt"), "w").close()
+subprocess.run(["git", "-C", work, "branch", "feat/same"], check=True)
+waits = os.path.join(work, ".git", "MERGE_HEAD")
+for name, path, command, branch in [
+    ("dirty", "app.py", "git switch feat/there; git commit -am x", "feat/work"),
+    ("dirty-elsewhere", "app.py", "git switch feat/same; git commit -am x", "feat/same"),
+    ("dirty-start", "app.py", "git switch -c feat/new feat/there; git commit -am x", "feat/work"),
+    ("dirty-new", "app.py", "git switch -c feat/new; git commit -am x", "feat/new"),
+    ("dirty-tied", "app.py", "git switch feat/there && git commit -am x", "feat/there"),
+    ("merging", waits, "git switch -c feat/new; git commit -m x", "feat/work"),
+]:
+    with open(os.path.join(work, path), "w") as f:
+        f.write("x")
+    p, c, n = shell(command)
+    check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
+    open(os.path.join(work, path), "w").close() if path == "app.py" else os.remove(waits)
 subprocess.run(["git", "-C", work, "update-ref", "-d", "refs/remotes/origin/HEAD"], check=True)  # the checks' own switch
 # a long line is read at once: no pattern goes over it again and again
 for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000)):
