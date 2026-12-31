@@ -487,6 +487,18 @@ for sid, background, before in (("h3", False, ""), ("h4", True, ""), ("h7", True
     check("a commit on another branch, then back, stays changed (%s)" % sid,
           of_home(sid, home) == [True], listed(sid=sid, cwd=home))
 
+# The same, then a pull that moves main: its entries alone cannot tell the commit, whose dates are from before.
+home, away = home_of("h8")
+with open(os.path.join(seed, "landed.txt"), "a") as f:
+    f.write("x\n")
+git(seed, "add", "landed.txt")
+git(seed, "commit", "-qm", "landed for h8")
+git(seed, "push", "-q", "origin", "HEAD:main")
+bash(DATED + SIDE % "h8", sid="h8", cwd=home, background=True)
+bash("git pull -q --ff-only", sid="h8", cwd=home)
+check("the pull moved main", os.path.exists(os.path.join(home, "landed.txt")))
+check("a backdated commit then a pull stays changed", of_home("h8", home) == [True], listed(sid="h8", cwd=home))
+
 home, away = home_of("h5")
 shutil.rmtree(os.path.join(home, ".git", "logs"))
 bash("sleep 0", sid="h5", cwd=home, background=True)

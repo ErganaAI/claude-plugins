@@ -415,21 +415,19 @@ def as_started(sid, top, fingerprint, until):
 
 def untouched(sid, top, fingerprint, until):
     """Whether a checkout the record holds, on a doubt perhaps (a command in the background), is the folder the session
-    started in with none of its work (claude-plugins#397): as it started, and its HEAD never moved since, but by the
-    pulls `as_started` read. A commit made on another branch, then a switch back, leaves the folder as it was, and the
-    record may not have seen it: git wrote each move in its reflog, whose file is then newer than the start. The file's
-    time, not the entries': those take the date a command sets (GIT_COMMITTER_DATE). No reflog proves nothing."""
+    started in with none of its work (claude-plugins#397): as it started, and its HEAD never moved since. A commit made
+    on another branch, then a switch back, leaves the folder as it was, and the record may not have seen it: git wrote
+    each move in its reflog, whose file is then newer than the start. The file's time, not the entries': those take the
+    date a command sets (GIT_COMMITTER_DATE), so a pull, told by its entries alone, counts as a change here. No reflog
+    proves nothing."""
     if not as_started(sid, top, fingerprint, until):
         return False
     try:
         began = os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime_ns
-        now = [subprocess.run(GIT + ["-C", top, "rev-parse"] + args, capture_output=True, text=True,
-                              errors="surrogateescape", timeout=git_time(until), env=git_env())
-               for args in (["--verify", "-q", "HEAD"], ["--git-path", "logs/HEAD"])]
-        if any(r.returncode for r in now):
-            return False
-        return now[0].stdout.strip() != kept("own", sid + ".head").split("\n")[0] \
-            or os.stat(os.path.join(top, now[1].stdout.rstrip("\n"))).st_mtime_ns < began
+        log = subprocess.run(GIT + ["-C", top, "rev-parse", "--git-path", "logs/HEAD"], capture_output=True, text=True,
+                             errors="surrogateescape", timeout=git_time(until), env=git_env())
+        return log.returncode == 0 and \
+            os.stat(os.path.join(top, log.stdout.rstrip("\n"))).st_mtime_ns < began
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
