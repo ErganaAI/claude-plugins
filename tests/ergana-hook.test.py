@@ -906,6 +906,13 @@ for name, command, cwd, branch in [
     ("checkout-dashes-then", "git switch -c feat/new; git checkout main --; git commit -m x", work, "main"),
     ("orphan", "git switch --orphan feat/new; git commit -m x", work, "feat/work"),
     ("orphan-tied", "git switch --orphan feat/new && git commit -m x", work, "feat/new"),
+    ("shell-given", 'git switch feat/there && bash -c "git switch feat/work" && git push', work, "feat/work"),
+    ("eval", 'git switch feat/there && eval "git switch feat/work" && git push', work, "feat/work"),
+    ("files-beside", "git switch feat/there && git checkout -- a & git switch feat/work && git push", work, "feat/work"),
+    ("comment-in-backquotes", "npm ci `# needed for #12` && git commit -m x", work, "feat/work"),
+    ("track-forced", "git switch -f --track origin/feat/remote && git commit -m x", work, "feat/remote"),
+    ("no-track", "git switch -c feat/new --no-track origin/feat/remote\ngit commit -m x", work, "feat/new"),
+    ("am-waits", "git am fix.patch; git switch -c feat/new; git add -A; git commit -m x", work, "feat/work"),
     ("options-apart", "git switch -f -m -C feat/passed; git commit -m x", work, "feat/work"),
     ("options-tied", "git switch -f -C feat/passed && git commit -m x", work, "feat/passed"),
     ("creates-twice", "git switch -C feat/passed -c main; git commit -m x", work, "feat/work"),
@@ -1002,6 +1009,12 @@ for name, path, command, branch in [
     check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
     open(os.path.join(work, path), "w").close() if path == "app.py" else os.remove(waits)
 subprocess.run(["git", "-C", work, "update-ref", "-d", "refs/remotes/origin/HEAD"], check=True)  # the checks' own switch
+# a staged name that is no UTF-8 (macOS cannot hold such a file, the index can)
+blob = subprocess.run(["git", "-C", work, "hash-object", "-w", "--stdin"], input=b"", capture_output=True).stdout.strip()
+subprocess.run(["git", "-C", work, "update-index", "--index-info"], input=b"100644 " + blob + b"\tcaf\xe9.txt\n", check=True)
+p, c, n = shell("git switch feat/there; git commit -m x")
+check("shell-switch-latin-name", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work", c)
+subprocess.run(["git", "-C", work, "update-index", "--index-info"], input=b"0 " + b"0" * 40 + b"\tcaf\xe9.txt\n", check=True)
 # a pipe in a file's place is never opened: nothing would write to it
 os.remove(os.path.join(work, "app.py"))
 os.mkfifo(os.path.join(work, "app.py"))
@@ -1023,11 +1036,33 @@ os.utime(os.path.join(work, "app.py"), (1, 1))
 p, c, n = shell("git switch feat/there; git commit -m x")
 check("shell-switch-starts-nothing", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/there"
       and not os.path.exists(started), c)
+# nor is an object that is not there fetched, by a program that the checkout names
+def plumb(*args, given=""):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(["git", "-C", work, *args], input=given, capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+
+tree = plumb("mktree", given="100644 blob %s\tfar.txt\n" % plumb("hash-object", "-w", "--stdin", given="far"))
+plumb("branch", "feat/far", plumb("commit-tree", tree, "-m", "far"))
+p, c, n = shell("git switch feat/far; git commit -m x")
+check("shell-switch-other-tree", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/far", c)
+lacks = {"extensions.partialclone": "origin", "remote.origin.promisor": "true", "core.sshCommand": "touch %s; false" % started}
+for key, value in lacks.items():
+    subprocess.run(["git", "-C", work, "config", key, value], check=True)
+missing = os.path.join(work, ".git", "objects", tree[:2], tree[2:])
+os.rename(missing, missing + "-away")
+p, c, n = shell("git switch feat/far; git commit -m x")
+check("shell-switch-fetches-nothing", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work"
+      and not os.path.exists(started), c)
+os.rename(missing + "-away", missing)
+for key in lacks:
+    subprocess.run(["git", "-C", work, "config", "--unset", key], check=True)
 for key in own:
     subprocess.run(["git", "-C", work, "config", "--unset", key], check=True)
 os.remove(attributes)
 # a long line is read at once: no pattern goes over it again and again
-for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000)):
+for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000),
+                      ("shells", "git switch x; " + "sh " * 15000)):
     began = time.monotonic()
     p, c, n = shell(command + "\ngit commit -m x")
     check("shell-long-" + name, n == 1 and time.monotonic() - began < 10, time.monotonic() - began)

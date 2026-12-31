@@ -107,13 +107,16 @@ MAX_CHECKOUTS = 4
 
 
 def git(cwd, args, until):
-    """git's output in cwd, stripped, or None (an error, or no time left before `until`)."""
+    """git's output in cwd, stripped, or None (an error, or no time left before `until`). It starts no program that the
+    checkout's own configuration names: no file watcher, and no fetch of an object that a partial clone lacks
+    (GIT_ALLOW_PROTOCOL says it to a git older than 2.45)."""
     left = until - time.monotonic()
     if left < 0.2:
         return None
     try:
-        r = subprocess.run(["git", "-C", cwd, "-c", "core.fsmonitor=false"] + args, capture_output=True, text=True, timeout=left)
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(["git", "-C", cwd, "-c", "core.fsmonitor=false"] + args, capture_output=True, text=True,
+                           timeout=left, env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"})
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError: a file name that is no UTF-8
         return None
     return r.stdout.strip() if r.returncode == 0 else None
 
@@ -280,6 +283,8 @@ STAYS = re.compile(
     r"|clean|apply|config|tag|remote|rev-parse|rev-list|show-ref|for-each-ref|cat-file|ls-files|merge-base"
     r"|stash(?!\s+branch\b)|branch\s+--(?:show-current|list)|rebase(?=(?:\s+(?:-q|--quiet|--autostash|--continue|--abort))*"
     r"(?:\s+[^\s-]\S*)?\s*$))(?![^\s)])")
+#: What may switch without a git command of the segment saying so: `gh`, or a text given to a shell.
+GIVEN = r"\bgh\s+pr\s+checkout\b|\beval\s|\b(?:ba|z|da|k)?sh(?:\s+-[\w-]+)*\s+-\w*c\s"
 #: What a single `&` starts goes on beside the rest of the line.
 BESIDE = re.compile(r"(?<![>&])&(?![>&])")
 #: Those that may leave a merge waiting, on which git refuses to switch.
@@ -291,7 +296,7 @@ CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
 FILES = {"--", "-p", "--patch", "--ours", "--theirs", "-2", "-3", "--overlay", "--no-overlay"}
 NO_MATTER = {"-q", "--quiet", "--progress", "--no-progress"}
 #: Those with which git may refuse the switch.
-MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track", "--no-track"}
+MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track"}
 #: What read_switch says of a switch that lands on the branch it names, whichever the checkout was on.
 LANDS = {"new", "forced", "there", "maybe"}
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
@@ -309,7 +314,7 @@ def unquoted(command):
     the command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a command,
     never splits a segment, and never reaches a request. A quoted plain word keeps its text behind a control character,
     for read_switch alone: no other pattern takes it for a name or a folder that exists."""
-    nested = False
+    nested, ticks = False, 0  # ticks: the backquotes outside quotes so far
 
     def opens(text):
         for _ in range(3):
@@ -326,14 +331,17 @@ def unquoted(command):
         return "\x01" + word if text[0] != "$" and re.fullmatch(r"[\w./-]+", word) else MASKED
 
     def read(word):
-        nonlocal nested
+        nonlocal nested, ticks
         text = word.group(1)
         if not text:
             text = QUOTED.sub(kept, word.group())
             nested = nested or opens(text[text.find("${"):] if "${" in text else "")
+            ticks += text.count("`")
+        elif ticks % 2:
+            nested = True
         elif not nested:
             return ""
-        # Past a quote that holds another, what is quoted, a comment or a command is not told apart. The text stays, so
+        # Past a quote or a backquote that holds another, what is quoted, a comment or a command is not told apart. The text stays, so
         # that no commit is hidden, and a switch in it is one no pattern reads (moves).
         return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", re.sub(r"['\"]", "", text)) if nested else text
 
@@ -346,7 +354,7 @@ def moves(segment):
     """What a segment that is no switch may do: "hidden" (move the checkout to another branch, in a text no pattern
     reads: `then git switch x`, `git co x`, `x & y`), "merges" (leave a merge waiting) or None."""
     verbs = [segment[m.end():] for m in VERB.finditer(segment)]
-    if BESIDE.search(segment) or re.search(r"\bgh\s+pr\s+checkout\b", segment) \
+    if BESIDE.search(segment) or re.search(GIVEN, segment) \
             or not all(STAYS.match(v) for v in verbs):
         return "hidden"
     return "merges" if any(MERGES.match(v) for v in verbs) else None
@@ -375,9 +383,11 @@ def read_switch(verb, args):
     if verb == "branch" and unsure:
         return None, "unread", None
     names, start = [w for w in words if not w.startswith("-")], None
-    if verb != "branch" and options != {"-t"} and options != {"--track"}:
-        unsure = unsure or bool(options & MAY_REFUSE)
-        options -= MAY_REFUSE
+    if verb != "branch":
+        # without a new name, `--track origin/x` names the branch itself
+        refusing = options & (MAY_REFUSE if create else MAY_REFUSE - {"-t", "--track"})
+        unsure = unsure or bool(refusing)
+        options -= refusing | ({"--no-track"} if create else set())
     if verb == "branch":
         if not names or options & {"-l", "--list", "-r", "-a", "--contains", "--merged"}:
             return None
@@ -554,7 +564,7 @@ def landed_on(top, folder, steps, branch, until):
         skipped = joined == "||" and done or joined == "&&" and done is False or joined == "|" and ran is False
         runs = ran if joined == "|" else joined != "?" and (joined not in ("&&", "||") or done is (joined == "&&"))
         ran = False if skipped else runs or None
-        merged = merged or switch == "merges" and not skipped
+        merged = merged or switch in ("merges", "hidden") and not skipped
         if switch == "hidden":
             now, done, before, unread = unknown, None, None, True
         elif i > tied or i == tied and (steps[head][0] != "||" or either or runs):
@@ -627,7 +637,7 @@ def classify_shell(command, base):
             for d in GIT_C.findall(m.group(1)):
                 where = None if where is None else os.path.normpath(os.path.join(where, d))
             if m.group(2) not in ("commit", "push"):
-                steps[-1] = (joined, where, None, "hidden" if lost else read_switch(m.group(2), m.group(3) or ""))
+                steps[-1] = (joined, where, None, "hidden" if lost or BESIDE.search(segment) else read_switch(m.group(2), m.group(3) or ""))
                 continue
             steps[-1] = (joined, where, None, None)
             return (m.group(2), where, steps) if where else None
