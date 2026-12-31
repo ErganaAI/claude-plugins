@@ -438,23 +438,30 @@ with open(os.path.join(mine, "before.txt"), "a") as f:
 check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="v21")[0])
 os.remove(os.path.join(mine, "before.txt"))
 
-# The folder a session started in, recorded on a doubt alone (a command in the background), is asked for no check while
-# it is as it started, from there and from a worktree; a real change there still is (claude-plugins#397).
-home, away = clone("home"), os.path.join(TMP, "away")
-git(home, "remote", "set-head", "origin", "main")
-git(home, "config", "user.name", "t")
-git(home, "config", "user.email", "t@t")
-git(home, "worktree", "add", "-q", "-b", "away", away, "origin/main")
-with open(os.path.join(home, "old.txt"), "w") as f:
-    f.write("from before the session\n")
+# The folder a session started in, recorded on a doubt (a command in the background), is asked for no check while it is
+# as it started, from there and from a worktree; the session's own work there still is (claude-plugins#397).
+def home_of(sid, start=True):
+    """A clone cloned an hour ago with a file from before, a worktree of it, and a session started in the clone."""
+    home, away = os.path.join(TMP, "home-" + sid), os.path.join(TMP, "away-" + sid)
+    subprocess.run(["git", "clone", "-q", os.path.join(TMP, "origin.git"), home], check=True, capture_output=True,
+                   env=env(GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                           GIT_COMMITTER_DATE="%d +0000" % (time.time() - 3600)))
+    git(home, "config", "user.name", "t")
+    git(home, "config", "user.email", "t@t")
+    git(home, "worktree", "add", "-q", "-b", "away-" + sid, away, "origin/main")
+    with open(os.path.join(home, "old.txt"), "w") as f:
+        f.write("from before the session\n")
+    if start:
+        started(sid, home)
+    return home, away
 
 
 def of_home(sid, cwd):
     return [e.get("changed") for e in listed(sid=sid, cwd=cwd) if e.get("branch") == "main"]
 
 
-started("h1", home)
-bash("cd ../away && echo x > new.txt", sid="h1", cwd=home, background=True)
+home, away = home_of("h1")
+bash("cd %s && echo x > new.txt" % away, sid="h1", cwd=home, background=True)
 check("a background command leaves the starting folder unchanged, seen from it", of_home("h1", home) == [False],
       listed(sid="h1", cwd=home))
 check("and seen from a worktree", of_home("h1", away) == [False], listed(sid="h1", cwd=away))
@@ -462,20 +469,32 @@ check("while the worktree it wrote in is changed", listed(sid="h1", cwd=away)[0]
 bash("echo x > written.txt", sid="h1", cwd=home, background=True)
 check("a background write in the starting folder is changed", of_home("h1", home) == [True] and
       of_home("h1", away) == [True], listed(sid="h1", cwd=away))
-os.remove(os.path.join(home, "written.txt"))
-started("h2", home)
+
+home, away = home_of("h2")
 hook("post", {"session_id": "h2", "cwd": home, "tool_name": "Edit", "tool_use_id": "toolu_h2",
               "tool_input": {"file_path": os.path.join(home, "old.txt")}})
 with open(os.path.join(home, "old.txt"), "a") as f:
     f.write("edited\n")
 check("an edit of a file from before is changed", of_home("h2", away) == [True], listed(sid="h2", cwd=away))
-started("h3", home)
-bash("git switch -q -c side; echo x > side.txt; git add side.txt; git commit -qm side", sid="h3", cwd=home)
-bash("git switch -q main", sid="h3", cwd=home)
-check("a folder this session committed in stays changed, back where it started", of_home("h3", home) == [True],
-      listed(sid="h3", cwd=home))
-bash("sleep 0", sid="h4", cwd=home, background=True)
-check("a record with no start proves nothing", False not in of_home("h4", home))
+
+SIDE = "git switch -q -c side-%s; echo x > side.txt; git add side.txt; git commit -qm side; git switch -q main"
+for sid, background in (("h3", False), ("h4", True)):
+    home, away = home_of(sid)
+    bash("sleep 0", sid=sid, cwd=home, background=True)
+    bash(SIDE % sid, sid=sid, cwd=home, background=background)
+    head = subprocess.run(["git", "-C", home, "log", "-1", "--format=%s", "side-" + sid], capture_output=True, text=True)
+    check("the commit was made (%s)" % sid, head.stdout.strip() == "side", head)
+    check("a commit on another branch, then back, stays changed (background: %s)" % background,
+          of_home(sid, home) == [True], listed(sid=sid, cwd=home))
+
+home, away = home_of("h5")
+shutil.rmtree(os.path.join(home, ".git", "logs"))
+bash("sleep 0", sid="h5", cwd=home, background=True)
+check("without a reflog, a doubt stays a change", of_home("h5", home) == [True], listed(sid="h5", cwd=home))
+
+home, away = home_of("h6", start=False)
+bash("sleep 0", sid="h6", cwd=home, background=True)
+check("a record with no start proves nothing", False not in of_home("h6", home), listed(sid="h6", cwd=home))
 
 # A pull that only moves HEAD along origin's default branch is no change of the session's, whoever ran it, in a checkout
 # that holds files from before (claude-plugins#337); a commit, a push or any other move of HEAD since the start is.
