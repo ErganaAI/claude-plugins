@@ -1,5 +1,0 @@
-@media (min-width: theme(--breakpoint-xl)) {
-  .layout {
-    grid-template-columns: 16rem 1fr;
-  }
-}

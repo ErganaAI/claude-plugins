@@ -2,6 +2,15 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.56.1 (2026-12-30)
+
+- The Dashboard's cards about your computer (Claude tokens, CPU) no longer keep saying that Claude is not signed in after an update removed the folder their helper ran from.
+- That helper now ends by itself within a minute, and the end of your next turn in Claude Code starts the current one.
+
+## 0.56.0 (2026-12-30)
+
+- Ergana no longer has rule packs: a push runs no pack check, shows no pack line, and no install is offered at session start.
+
 ## 0.55.0 (2026-12-30)
 
 - When a review starts, the plugin can tell Ergana which files the Reviewer could not read: too large, or not committed. A new file counts only when the session wrote it.

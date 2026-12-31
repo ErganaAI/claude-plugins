@@ -33,11 +33,6 @@ A command with a `git commit` anywhere in it also runs the repository's own chec
 once Ergana has not refused, and also when Ergana is slow or unreachable: the wait for Ergana is then capped at
 20 s, and its failure becomes one line beside the checks' answer. A machine not signed in runs none.
 
-A push after a commit on the same line (#276): the commit is sent as above and, at the same time, plugin_settings is asked
-for the pushed checkout's packs, whose answer is not waited for much longer than the commit's. With one on, the push gets its own before_edit and the checks run on what it changes and
-on the files the commits are about to take (line_packs). A line with anything but known commands (repo-checks.py) cannot be judged
-beforehand: it goes through, Enforced or not, and one line says so (DR-0405.D1: only a check that finishes and fails refuses).
-
 Two modes of the check's own, from 0.37.0. `check_done ... at_stop=true fingerprint=<hex> [start_fingerprint=<hex>]` (stop.sh) asks
 Ergana whether the stop is due: it adds origin, branch and repo of the hook's checkout (never a path), prints
 {"through": <bool>} from the answer's structuredContent, and fails (exit 1, nothing on stdout) on anything else, so stop.sh
@@ -65,7 +60,6 @@ import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -102,9 +96,8 @@ say = load("texts.py")["say"]
 
 
 #: Tools whose hook never says a word: a subagent's news is not worth a line, and a server that does not serve
-#: the tool yet (an older Ergana) must not show an error on every subagent or at every session start (the rule packs'
-#: probe, report_pack_tools). report_pack_checks is not quiet: a push whose checks could not be reported says so.
-QUIET = {"session_agent", "subagent_stop", "report_pack_tools"}
+#: the tool yet (an older Ergana) must not show an error on every subagent.
+QUIET = {"session_agent", "subagent_stop"}
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 #: A branch or an origin URL sent as is: one line, no space or control character.
@@ -331,333 +324,6 @@ def shell_checkout(arguments, found, until):
     if named:
         arguments["branch"] = named
     return top
-
-
-#: Seconds kept after the checks of a push for the report to Ergana (its fresh headers included).
-PACK_RESERVE = 30
-#: The server's bound on one report's results (_RESULTS_MAX): more go in several reports.
-PACK_PART = 200
-
-
-#: Seconds the push gives plugin_settings to learn the packs on and where they apply: a cold start of the server
-#: fits; the headers are the ones before_edit is sent with, made once (a token renewal is in their own budget).
-PACK_SETTINGS_SECONDS = 12
-#: On a commit and a push on one line, the packs are asked for with the commit: the seconds they may take after its answer,
-#: and in all when the commit is not one Ergana is told of.
-PACK_LATE_SECONDS = 1
-PACK_ALONE_SECONDS = 3
-#: On a commit and a push on one line, the seconds from the hook's start the packs' part may take when the repository has
-#: checks of its own, which run after it.
-PACK_BEFORE_CHECKS = 60
-
-
-def tool_answer(url, headers, name, arguments, left):
-    """The `result` of one tools/call, or None on a failure. No alarm: a thread can run it."""
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": name, "arguments": arguments}}).encode()
-    try:
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=left) as resp:
-            res = json.loads(resp.read(MAX_ANSWER + 1).decode("utf-8"))["result"]
-        return None if res.get("isError", False) else res
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException):
-        return None
-
-
-def packs_on(url, headers, arguments, left):
-    """plugin_settings' `rule_packs`, [] when no pack is on, None when they could not be learned."""
-    try:
-        res = tool_answer(url, headers, "plugin_settings", arguments, left)
-        packs = json.loads("".join(i["text"] for i in res["content"] if i.get("type") == "text")).get("rule_packs")
-    except (ValueError, LookupError, TypeError, AttributeError):
-        return None
-    return packs if isinstance(packs, list) else None
-
-
-def projects_of(top, here, packs, also=(), whole=True):
-    """The folders of the push's projects these packs apply to (pack-checks.py folders), or None. `also`: files about to
-    be committed; not `whole`: they are not all known, and every project of the checkout counts."""
-    given = {"packs": packs, "also": sorted(also), "all": not whole} if also or not whole else packs
-    try:
-        r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py"), "folders", top],
-                           input=json.dumps(given), capture_output=True, text=True, timeout=10)
-        folders = json.loads(r.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return [f for f in folders if isinstance(f, str) and not os.path.isabs(f)] if isinstance(folders, list) else None
-
-
-def pack_folders(top, here, url, headers, arguments, until):
-    """The push's projects a rule pack on applies to, repo-relative (pack-checks.py folders, with plugin_settings'
-    `rule_packs`, asked with before_edit's headers): Ergana serves `pack_checks` for those folders only. Returns
-    (folders, learned): an answer with no pack on is ([], True); a failure, or the packs not learned by `until`, is
-    ([], False), and the push then goes through with the not-run line, never silently (DR-0405.D1)."""
-    left = min(PACK_SETTINGS_SECONDS, until - time.monotonic())
-    if left < MIN_LEFT:
-        return [], False
-    signal.signal(signal.SIGALRM, on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, left)
-    try:
-        packs = packs_on(url, headers, arguments, left)
-    except Slow:
-        packs = None
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-    folders = projects_of(top, here, packs) if packs else packs
-    return folders or [], folders is not None
-
-
-def printable(line):
-    """A server-worded line on one line with no control character (it could hold an escape sequence)."""
-    return "".join(c for c in " ".join(str(line).split()) if c.isprintable())
-
-
-def pack_gate(text, hook, sid, top, here, deadline, learned, repo=None, start=None, also=()):
-    """The answer of a push's before_edit with the rule packs' checks run (DR-0402.D1 to DR-0405.D1, DR-0456.D1): `pack_checks`
-    is taken out of it (Claude Code is only ever told its own hook JSON); with checks and no deny already, pack-checks.py
-    runs them on the files the push changes, report_pack_checks carries the results (one report per PACK_PART, sent
-    one after another), and Ergana's answers decide: any refuse is a deny with its line and the findings as
-    additionalContext, allow lets the push through (an Advisory
-    pack's findings, DR-0463.D1, still reach the agent as additionalContext and its line the developer). With no refusal, a
-    report that fails is the usual could-not-reach line (exit 1: the push goes through). Packs not learned (pack_folders) add the
-    not-run line to an answer that does not deny. The plugin words no line but those. `also`: files about to be committed."""
-    try:
-        body = json.loads(text) if text.strip() else {}
-    except ValueError:
-        return text
-    if not isinstance(body, dict):
-        return text
-    if "pack_checks" not in body:
-        out = body.get("hookSpecificOutput")
-        if learned or (isinstance(out, dict) and out.get("permissionDecision") == "deny"):
-            return text
-        before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
-        body["systemMessage"] = "\n".join(before + [say("hook.pack_check_not_run")])
-        return json.dumps(body, separators=(",", ":"))
-    checks = body.pop("pack_checks")
-    wants_lines = body.pop("pack_lines", None) is True  # only exactly true; never shown to Claude Code
-    denied = isinstance(body.get("hookSpecificOutput"), dict) and body["hookSpecificOutput"].get("permissionDecision") == "deny"
-    if denied or not isinstance(checks, list) or not checks:
-        return json.dumps(body, separators=(",", ":"))
-    folder = os.environ.get("CLAUDE_PROJECT_DIR") or hook.get("cwd")
-    session = checkout_of(folder, time.monotonic() + 3) if isinstance(folder, str) and os.path.isabs(folder) else None
-    budget = max(deadline - time.monotonic() - PACK_RESERVE, 0)
-    found = {"results": [], "time_budget_exhausted": False, "notes": ["not_run"]}
-    try:
-        r = subprocess.run([sys.executable, "-I", os.path.join(here, "pack-checks.py")], capture_output=True, text=True,
-                           input=json.dumps({"top": top, "session_top": session[0] if session else None,
-                                             "checks": checks, "budget": budget, **({"lines": True} if wants_lines else {}),
-                                             **({"also": sorted(also)} if also else {})}),
-                           timeout=budget + 10)
-        found = json.loads(r.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    if not isinstance(found, dict):
-        found = {"results": [], "notes": ["not_run"]}
-    lines = {"not_run": say("hook.pack_check_not_run"), "capped": say("hook.pack_files_capped"),
-             "unparsed": say("hook.pack_files_unparsed"), "partly": say("hook.pack_line_partly")}
-    shown = [lines[n] for n in found.get("notes", []) if n in lines]
-    # a file a check could not lint (a parse error, one the type checker cannot find): named with ESLint's reason
-    unchecked = found.get("unchecked")
-    shown += ["%s: %s (%s)" % (say("hook.pack_file_unchecked"), printable(u["file"]), printable(u["reason"]))
-              for u in (unchecked if isinstance(unchecked, list) else [])
-              if isinstance(u, dict) and isinstance(u.get("file"), str) and isinstance(u.get("reason"), str)]
-    results, exhausted = found.get("results"), found.get("time_budget_exhausted") is True
-    answers, failure = [], None
-    if (isinstance(results, list) and results) or exhausted:
-        results = results if isinstance(results, list) else []
-        # the server takes PACK_PART results a report (#267): parts one after another, never two at once (two parts of a
-        # push writing the same pack's tool state could deadlock on the server), each in the time left; a refusal one
-        # part gave still refuses when another fails or the time runs out before it is sent
-        if len(results) > PACK_PART:  # a missing tool goes last: the state the server keeps is the last part's
-            results = sorted(results, key=lambda r: isinstance(r, dict) and r.get("outcome") == "tool_missing")
-        parts = [results[i:i + PACK_PART] for i in range(0, len(results), PACK_PART)] or [[]]
-        for i, part in enumerate(parts):
-            # repo: the pushed checkout's origin, so the results are judged for its packs, not the session's (#2684)
-            pack = {"results": part, "time_budget_exhausted": exhausted and i == len(parts) - 1, "repo": repo}
-            if start is not None and i == 0:  # whole milliseconds from the hook's start to the report, once a push
-                pack["duration_ms"] = min(int((time.monotonic() - start) * 1000), 600000)  # the server's bound
-            if isinstance(found.get("changed_lines"), bool):  # an old pack-checks.py never sends it, nor an old server asks
-                pack["changed_lines"] = found["changed_lines"]
-            left = min(deadline - time.monotonic(), 25)
-            if left < MIN_LEFT + 2:
-                failure = failure or say("hook.server_too_slow")
-                break
-            try:
-                r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "report_pack_checks",
-                                    str(max(1, int(min(15, left - 2)))), "results=.pack_report.results",
-                                    "time_budget_exhausted=.pack_report.time_budget_exhausted",
-                                    "repo=.pack_report.repo", "duration_ms=.pack_report.duration_ms",
-                                    "changed_lines=.pack_report.changed_lines"],
-                                   capture_output=True, text=True, timeout=left,
-                                   input=json.dumps({"session_id": sid, "cwd": hook.get("cwd"), "pack_report": pack}))
-            except (OSError, subprocess.SubprocessError):
-                failure = failure or say("hook.server_too_slow")
-                continue
-            if r.returncode != 0:
-                failure = failure or r.stderr or say("hook.server_unreachable")
-                continue
-            try:
-                answer = json.loads(r.stdout) if r.stdout.strip() else {}
-            except ValueError:
-                answer = {}
-            answers.append(answer if isinstance(answer, dict) else {})
-    said = lambda a: isinstance(a.get("message"), str) and a["message"].strip()
-    refused = [a for a in answers if a.get("decision") == "refuse" and said(a)]
-    if failure and not refused:
-        fail(failure)
-    ordered = refused + [a for a in answers if a not in refused]
-    contexts = [a["additionalContext"] for a in ordered if isinstance(a.get("additionalContext"), str)]
-    context = "\n\n".join(c for c in contexts if c.strip())
-    messages = list(dict.fromkeys(printable(a["message"]) for a in ordered if said(a)))
-    if refused:
-        body["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": messages[0]}
-        if contexts:
-            body["hookSpecificOutput"]["additionalContext"] = context
-        shown += messages[1:]
-    elif messages:
-        shown += messages
-        out = body.get("hookSpecificOutput")
-        if context and (out is None or isinstance(out, dict)):
-            out = body["hookSpecificOutput"] = out or {"hookEventName": "PreToolUse"}
-            before = out.get("additionalContext")
-            out["additionalContext"] = f"{before}\n\n{context}" if isinstance(before, str) and before else context
-    if shown:
-        before = [body["systemMessage"]] if isinstance(body.get("systemMessage"), str) and body["systemMessage"] else []
-        body["systemMessage"] = "\n".join(before + shown)
-    return json.dumps(body, separators=(",", ":"))
-
-
-def denies(text):
-    """Whether a hook's answer refuses the call."""
-    try:
-        return json.loads(text)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    except (ValueError, LookupError, TypeError):
-        return False
-
-
-def with_lines(text, lines):
-    """A hook's answer with these lines for the person, each once."""
-    try:
-        body = json.loads(text) if text.strip() else {}
-    except ValueError:
-        body = {}
-    body = body if isinstance(body, dict) else {}
-    before = body.get("systemMessage")
-    shown = [before] if isinstance(before, str) and before else []
-    shown += [x for x in dict.fromkeys(lines) if x not in "\n".join(shown).split("\n")]
-    if shown:
-        body["systemMessage"] = "\n".join(shown)
-    return json.dumps(body, separators=(",", ":"))
-
-
-def line_pushes(line, base, checks, until):
-    """The checkouts a line with a commit before a push pushes: {"top", "branch", "origin", "commits", those the pushes
-    take there, "sure", whether the text tells them}. The session's own, with "top" None, stands for the pushes whose folder the text does not tell."""
-    out = {}
-    for push in line["pushes"]:
-        folder = push["folder"]
-        there = checkout_of(folder, until) if folder and os.path.isdir(folder) else None
-        top, branch, repo = there[:3] if there else (None, None, None)
-        if there is None:
-            own = checkout_of(os.environ.get("CLAUDE_PROJECT_DIR") or base, until)
-            repo = own[2] if own else None
-        one = out.setdefault(top, {"top": top, "branch": branch, "origin": repo, "commits": [], "sure": True})
-        exists = lambda name: git(top, ["show-ref", "--verify", "refs/heads/" + name], until) is not None
-        if top and push["commits"]:
-            takes = checks["carries"](push, branch, exists) if push["sure"] else None
-            if takes is None:
-                one["sure"] = False
-            elif takes:
-                one["commits"] = push["commits"]  # a later push has the commits before it too
-    return list(out.values())
-
-
-def learn_packs(pushes, url, headers, arguments):
-    """Asks for each push's packs, in threads, while the commit is asked about: the answer lands in `packs`."""
-    for one in pushes:
-        asked = {k: arguments[k] for k in ("session_id", "plugin_version") if k in arguments}
-        if one["origin"]:
-            asked["repo"] = one["origin"]
-
-        def learn(one=one, asked=asked):
-            one["packs"] = packs_on(url, headers, asked, PACK_SETTINGS_SECONDS)
-        one["packs"], one["learning"] = None, threading.Thread(target=learn, daemon=True)
-        one["started"] = time.monotonic()
-        one["learning"].start()
-
-
-def line_packs(text, failure, pushes, call, checks, arguments, hook, sid, version, here, cwd, deadline, start):
-    """The commit's answer with the rule packs' checks of the pushes after it (learn_packs came first): (text, failure).
-    No pack on: both as they came. A push that cannot be judged beforehand goes through with one line; "plain", a push this
-    hook judged before it read the whole line, still gets the checks of what is already there. Packs not learned by the time
-    the commit is answered: no pack is known to be on, and the line goes through as a commit alone does, with no more wait."""
-    global HELD
-    url, headers = call
-    if failure:  # its line says already that Ergana did not answer
-        return text, failure
-    answered = time.monotonic()
-    for one in pushes:
-        ends = one["started"] + (PACK_SETTINGS_SECONDS if one.get("plain") else 0 if text else PACK_ALONE_SECONDS)
-        one["learning"].join(max(min(max(ends, answered + PACK_LATE_SECONDS), deadline - MIN_LEFT) - time.monotonic(), 0))
-        packs, top = one["packs"], one["top"]
-        if packs == []:
-            continue
-        if packs is None:
-            if one.get("plain"):
-                text = with_lines(text, [say("hook.pack_check_not_run")])
-            else:
-                print("ergana: the rule packs on were not learned in time, so this push is not checked", file=sys.stderr)
-            continue
-        if top is None:
-            text = with_lines(text, [say("hook.pack_line_partly")])
-            continue
-        folder = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
-        until = min(deadline, start + PACK_BEFORE_CHECKS) if checks["own_checkouts"](folder, folder) else deadline
-        also, whole = checks["committed"](os.path.realpath(top), one["commits"], min(time.monotonic() + 10, until - 5)) \
-            if one["sure"] else ((), False)
-        folders = projects_of(top, here, packs, also, whole)
-        if not folders:
-            if folders is None:
-                text = with_lines(text, [say("hook.pack_check_not_run")])
-            continue
-        given = {k: arguments[k] for k in ("session_id", "plugin_version", "agent_type", "agent_id") if k in arguments}
-        fill_checkout(given, top, one["branch"], one["origin"])
-        given.update(shell="push", pack_folders=folders)
-        HELD = True
-        try:
-            answer = ask("before_edit", url, headers, given, hook, sid, version, None, top, here, cwd, until, start,
-                         commit_wait() - (time.monotonic() - start))  # both questions in the wait of one
-            if denies(answer):
-                return answer, None
-            try:
-                served = json.loads(answer) if answer.strip() else {}
-            except ValueError:
-                served = {}
-            served = served if isinstance(served, dict) else {}
-            if isinstance(served.get("systemMessage"), str) and served["systemMessage"]:
-                text = with_lines(text, served["systemMessage"].split("\n"))
-            pack_checks = served.get("pack_checks")
-            if not isinstance(pack_checks, list) or not pack_checks:
-                continue
-            if not whole and not one.get("plain"):
-                text = with_lines(text, [say("hook.pack_line_partly")])
-                continue
-            body = json.loads(with_lines(text, []))
-            body.update({k: served[k] for k in ("pack_checks", "pack_lines") if k in served})
-            text = pack_gate(json.dumps(body), hook, sid, top, here, until, True, one["origin"], start,
-                             also if whole else ())
-            if not whole and not denies(text) and say("hook.pack_check_not_run") not in \
-                    str(json.loads(text).get("systemMessage")).split("\n"):
-                text = with_lines(text, [say("hook.pack_line_partly")])
-        except Unanswered as error:
-            text = with_lines(text, [str(error)])
-        finally:
-            HELD = False
-        if denies(text):
-            return text, None
-    return text, None
 
 
 def edited_checkout(arguments, sid, until):
@@ -979,7 +645,7 @@ def main():
             arguments[key] = v
     command = arguments.pop("command", None)  # the command line never leaves the machine
     shell = pushed = checks = None
-    found, pushes = [], []
+    found = []
     stop_ask = tool == "check_done" and arguments.get("at_stop") == "true"
     elsewhere = tool == "check_done" and arguments.get("at_stop") == "elsewhere"
     listing = tool == "tools_list"
@@ -990,16 +656,9 @@ def main():
         shell = classify_shell(command, base)
         if isinstance(command, str) and "commit" in command:
             checks = load("repo-checks.py")
-            line = checks["line_of"](command, base)
-            found = checks["worth_checking"](line["commits"], os.environ.get("CLAUDE_PROJECT_DIR") or base, base)
-            if any(push["commits"] for push in line["pushes"]):
-                pushes = line_pushes(line, base, checks, min(deadline, start + 3))
-                if shell is not None and shell[0] == "push":  # a commit classify_shell does not read; the push is below
-                    judged = checkout_of(shell[1], min(deadline, start + 3)) if os.path.isdir(shell[1]) else None
-                    for one in pushes:
-                        one["plain"] = judged is not None and one["top"] == judged[0]
-                    shell = ("commit",) + shell[1:]
-        if shell is None and not found and not pushes:
+            found = checks["worth_checking"](checks["commits"](command, base),
+                                             os.environ.get("CLAUDE_PROJECT_DIR") or base, base)
+        if shell is None and not found:
             return 0  # not a commit, a push or a pull request: nothing runs, nothing is sent
     if tool == "session_state":
         if "compacted" in arguments:  # a boolean: the server reads nothing else as one
@@ -1036,10 +695,10 @@ def main():
     if shell is not None:
         pushed = shell_checkout(arguments, shell, min(deadline, start + 3))
         if pushed is None:
-            if not found and not pushes:
+            if not found:
                 return 0
             shell = None
-    elif tool == "before_edit" and not found and not pushes:
+    elif tool == "before_edit" and not found:
         edited_checkout(arguments, sid, min(deadline, start + 3))
     elif stop_ask:
         stop_facts(arguments, hook, min(deadline - 2, start + 6))
@@ -1083,43 +742,30 @@ def main():
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                     "User-Agent": "ergana-plugin/" + version})
 
-    if found or pushes:
+    if found:
         text, failure = "", None
-        learn_packs(pushes, url, headers, arguments)
         HELD = True
         try:
             if shell is not None:  # else a commit Ergana is not told of: only its checks
-                text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline,
-                           start, commit_wait())
+                text = ask(tool, url, headers, arguments, here, cwd, deadline, commit_wait())
         except Unanswered as error:
             failure = str(error)
         finally:
             HELD = False
-        if pushes and not denies(text):
-            text, failure = line_packs(text, failure, pushes, (url, headers), checks, arguments, hook, sid, version, here,
-                                       cwd, deadline, start)
         return commit_answer(text, failure, checks, found, hook, sid, start, timeout, parent)
     if elsewhere:
         sent = {"plugin_version": version} if "plugin_version" in arguments else {}
         text = ask_elsewhere(sid, hook.get("cwd"), deadline, min(deadline - 1, time.monotonic() + 3),
-                             lambda facts: ask(tool, url, headers, dict(sent, **facts), hook, sid, version, shell,
-                                               pushed, here, cwd, deadline, start))
+                             lambda facts: ask(tool, url, headers, dict(sent, **facts), here, cwd, deadline))
     else:
-        text = ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start)
+        text = ask(tool, url, headers, arguments, here, cwd, deadline)
     sys.stdout.buffer.write(text.encode("utf-8", "replace"))
     return 0
 
 
-def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, cwd, deadline, start, wait=None):
+def ask(tool, url, headers, arguments, here, cwd, deadline, wait=None):
     """The call to Ergana and the text of its answer; `fail` on anything else. `wait` caps the call."""
     listing, stop_ask = tool == "tools_list", tool == "check_done" and arguments.get("at_stop") is True
-    learned = True
-    if shell is not None and shell[0] == "push":
-        asked = {"session_id": sid, "plugin_version": version} if "plugin_version" in arguments else {"session_id": sid}
-        if "repo" in arguments:
-            asked["repo"] = arguments["repo"]  # the pushed checkout's packs, not the session's last repository
-        arguments["pack_folders"], learned = pack_folders(pushed, here, url, headers, asked, deadline - MIN_LEFT)
-
     if tool == "session_state" and "reason" in arguments:
         # SessionEnd: whether the checkout holds nothing beyond the default branch (fingerprint.sh --empty),
         # so an exit or a logout closes its change with no pull request; a doubt or an error is not empty.
@@ -1225,8 +871,6 @@ def ask(tool, url, headers, arguments, hook, sid, version, shell, pushed, here, 
         if not isinstance(answered, dict):
             fail(unreadable)
         return json.dumps(answered, separators=(",", ":"))
-    if shell is not None and shell[0] == "push":
-        text = pack_gate(text, hook, sid, pushed, here, deadline, learned, arguments.get("repo"), start)
     return text
 
 

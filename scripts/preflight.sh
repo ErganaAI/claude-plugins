@@ -8,8 +8,7 @@
 # required `test` check waits for it, and is re-run when it already failed for want of it.
 #
 # Production stays unreachable without /etc/hosts: every HTTP(S) proxy variable points to a refused
-# loopback port and only loopback and the npm and PyPI registries (the pack checks' real tools) skip
-# it, so a call to app.ergana.ai fails as it does in CI (for the clients that honour them: Python's
+# loopback port and only loopback and PyPI skip it, so a call to app.ergana.ai fails as it does in CI (for the clients that honour them: Python's
 # urllib and curl, the ones the plugin uses). CI=true, as on GitHub, makes a failed install fail
 # instead of skipping. The suites set ERGANA_AUTH_TEST=1 themselves, where they test it.
 #
@@ -52,7 +51,7 @@ post() {
 }
 
 refused=http://127.0.0.1:9
-direct=localhost,127.0.0.1,::1,registry.npmjs.org,pypi.org,files.pythonhosted.org
+direct=localhost,127.0.0.1,::1,pypi.org,files.pythonhosted.org
 start=$(date +%s)
 if ! git -C "$tmp/tree" -c user.name=preflight -c user.email=preflight@localhost -c commit.gpgsign=false \
   merge -q --no-edit --no-verify "$head" >"$tmp/merge" 2>&1; then

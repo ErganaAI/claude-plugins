@@ -303,8 +303,8 @@ class Stub:
 
     def __init__(self):
         self.text, self.delay, self.calls = "", 0, 0
-        #: Each tool call received, in order; and per tool, its own delay and whether it is unknown (an older Ergana).
-        self.received, self.delays, self.unknown = [], {}, set()
+        #: Each tool call received, in order; and per tool, its own delay, its own text and whether it is unknown (an older Ergana).
+        self.received, self.delays, self.texts, self.unknown = [], {}, {}, set()
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -316,7 +316,7 @@ class Stub:
                 stub.calls += 1
                 stub.received.append(given)
                 stub.released.wait(stub.delays.get(given.get("name"), stub.delay))
-                result = {"content": [{"type": "text", "text": stub.text}]}
+                result = {"content": [{"type": "text", "text": stub.texts.get(given.get("name"), stub.text)}]}
                 if given.get("name") in stub.unknown:
                     result = {"isError": True, "content": [{"type": "text", "text": "Unknown tool"}]}
                 body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
@@ -1315,6 +1315,50 @@ class Commit(unittest.TestCase):
         self.stage(top)
         self.assertEqual(self.commit(top, agent_type="ergana:check")["stdout"], "")
         self.assertEqual((self.runs(), self.stub.calls), ([], 0))
+
+
+class Probe(unittest.TestCase):
+    """SessionStart: the settings' question and the setup report, at once; a slow one costs the other's lines nothing."""
+
+    setUp, repo, env, pids, kill_left = Commit.setUp, Commit.repo, Commit.env, Commit.pids, Commit.kill_left
+    JOBS = "Ergana: 1 Ideation job waits for this person."
+    VIDEO = "its video tool is not installed"
+
+    def probe(self, slow=None):
+        # both tools get the same answer: each reads its own keys
+        self.stub.text = json.dumps({"ideation": {"jobs_waiting": 1}, "news": {"video_offer": True}, "repo_checks": "SETUP OFFER"})
+        self.stub.delays = {slow: 30} if slow else {}
+        self.stub.received.clear()
+        top = self.top
+        at = time.monotonic()
+        p = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(HOOK), "repo-checks.py"), "probe"],
+                           input=json.dumps({"session_id": "s1", "cwd": top, "source": "startup"}), capture_output=True,
+                           text=True, cwd=top, env=self.env(top), timeout=20)
+        self.assertLess(time.monotonic() - at, 8)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(one["name"] for one in self.stub.received), ["plugin_settings", "report_repo_setup"])
+        return p.stdout
+
+    def test_each_line_shows_when_the_other_call_is_slow(self):
+        self.top = self.repo()
+        git(self.top, "remote", "set-url", "origin", "https://github.com/acme/widgets.git")  # a folder is never sent
+        out = self.probe()
+        self.assertIn(self.JOBS, out)
+        self.assertIn("SETUP OFFER", out)
+        self.assertNotIn(self.VIDEO, out)  # one offer at most
+        out = self.probe(slow="plugin_settings")
+        self.assertIn("SETUP OFFER", out)
+        self.assertNotIn(self.JOBS, out)
+        out = self.probe(slow="report_repo_setup")
+        self.assertIn(self.JOBS, out)
+        self.assertIn(self.VIDEO, out)
+
+    def test_unreadable_settings_keep_the_setup_line(self):
+        self.top = self.repo()
+        git(self.top, "remote", "set-url", "origin", "https://github.com/acme/widgets.git")
+        for broken in ("{", "[]", "[" * 200000):  # the last one is too deep for json to read
+            self.stub.texts = {"plugin_settings": broken}
+            self.assertEqual(self.probe().strip(), "SETUP OFFER", broken[:10])
 
 
 if __name__ == "__main__":

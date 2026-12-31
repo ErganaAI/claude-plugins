@@ -285,8 +285,7 @@ class Late:
 urllib.request.build_opener = lambda *a: Late()
 say = hook.say
 hook.say = lambda key: (time.sleep(1.5), say(key))[1]
-hook.ask("before_edit", "http://127.0.0.1:9/mcp", {}, {}, {}, "s", "0", None, None, "", "",
-         time.monotonic() + 1.2, 0)
+hook.ask("before_edit", "http://127.0.0.1:9/mcp", {}, {}, "", "", time.monotonic() + 1.2)
 """
 p = subprocess.run([sys.executable, "-I", "-c", race, SCRIPT], capture_output=True, text=True, timeout=30,
                    env={"PATH": os.environ["PATH"], "HOME": HOME, "LANG": "en"})
@@ -782,13 +781,8 @@ for name, command, cwd, kind, top, branch, origin in [
     # git's own top (on macOS a temporary folder is /private/var, not /var): what the hook hashes
     top = subprocess.run(["git", "-C", top, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     root = hashlib.sha256(top.encode()).hexdigest()
-    # a push asks plugin_settings for the packs on first (pack_folders), then sends before_edit
     names = [x["body"]["params"]["name"] for x in srv.calls[len(srv.calls) - n:]]
-    if name == "shell-commit-chain":  # a push after the commit asks for the packs at the same time (#276)
-        names.sort(reverse=True)
-        c = next(x for x in srv.calls[len(srv.calls) - n:] if x["body"]["params"]["name"] == "before_edit")
-        a = c["body"]["params"]["arguments"]
-    check(name, names == (["plugin_settings", "before_edit"] if "push" in command else ["before_edit"]) and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
+    check(name, names == ["before_edit"] and a.get("shell") == kind and a.get("branch") == branch and a.get("repo") == origin
           and a.get("root_hash") == root and a.get("session_id") == "s1" and "command" not in a
           and "file_path" not in a and command not in json.dumps(c["body"]), a)
     check(name + "-no-path", all(top not in str(v) for v in a.values()), a)
@@ -969,56 +963,24 @@ check("quota-none-garbage", a is None, a)
 a = quota(None, raw=False)
 check("quota-none-missing-file", a is None, a)
 
-# O pack_gate: pack_lines asks pack-checks.py for the split, and changed_lines reaches report_pack_checks only as a boolean
-plug = os.path.join(TMP, "plug")
-shutil.copytree(os.path.join(ROOT, "plugins", "ergana"), plug)
-stub_in = os.path.join(TMP, "stub-in.json")
-with open(os.path.join(plug, "scripts", "pack-checks.py"), "w") as f:
-    f.write("import json, os, sys\n"
-            "if len(sys.argv) > 1:\n    print('[]'); sys.exit(0)\n"
-            "open(%r, 'w').write(sys.stdin.read())\n"
-            "print(os.environ['STUB_OUT'])\n" % stub_in)
-CHECK = {"id": "c1", "kind": "tool"}
+# An older Ergana that still lists rule packs on, and serves their checks to a push that names folders: the push and a
+# commit then a push go through, its packs are never asked about, and nothing of them is printed.
+def old_server(h):
+    params = srv.calls[-1]["body"]["params"]
+    answer = {}
+    if params["name"] == "plugin_settings":
+        answer = {"rule_packs": [{"pack": "clean", "applies_to": {"file": "package.json", "max_depth": 3}}]}
+    elif "pack_folders" in params["arguments"]:
+        answer = {"pack_checks": [{"id": "c1", "kind": "tool"}], "pack_lines": True}
+    return h.reply(200, ok_body(json.dumps(answer)), [("Content-Type", "application/json")])
 
 
-def gate(before, stub):
-    seen_report = []
-
-    def mcp(h):
-        name = srv.calls[-1]["body"]["params"]["name"]
-        if name == "before_edit":
-            return h.reply(200, ok_body(json.dumps(before)), [("Content-Type", "application/json")])
-        if name == "report_pack_checks":
-            seen_report.append(srv.calls[-1]["body"]["params"]["arguments"])
-        return h.reply(200, ok_body("{}"), [("Content-Type", "application/json")])
-
-    srv.mcp = mcp
-    if os.path.exists(stub_in):
-        os.remove(stub_in)
-    hook = {"session_id": "s1", "cwd": work, "tool_name": "Bash", "tool_input": {"command": "git push"},
-            "agent_type": "main", "agent_id": "a1"}
-    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
-           "ERGANA_ORIGIN": srv.origin, "LANG": "en_US.UTF-8", "GIT_CONFIG_GLOBAL": "/dev/null",
-           "CLAUDE_PROJECT_DIR": work, "STUB_OUT": json.dumps(stub)}
-    p = subprocess.run([sys.executable, "-I", os.path.join(plug, "scripts", "ergana-hook.py"), "before_edit", "10"] + SHELL,
-                       input=json.dumps(hook), capture_output=True, text=True, env=env, cwd=work, timeout=20)
-    sent = json.load(open(stub_in)) if os.path.exists(stub_in) else None
-    return p, sent, seen_report
-
-
-RES = [{"check": "c1", "ok": True}]
-for name, before, stub, lines_sent, reported in (
-        ("pack-lines-true", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES, "changed_lines": True}, True, True),
-        ("pack-lines-false-result", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES, "changed_lines": False}, True, False),
-        ("pack-lines-absent", {"pack_checks": [CHECK]}, {"results": RES}, False, None),
-        ("pack-lines-not-true", {"pack_checks": [CHECK], "pack_lines": "true"}, {"results": RES, "changed_lines": 1}, False, None),
-        ("pack-lines-old-checks", {"pack_checks": [CHECK], "pack_lines": True}, {"results": RES}, True, None)):
-    p, sent, rep = gate(before, stub)
-    got = rep[0] if rep else {}
-    check(name, p.returncode == 0 and sent is not None and ("lines" in sent) == lines_sent
-          and (sent.get("lines") is True or not lines_sent) and len(rep) == 1
-          and (got.get("changed_lines") is reported if reported is not None else "changed_lines" not in got)
-          and "pack_lines" not in p.stdout and "pack_checks" not in p.stdout, (p.stdout, p.stderr, sent, rep))
+srv.mcp = old_server
+for name, command in (("push", "git push"), ("commit-then-push", "git commit -m x && git push")):
+    p, c, n = shell(command)
+    check("old-server-packs-" + name, p.returncode == 0 and p.stdout == "{}" and p.stderr == "" and n == 1
+          and c["body"]["params"]["name"] == "before_edit" and "pack_folders" not in c["body"]["params"]["arguments"],
+          (p.stdout, p.stderr, n, c))
 
 # The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.
 where = repo()
@@ -1036,16 +998,6 @@ check("tokens-body", sorted(sent) == ["minutes", "sent_at", "session_id"] and se
 srv.calls = []
 p, _ = run(srv.origin, where, TOKENS, hook={**given, "workspace": "other"}, tool="report_session_tokens")
 check("tokens-never-to-another-workspace", p.returncode == 1 and srv.calls == [] and p.stdout == "", (p.stderr, srv.calls))
-
-# O pack_gate: each file a check could not lint is named to the developer with its reason, on one line each
-p, sent, rep = gate({"pack_checks": [CHECK]}, {"results": RES, "unchecked": [
-    {"file": "web/test/b.test.ts", "reason": "Parsing error: web/test/b.test.ts was not found by the project service."},
-    {"file": "web/c.ts\x1b[31m", "reason": 3}]})
-shown = json.loads(p.stdout).get("systemMessage", "") if p.stdout.strip() else ""
-check("pack-unchecked-lines", p.returncode == 0 and len(rep) == 1 and "unchecked" not in json.dumps(rep)
-      and "Ergana › a rule pack check could not read this file, so it is not checked: web/test/b.test.ts (Parsing error:"
-      " web/test/b.test.ts was not found by the project service.)" in shown.split("\n")
-      and "\x1b" not in shown and "web/c.ts" not in shown, (p.stdout, p.stderr, rep))
 
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if failed else 0)
