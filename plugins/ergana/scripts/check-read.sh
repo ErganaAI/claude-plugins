@@ -1,7 +1,7 @@
 #!/bin/sh
 # PreToolUse of Read: Ergana's check agent (ergana:check) reads only the code the plugin prepared for
-# it, in this session's check folders ($CLAUDE_PLUGIN_DATA/check/<session>.<checkout>/, work.md
-# among them): such a file is allowed without a prompt, any other path is denied (V9, C5). The
+# it, in this session's check folders ($CLAUDE_PLUGIN_DATA/check/<session>.<checkout>/): work.md and
+# existing.md are allowed without a prompt, any other path is denied (V9, C5), the nonce's file too. The
 # path is resolved first (.., symlinks), so no path outside the folders passes. Other agents' reads
 # pass untouched: this hook gives them no opinion.
 input=$(cat)
@@ -41,7 +41,8 @@ cwd = hook.get("cwd") if isinstance(hook.get("cwd"), str) else "/"
 real = os.path.realpath(os.path.join(cwd, path))
 root = os.path.realpath(os.path.join(data, "check"))
 parts = os.path.relpath(real, root).split(os.sep) if real.startswith(root + os.sep) else []
-if len(parts) >= 2 and parts[0].startswith(session + ".") and os.path.isfile(real):
+if (len(parts) == 2 and parts[0].startswith(session + ".") and parts[1] in ("work.md", "existing.md")
+        and os.path.isfile(real)):
     answer("allow", "Ergana check agent: its prepared code.")
 deny()
 '
