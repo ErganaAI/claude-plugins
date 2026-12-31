@@ -248,7 +248,8 @@ def fill_checkout(arguments, top, branch, origin):
 #: A literal directory: no variable, substitution, glob, quote, escape or operator.
 PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
 #: A comment, a line that goes on, or a word with what it quotes and escapes, read from left to right as the shell does.
-WORD = re.compile(r"#[^\n]*|(?:\\\n)+|(?:\\[\s\S]|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"|[^\s;&|\\'\"])+")
+WORD = re.compile(r"(^[ \t]*)?(#[^\n]*)|(?:\\\n)+|(?:\\[\s\S]|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"|[^\s;&|\\'\"])+",
+                  re.MULTILINE)
 #: What ends a segment: a line goes on after a `\\`, a `&&`, a `||` or a `|`.
 SEGMENTS = re.compile(r"((?:&&|\|\|?)\s*|;|\n)")
 CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
@@ -257,12 +258,11 @@ GIT_SHELL = re.compile(
     r"|--paginate|-p|-P))*)\s+(commit|push|switch|checkout|branch)(\s.*)?")
 REDIRECT = re.compile(r"(?:(?<!\d)\d+|&)?>{1,2}\s*&?\S+")
 #: The commands taken to succeed: a switch that `&&` ties to any other may not run (landed_on).
-SURE = re.compile(r"(?:|:|true|cd|echo|printf|export|set|fi|done|esac|then|else|do|[{})])(?:\s.*)?")
-#: What opens and closes a block, whose commands may be skipped.
-OPENS = re.compile(r"(?:if|for|while|until|case|select|function|\{|\(|\S+\s*\(\s*\))(?:\s.*)?")
-CLOSES = re.compile(r"(?:fi|done|esac|\}|\))(?:\s.*)?")
+SURE = re.compile(r"(?:|(?::|true|echo|printf|export|set)(?:\s[^<>]*)?)")
+#: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
+BLOCK = re.compile(r"(?:if|for|while|until|case|select|function)\s|.*[({]")
 #: A switch inside a text no pattern reads (`then git switch x`, `(git checkout x)`).
-HIDDEN = re.compile(r"\b(?:switch|checkout|worktree)\b")
+HIDDEN = re.compile(r"\b(?:git|gh)\s(?:.*\s)?(?:switch|checkout)(?:\s|$)")
 #: The options of `git switch` and `git checkout` that create the branch named next ("new": it must not exist yet), those
 #: that restore files, and those that change nothing about where the checkout lands.
 CREATES = {"-c": "new", "--create": "new", "-b": "new", "--orphan": "new",
@@ -285,9 +285,16 @@ def unquoted(command):
         word = quoted.group()[1:-1]
         return "\x01" + word if re.fullmatch(r"[\w./-]+", word) else "Q"
 
+    def read(word):
+        start, comment = word.groups()
+        if not comment:
+            return word.group().replace("\\\n", "")
+        # Inside a nested quote or a `${}` a `#` is no comment: one that may be there stays, so that no commit is hidden.
+        return word.group() if re.search(r"[\"`)}]" if start is not None else r"['\"`)}]", comment) else ""
+
     if "<<" in command:
         command = load("repo-checks.py")["without_heredocs"](command)
-    return QUOTED.sub(kept, WORD.sub(lambda m: "" if m.group()[0] == "#" else m.group().replace("\\\n", ""), command))
+    return QUOTED.sub(kept, WORD.sub(read, command))
 
 
 def read_switch(verb, args):
@@ -319,6 +326,8 @@ def read_switch(verb, args):
     elif create:
         names, how = words[words.index(create) + 1:], CREATES[create]
         start = next((w for w in names[1:] if not w.startswith("-")), None)
+        if options - set(CREATES) - {"-t", "--track", "--no-track"} or len([w for w in names if w[0] != "-"]) > 2:
+            return None, "unread", None
     elif options & {"--detach", "-d"}:
         return None, "detached", names[0] if names else None
     elif verb == "checkout" and (options & FILES or len(names) > 1 and not options):
@@ -412,12 +421,12 @@ def landed_on(top, folder, steps, branch, until):
         elif joined == "||" and sure:
             continue
         elif not here:
-            sure, before = bool(safe) and not (joined == "&&" and not sure), None
+            sure, before = bool(safe) and joined != "?" and not (joined == "&&" and not sure), None
         else:
             runs = joined != "?" and (sure or joined not in ("&&", "||"))
-            before, last = (lands(switch, where, now), runs), before
+            before = (lands(switch, where, now),)
             done = certain(switch, where, now)
-            if either and last[1] and done or runs and done:
+            if done and (runs or either):
                 if switch[1].startswith("renamed"):
                     heads.discard(now)
                 now, sure = lands(switch, where, now), True
@@ -437,22 +446,23 @@ def classify_shell(command, base):
     Fixed anchored patterns on each segment (split on && ; || |): `git [global options, -C dir] commit|push`,
     `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
     else `base`, each relative to the one before; a directory that is not a literal path gives None. The steps are
-    the line's segments up to it, for the branch it lands on (landed_on): (what joins it to the one before, "?" in a block, directory,
+    the line's segments up to it, for the branch it lands on (landed_on): (what joins it to the one before, "?" after a block, directory,
     read_switch, "condition" or None). `--head` names the branch by itself."""
     if not isinstance(command, str):
         return None
     here = base
     steps = []
-    depth = 0
+    block = False
     parts = SEGMENTS.split(unquoted(command))
     for joined, segment in zip([""] + parts[1::2], parts[::2]):
         segment = segment.strip()
-        depth += bool(OPENS.fullmatch(segment)) - bool(CLOSES.fullmatch(segment))
-        joined = joined.strip() if joined.strip() in ("&&", "||") or depth <= 0 else "?"
+        block = block or bool(BLOCK.match(segment))
+        joined = joined.strip() if joined.strip() in ("&&", "||") or not block else "?"
         steps.append((joined, here, SURE.fullmatch(segment), "hidden" if HIDDEN.search(segment) else None))
         m = CD.fullmatch(segment)
         if m:
             here = None if here is None else os.path.normpath(os.path.join(here, m.group(1)))
+            steps[-1] = (joined, here, here is not None and os.path.isdir(here), None)
             continue
         if re.fullmatch(r"cd(\s.*)?", segment):
             here = None  # a directory the hook cannot read from the text
