@@ -781,6 +781,8 @@ check("shell-no-command-anywhere", "secret-word" not in json.dumps(c["body"]) an
 # a line that switches branch first: the hook runs before it, and tells the branch the commit lands on
 subprocess.run(["git", "-C", work, "branch", "feat/there"], check=True)
 subprocess.run(["git", "-C", work, "update-ref", "refs/remotes/origin/feat/remote", "HEAD"], check=True)
+subprocess.run(["git", "-C", work, "update-ref", "refs/remotes/origin/HEAD", "HEAD"], check=True)
+subprocess.run(["git", "-C", work, "worktree", "add", "-q", "-b", "feat/tree", os.path.join(repo(), "tree")], check=True)
 loose = repo()  # a detached HEAD
 subprocess.run(["git", "-C", loose, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"],
                check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
@@ -830,15 +832,37 @@ for name, command, cwd, branch in [
     ("continued", "git switch feat/there \\\n  && git commit -m x", work, "feat/there"),
     ("unsure", "ls missing && git switch -C feat/passed; git commit -m x", work, "feat/work"),
     ("unsure-and", "make test && git switch -c feat/new && git commit -m x", work, "feat/new"),
-    ("exists", "git rev-parse --verify feat/there 2>/dev/null && git switch feat/there || git switch -c feat/there; git commit -m x", work,
+    ("exists", "git rev-parse --verify feat/there 2>/dev/null && git switch feat/there || git switch -c feat/there && git commit -m x", work,
      "feat/there"),
-    ("exists-not", "git show-ref --verify --quiet refs/heads/feat/new && git switch feat/new || git switch -c feat/new; git commit -m x", work,
+    ("exists-unsure", "git rev-parse --verify \"refs/heads/$B\" || git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("exists-not", "git show-ref --verify --quiet refs/heads/feat/new && git switch feat/new || git switch -c feat/new && git commit -m x", work,
      "feat/new"),
+    ("either-made", "git branch feat/new || git switch -c feat/new && git commit -m x", work, "feat/work"),
+    ("either-lands", "git checkout feat/new 2>/dev/null || git checkout -b feat/new\ngit commit -m x", work, "feat/new"),
+    ("either-unsure", "ls missing && git switch feat/there || git switch -c feat/there; git commit -m x", work, "feat/work"),
     ("deleted", "git branch -D feat/there; git switch -c feat/there && git commit -m x", work, "feat/there"),
     ("deleted-itself", "git branch -D feat/work && git switch feat/there; git commit -m x", work, "feat/work"),
     ("grouped", "git checkout -qb feat/new && git commit -m x", work, "feat/new"),
     ("attached", "git checkout -bfeat/new && git commit -m x", work, "feat/new"),
     ("equals", "git switch --create=feat/new && git commit -m x", work, "feat/new"),
+    ("block", 'if [ "$X" = main ]; then\n  git switch -c feat/new\nfi\ngit commit -m x', work, "feat/work"),
+    ("block-and", 'if [ "$X" = main ]; then\n  git switch -c feat/new && git add -A\nfi\ngit commit -m x', work, "feat/work"),
+    ("block-inside", 'if [ "$X" = main ]; then\n  git switch -c feat/new && git commit -m x\nfi', work, "feat/new"),
+    ("block-over", "for f in a b; do\n  echo $f\ndone\ngit switch -c feat/new\ngit commit -m x", work, "feat/new"),
+    ("git-fails", "git add missing && git switch -C feat/passed; git commit -m x", work, "feat/work"),
+    ("block-one-line", 'git switch feat/there; if [ "$X" ]; then git switch -c feat/new; fi; git commit -m x', work, "feat/work"),
+    ("comment-apostrophe", "# Let's start\ngit switch -c feat/new\n# it's ready\ngit commit -m x", work, "feat/new"),
+    ("renamed-two", "git branch -m feat/work feat/new && git push -u origin feat/new", work, "feat/new"),
+    ("renamed-other", "git branch -m feat/there feat/new && git push", work, "feat/work"),
+    ("renamed-freed", "git branch -m feat/old && git switch -c feat/work && git commit -m x", work, "feat/work"),
+    ("made-taken", "git branch feat/there && git switch -c feat/new; git commit -m x", work, "feat/work"),
+    ("made-missing", "git branch feat/new origin/typo; git switch feat/new; git commit -m x", work, "feat/work"),
+    ("open-elsewhere", "git switch feat/tree; git commit -m x", work, "feat/work"),
+    ("checkout-head", "git checkout HEAD && git commit -m x", work, "feat/work"),
+    ("parent-name", "git switch -c feat/there/more; git commit -m x", work, "feat/work"),
+    ("not-a-comment", "echo a\\ #b; git commit -m x", work, "feat/work"),
+    ("not-a-comment-continued", "echo a\\\n#b; git commit -m x", work, "feat/work"),
+    ("comment-continued", "echo a \\\n# b \\\ngit commit -m x", work, "feat/work"),
     ("comment-backslash", "# save the work \\\ngit commit -m x", work, "feat/work"),
     ("comment-between", "git switch feat/there && # then \\\n  git commit -m x", work, "feat/there"),
     ("escaped-backslash", "echo a\\\\\ngit commit -m x", work, "feat/work"),
@@ -876,6 +900,7 @@ for name, command, cwd, branch in [
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
     check("shell-switch-" + name, n == 1 and "shell" in a and a.get("branch") == branch and command not in json.dumps(c["body"]), a)
+subprocess.run(["git", "-C", work, "update-ref", "-d", "refs/remotes/origin/HEAD"], check=True)  # the checks' own switch
 # a long line is read at once: no pattern goes over it again and again
 for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000)):
     began = time.monotonic()
