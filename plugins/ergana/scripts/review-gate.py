@@ -212,10 +212,11 @@ def git_read(command, top, cwd, own):
             if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
                 return None
     submodules = ["--ignore-submodules=dirty"] if words[1] in ("diff", "show", "log", "status") else []
-    # Which files are text is read in the commit too: an attribute written since could hide one from a search.
-    attributes = ["GIT_ATTR_SOURCE=HEAD"] if words[1] == "grep" else []
+    # Which files are text is read in the commit too: an attribute written since could hide one from a search. And a letter
+    # with an accent is one letter, in both its cases.
+    reading = ["GIT_ATTR_SOURCE=HEAD", "LC_CTYPE=C.UTF-8"] if words[1] == "grep" else []
     return 'env -i PATH="$PATH" ' + shlex.join([
-        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", *attributes, "git", "--no-pager", "-C", top, f"--git-dir={own}",
+        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", *reading, "git", "--no-pager", "-C", top, f"--git-dir={own}",
         f"--work-tree={top}", "-c", "core.quotePath=false", words[1], *submodules, *words[2:]]) + (  # a submodule has a configuration of its own
         BOUNDED if words[1] in ("grep", "ls-files") else "")
 
