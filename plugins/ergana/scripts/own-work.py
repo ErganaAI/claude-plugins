@@ -680,15 +680,24 @@ def commit_file(sid, tool_use):
     return os.path.join(calls(sid), tool_use + ".commit")
 
 
+def note(tool_use, outcome):
+    """One line of checks/report.log on the branch of a call's commit: nobody sees what an async hook prints."""
+    load("repo-checks.py")["log"]("the branch of the commit of %s: %s" % (tool_use, outcome))
+
+
 def committing(hook, sid):
     """Before a `git commit` whose folder can be read (repo-checks.py's reading of a command line): "<HEAD> <path>" of
-    each checkout it commits in, for `committed`."""
+    each checkout it commits in, for `committed`. "not told yet" is logged first, and only Ergana's answer logs "told":
+    whatever ends the hooks in between leaves that line. A commit in the background is left out on purpose: no hook
+    runs when it ends."""
     tool_use, tool_input = hook.get("tool_use_id"), hook.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not (hook.get("tool_name") == "Bash" and isinstance(command, str) and "commit" in command
             and isinstance(tool_use, str) and ID.fullmatch(tool_use)) or tool_input.get("run_in_background") is True:
         return
     folders = {one["folder"] for one in load("repo-checks.py")["commits"](command, hook.get("cwd"))}
+    if folders:
+        note(tool_use, "not told yet, in %s" % sorted(map(str, folders)))
     tops = {top_of(folder) for folder in folders if folder and os.path.isdir(folder)}
     heads = [(head_of(top), top) for top in sorted(filter(None, tops)) if "\n" not in top]
     if any(head for head, _ in heads):
@@ -719,33 +728,37 @@ def committed(hook, sid):
         if now is not None and now[0] != was and (silent or re.search(r"\[[^\]]* %s[0-9a-f]*\]" % now[0][:7], said)):
             mark(sid, [top, "+%s %s" % (now[0], top)])
             made_now.append((top, now[0]))
+        elif now is not None:  # on purpose, no failure
+            note(tool_use, "nothing to tell, no new commit known to be this call's in %r" % top)
     return made_now
 
 
 def tell_branch(hook, top, sha):
     """Tells Ergana the branch the commit `sha` was made on (before_edit, `shell` "committed"), as git says it once the
-    command ended. HEAD's reflog, read after the branch, must have that commit as its last move: a line that left the
-    branch since, a detached HEAD or no reflog tells nothing, nor does a checkout of another workspace than the
-    session's folder, whose token the call has. The line that says why it failed, or None: an Ergana
-    from before "committed", which refuses `shell`, is no failure."""
+    command ended. HEAD's reflog, read after the branch, must have that commit as its last move. The outcome, for the
+    log: "told" only when Ergana answered; "nothing to tell" is on purpose, no failure (the line left the branch since,
+    a detached HEAD, no reflog, or a checkout of another workspace than the session's folder, whose token the call
+    has)."""
     scope, auth, until = load("ergana-hook.py"), load("ergana-auth.py"), time.monotonic() + GIT_SECONDS
     try:
         found, moves = scope["checkout_of"](top, until), moves_of(top, "HEAD", until)
         if found is None or moves is None:
-            return scope["say"]("hook.branch_not_read")
+            return "not told, git did not say"
         if not (found[1] and found[2] and moves and moves[0][1] == sha and moves[0][2].startswith("commit")):
-            return None
+            return "nothing to tell, git names no branch or no origin for it"
         workspace = auth["workspace_of"](top)
         if workspace is None or workspace != auth["workspace_of"](os.environ.get("CLAUDE_PROJECT_DIR") or hook["cwd"]):
-            return None
+            return "nothing to tell, no workspace or not the session's"
         said = {key: hook.get(key) for key in ("session_id", "cwd", "agent_type", "agent_id")}
         r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "before_edit", "5",
                             "shell=committed", *("%s=.%s" % (k, k) for k in ("agent_type", "agent_id", "branch", "repo"))],
                            input=json.dumps(dict(said, branch=found[1], repo=found[2])), capture_output=True, text=True,
                            timeout=6)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, auth["Fail"]):
-        return scope["say"]("hook.branch_not_read")
-    return r.stderr.strip() if r.returncode and "aren't valid: shell." not in r.stderr else None
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, auth["Fail"]) as error:
+        return "not told, %s" % type(error).__name__
+    if r.returncode == 0 and r.stdout.strip():  # Ergana's answer: a hook that sent nothing prints nothing
+        return "told, " + found[1]
+    return "not told, " + (r.stderr.strip() or "nothing was sent: no sign-in, or it could not be renewed in time")
 
 
 def post(hook, sid):
@@ -773,9 +786,8 @@ def post(hook, sid):
         os.remove(path)
     except OSError:
         pass
-    # last: a slow answer costs the record nothing. A failure is logged: nobody sees the stderr of an async hook
-    for line in filter(None, [tell_branch(hook, top, sha) for top, sha in commits]):
-        load("repo-checks.py")["log"](line)
+    for top, sha in commits:  # last: a slow answer costs the record nothing
+        note(tool_use, "%s (%s in %r)" % (tell_branch(hook, top, sha), sha[:12], top))
 
 
 def start(hook, sid):
