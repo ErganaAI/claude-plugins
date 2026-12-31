@@ -13,7 +13,8 @@ names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`, any word with a s
 whose checkout the call may make (`made_here`), in data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and
 PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in the background
 (or a Monitor), a state lost, a git error, a call that left the shell in a checkout pre did not see, or a pre whose
-post never came with the checkout changed since: changed (Q256: silence never proves nothing changed). A folder no
+post never came with the checkout changed since: changed (Q256: silence never proves nothing changed), unless it is
+the folder the session started in, still as it started, with no commit of the session's (`as_started`). A folder no
 reading can tell (`cd $W`, or a write whose path the command does not plainly tell, through a variable, a glob,
 `xargs` or a `find`: `written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it
 is as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit`
@@ -391,9 +392,9 @@ def fingerprint_from(top, base, until):
 
 
 def as_started(sid, top, fingerprint, until):
-    """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
-    a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
-    HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
+    """Whether this checkout is as the session's start left it, for a record that began there but could not read a
+    command's folder (server#3270) or holds it on a doubt (claude-plugins#397). Its fingerprint, which hashes the
+    checkout's path, is the start's; so is its HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
     of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
     file edited before the start then gives another fingerprint, since the pull moved the base it hashes, so the same
     edits on the start's HEAD are compared too (claude-plugins#338). An edit
@@ -849,6 +850,7 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
         return None
     settle_pending(sid, until - 1)
     complete, done = recorded(sid)
+    committed_in = made(sid)
     # the one the last stop was refused for comes first of the others: it is the one Ergana then names
     asked = kept("due", sid + ".stop")
     tops = [own[0]] + sorted((t for t in done if t != own[0]), key=lambda t: (t != asked, t))
@@ -867,7 +869,9 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
         if top in done or not complete or given:
             entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
         if top in done:
-            entry["changed"] = True
+            # A doubt (a command in the background) puts a folder in the record: the folder the session started in, as it
+            # started and with no commit of the session's, holds none of its work (claude-plugins#397).
+            entry["changed"] = top in committed_in or not as_started(sid, top, entry.get("fingerprint"), until)
         elif complete or (top == own[0] and as_started(sid, top, entry.get("fingerprint"), until)):
             entry["changed"] = False
         listed.append(entry)
