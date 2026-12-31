@@ -888,6 +888,24 @@ for name, command, cwd, branch in [
     ("block-bare", "if\nfalse\nthen\ngit switch -C feat/passed\nfi\ngit commit -m x", work, "feat/work"),
     ("block-pipe", "if false; then\n true\nfi; true || echo | git switch feat/there && git commit -m x", work, "feat/work"),
     ("background-races", "git switch -c feat/new || true & false || git commit -m x", work, "feat/work"),
+    ("nested-quotes", 'echo "$(echo "a; git switch -C feat/passed; b")"; git commit -m x', work, "feat/work"),
+    ("nested-closed", 'X="$(date)"; git switch -c feat/new; git commit -m x', work, "feat/new"),
+    ("escaped-quote", 'echo \\"; git switch -c feat/new; echo \\"; git commit -m x', work, "feat/new"),
+    ("escaped-single", "echo $'a\\'; git switch -C feat/passed; b'; git commit -m x", work, "feat/work"),
+    ("backquotes", "false && echo `true; git switch -C feat/passed; true`; git commit -m x", work, "feat/work"),
+    ("block-not", "! if false; then true; git switch -C feat/passed; fi; git commit -m x", work, "feat/work"),
+    ("block-time", "time if false; then true; git switch -C feat/passed; fi; git commit -m x", work, "feat/work"),
+    ("folder-quoted", 'git switch feat/there && git -C "%s" switch feat/work && git push' % work, work, "feat/work"),
+    ("quoted-part", 'git switch -c feat/"$NAME" && git commit -m x', work, "feat/work"),
+    ("quoted-part-plain", 'git switch -c feat/"new" && git commit -m x', work, "feat/new"),
+    ("value-cd", "SHA=$(cd ../other && git switch -q main && git rev-parse HEAD) && git commit -m x", work, "feat/work"),
+    ("then-cd", "if true; then cd ../other; git switch main && git commit -m x", work, "feat/work"),
+    ("printed", 'gh pr comment 3 --body "$(printf "%s" "Run a && git switch feat/there && b")" && git commit -m x', work, "feat/work"),
+    ("either-made", "git branch -D feat/old || git branch feat/new; git switch feat/new; git commit -m x", work, "feat/work"),
+    ("checkout-dashes", "git checkout feat/there -- && git commit -m x", work, "feat/there"),
+    ("checkout-dashes-then", "git switch -c feat/new; git checkout main --; git commit -m x", work, "main"),
+    ("orphan", "git switch --orphan feat/new; git commit -m x", work, "feat/work"),
+    ("orphan-tied", "git switch --orphan feat/new && git commit -m x", work, "feat/new"),
     ("options-apart", "git switch -f -m -C feat/passed; git commit -m x", work, "feat/work"),
     ("options-tied", "git switch -f -C feat/passed && git commit -m x", work, "feat/passed"),
     ("creates-twice", "git switch -C feat/passed -c main; git commit -m x", work, "feat/work"),
@@ -984,6 +1002,30 @@ for name, path, command, branch in [
     check("shell-switch-" + name, n == 1 and c["body"]["params"]["arguments"].get("branch") == branch, c)
     open(os.path.join(work, path), "w").close() if path == "app.py" else os.remove(waits)
 subprocess.run(["git", "-C", work, "update-ref", "-d", "refs/remotes/origin/HEAD"], check=True)  # the checks' own switch
+# a pipe in a file's place is never opened: nothing would write to it
+os.remove(os.path.join(work, "app.py"))
+os.mkfifo(os.path.join(work, "app.py"))
+p, c, n = shell("git switch feat/there; git commit -m x")
+check("shell-switch-pipe-file", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/work", c)
+os.remove(os.path.join(work, "app.py"))
+open(os.path.join(work, "app.py"), "w").close()
+# the hook runs before the person allows the line: no filter that the checkout itself names is started
+started = os.path.join(TMP, "started")
+attributes = os.path.join(work, ".git", "info", "attributes")
+os.makedirs(os.path.dirname(attributes), exist_ok=True)
+with open(attributes, "w") as f:
+    f.write("* filter=own diff=own\n")
+own = {"filter.own.clean": "touch %s; cat" % started, "diff.own.textconv": "touch %s; cat" % started,
+       "diff.own.command": "touch %s" % started}
+for key, value in own.items():
+    subprocess.run(["git", "-C", work, "config", key, value], check=True)
+os.utime(os.path.join(work, "app.py"), (1, 1))
+p, c, n = shell("git switch feat/there; git commit -m x")
+check("shell-switch-starts-nothing", n == 1 and c["body"]["params"]["arguments"].get("branch") == "feat/there"
+      and not os.path.exists(started), c)
+for key in own:
+    subprocess.run(["git", "-C", work, "config", "--unset", key], check=True)
+os.remove(attributes)
 # a long line is read at once: no pattern goes over it again and again
 for name, command in (("switches", "git switch " * 4000), ("digits", "git switch " + "1" * 40000), ("quotes", "git switch 'a' " * 4000)):
     began = time.monotonic()

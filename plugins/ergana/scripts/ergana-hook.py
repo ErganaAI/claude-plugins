@@ -112,7 +112,7 @@ def git(cwd, args, until):
     if left < 0.2:
         return None
     try:
-        r = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True, timeout=left)
+        r = subprocess.run(["git", "-C", cwd, "-c", "core.fsmonitor=false"] + args, capture_output=True, text=True, timeout=left)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -268,11 +268,11 @@ EXISTS = re.compile(r"git\s+(?:(?=(?:\S+\s+)+?--verify\s)rev-parse\s+(?:(?:--ver
 #: What git keeps in its folder while a merge or a rebase waits: it then refuses to switch.
 WAITING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 #: What may open a block, whose commands may be skipped: nothing after it on the line is certain by itself.
-BLOCK = re.compile(r"(?:if|for|while|until|case|select|function)(?!\S)|.*[({]")
+BLOCK = re.compile(r".*(?:[({`]|(?<!\S)(?:if|for|while|until|case|select|function)(?!\S))")
 #: A value inside a word, closed: no block.
 VALUE = re.compile(r"\$\([^(){}]*\)|[$@]\{[^(){}]*\}")
 #: A change of folder the hook does not follow.
-MOVES = re.compile(r"(?:pushd|popd|[({]\s*(?:cd|pushd|popd))(?:\s.*)?")
+MOVES = re.compile(r"(?:pushd|popd)(?!\S)|.*[\s({`](?:cd|pushd|popd)(?!\S)")
 #: Every git command of a segment, and those that leave the checkout on its branch: any other may move it ("hidden").
 VERB = re.compile(r"(?<![\w.-])git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+(?=\S)")
 STAYS = re.compile(
@@ -292,37 +292,54 @@ FILES = {"--", "-p", "--patch", "--ours", "--theirs", "-2", "-3", "--overlay", "
 NO_MATTER = {"-q", "--quiet", "--progress", "--no-progress"}
 #: Those with which git may refuse the switch.
 MAY_REFUSE = {"-f", "--force", "-m", "--merge", "--discard-changes", "--guess", "-t", "--track", "--no-track"}
+#: What read_switch says of a switch that lands on the branch it names, whichever the checkout was on.
+LANDS = {"new", "forced", "there", "maybe"}
 GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
 GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
 GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+#: What stands for a quoted text: no branch the hook sends holds it.
+MASKED = "\x02"
+QUOTED = re.compile(r"\\[\s\S]|\$?'[^'\\]*'|\$'(?:\\[\s\S]|[^'\\])*'|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"")
+#: A value that opens and does not close: the quote that seems to end it opens another.
+OPEN = re.compile(r"\$[({]|`")
 
 
 def unquoted(command):
-    """The command with every heredoc's body and every comment dropped and every quoted string replaced by a bare Q: data
+    """The command with every heredoc's body and every comment dropped and every quoted string replaced by MASKED: data
     the command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a command,
     never splits a segment, and never reaches a request. A quoted plain word keeps its text behind a control character,
     for read_switch alone: no other pattern takes it for a name or a folder that exists."""
+    nested = False
+
+    def opens(text):
+        for _ in range(3):
+            text = VALUE.sub("", text)
+        return bool(OPEN.search(re.sub(r"`[^`]*`", "", text)))
+
     def kept(quoted):
-        word = quoted.group()[1:-1]
-        return "\x01" + word if re.fullmatch(r"[\w./-]+", word) else "Q"
+        nonlocal nested
+        text = quoted.group()
+        if text[0] == "\\":
+            return "" if text[1] == "\n" else text if re.match(r"\w", text[1]) else MASKED
+        nested = nested or text[0] == '"' and opens(text)
+        word = text[1:-1]
+        return "\x01" + word if text[0] != "$" and re.fullmatch(r"[\w./-]+", word) else MASKED
 
     def read(word):
-        comment = word.group(1)
-        if not comment:
-            return word.group().replace("\\\n", "")
-        if word.start() < nested:
+        nonlocal nested
+        text = word.group(1)
+        if not text:
+            text = QUOTED.sub(kept, word.group())
+            nested = nested or opens(text[text.find("${"):] if "${" in text else "")
+        elif not nested:
             return ""
-        # Inside a quote that holds another, a `#` may be no comment. The text stays, without its quotes, so that no
-        # commit is hidden, and a switch in it is one no pattern reads (moves).
-        return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", re.sub(r"['\"]", "", comment))
+        # Past a quote that holds another, what is quoted, a comment or a command is not told apart. The text stays, so
+        # that no commit is hidden, and a switch in it is one no pattern reads (moves).
+        return re.sub(r"\b(?:switch|checkout|branch)\b", "Q git switch ", re.sub(r"['\"]", "", text)) if nested else text
 
     if "<<" in command:
         command = load("repo-checks.py")["without_heredocs"](command)
-    quote, value = command.find('"'), re.search(r"\$\{", command)
-    inner = quote >= 0 and re.compile(r"\$\(|`").search(command, quote)
-    nested = min([m.start() for m in (value, inner) if m] or [len(command)])
-    return QUOTED.sub(kept, WORD.sub(read, command))
+    return WORD.sub(read, command)
 
 
 def moves(segment):
@@ -350,9 +367,11 @@ def read_switch(verb, args):
             words += ["-" + o for o in short.group(1) + short.group(2)] + [short.group(3)] * bool(short.group(3))
         else:
             words += w.split("=", 1) if w.startswith("--") else [w]
+    back = verb == "checkout" and words[-1:] == ["--"]  # `git checkout x --`: a branch, never a file
+    words = words[:-1] if back else words
     create = next((w for w in words if w in CREATES), None)
     options = {w for w in words if w.startswith("-")} - (set() if verb == "branch" else NO_MATTER)
-    unsure = bool(re.search(r"[<>]", NO_FILE.sub("", args)))
+    unsure = create == "--orphan" or bool(re.search(r"[<>]", NO_FILE.sub("", args)))
     if verb == "branch" and unsure:
         return None, "unread", None
     names, start = [w for w in words if not w.startswith("-")], None
@@ -377,7 +396,7 @@ def read_switch(verb, args):
         if options != {create} or sum(w in CREATES for w in words) > 1 or len([w for w in names if w[0] != "-"]) > 2:
             return None, "unread", None
     elif options & {"--detach", "-d"}:
-        return None, "detached", "Q" if unsure else names[0] if names else None
+        return None, "detached", MASKED if unsure else names[0] if names else None
     elif verb == "checkout" and (options & FILES or len(names) > 1 and not options):
         return None
     elif options and options <= {"-t", "--track"} and len(names) == 1 and "/" in names[0]:
@@ -385,13 +404,13 @@ def read_switch(verb, args):
     elif options or len(names) != 1:
         return None, "unread", None
     else:
-        how = "maybe" if verb == "checkout" else "there"
+        how = "maybe" if verb == "checkout" and not back else "there"
     name = names[0] if names else ""
     if name in ("HEAD", "@") and how in ("maybe", "there"):
         return None
-    if name == "Q" or name.startswith("-") or not re.fullmatch(PLAIN_DIR, name):
+    if MASKED in name or name.startswith("-") or not re.fullmatch(PLAIN_DIR, name):
         return None, "unread", None
-    return name, how, "Q" if unsure or start and not re.fullmatch(PLAIN_DIR, start) else start
+    return name, how, MASKED if unsure or start and not re.fullmatch(PLAIN_DIR, start) else start
 
 
 def landed_on(top, folder, steps, branch, until):
@@ -415,8 +434,9 @@ def landed_on(top, folder, steps, branch, until):
             remotes.append(ref.split("/", 3)[3])
 
     def mine(where):
-        return where is not None and (
-            where == folder or git(where, ["rev-parse", "--show-toplevel"], until) == top)
+        """Whether the folder is in this checkout. None: it cannot be read."""
+        found = top if where == folder else where and git(where, ["rev-parse", "--show-toplevel"], until)
+        return found == top if found else None
 
     def commit(ref):
         return ref in heads or bool(git(top, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], until))
@@ -428,9 +448,24 @@ def landed_on(top, folder, steps, branch, until):
             return heads.get(start, start) if start else at
         return heads.get(name) or name
 
-    def files(*args):
-        found = git(top, list(args), until)
-        return None if found is None else set(found.split("\n")) - {""}
+    def unchanged(path, blob):
+        """Whether the file is still that blob, all zeros for no file. The hook reads it itself: git would run the programs that
+        the checkout's own configuration names (a filter, a file watcher)."""
+        path = os.path.join(top, path)
+        if not blob.strip("0"):
+            there = path
+            while not os.path.lexists(there):
+                there = os.path.dirname(there)
+            return there != path and os.path.isdir(there)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 10 ** 7 \
+                    or time.monotonic() > until:
+                return False
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return False
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == blob
 
     def ready(ref):
         """Whether git lets the checkout go to that commit: no merge or rebase waits, no uncommitted file would change."""
@@ -439,10 +474,15 @@ def landed_on(top, folder, steps, branch, until):
             return False
         if ref == at:
             return True
-        lists = [files("diff", "--name-only", "--no-renames", "HEAD", ref, "--"),
-                 files("diff", "--name-only", "--no-renames", "--cached", "HEAD"),
-                 files("ls-files", "-mo", "--exclude-standard")]
-        return not unread and None not in lists and not lists[0] & (lists[1] | lists[2])
+        staged = git(top, ["diff-index", "--cached", "--name-only", "-z", "HEAD", "--"], until)
+        changes = git(top, ["diff-tree", "-r", "-z", "HEAD", ref, "--"], until)
+        if unread or staged is None or changes is None:
+            return False
+        changes = changes.split("\0")
+        blobs = {path: how.split()[2] for how, path in zip(changes[::2], changes[1::2])}
+        # ponytail: 2,000 files at most, past which only `&&` tells
+        return len(blobs) <= 2000 and not blobs.keys() & set(staged.split("\0")) and all(
+            unchanged(path, blob) for path, blob in blobs.items())
 
     def lands(switch, where, now):
         """The branch the checkout is on once the switch is done."""
@@ -504,10 +544,12 @@ def landed_on(top, folder, steps, branch, until):
         head -= 1
     for i, (joined, where, safe, switch) in enumerate(steps):
         here = isinstance(switch, tuple) and mine(where)
+        if here is None:
+            switch = "hidden"
         if joined not in ("&&", "||", "|"):
             chain = joined != "?"
         # `git switch x || git switch -c x`: both land on the same branch
-        either = joined == "||" and here and before and before == (lands(switch, where, now), True) \
+        either = joined == "||" and here and switch[1] in LANDS and before and before == (lands(switch, where, now), True) \
             and (chain or i >= tied)
         skipped = joined == "||" and done or joined == "&&" and done is False or joined == "|" and ran is False
         runs = ran if joined == "|" else joined != "?" and (joined not in ("&&", "||") or done is (joined == "&&"))
@@ -565,7 +607,7 @@ def classify_shell(command, base):
     parts = SEGMENTS.split(unquoted(command))
     for joined, segment in zip([""] + parts[1::2], parts[::2]):
         segment = segment.strip()
-        lost = lost or bool(MOVES.fullmatch(segment))
+        lost = lost or bool(MOVES.match(segment))
         block = block or bool(BLOCK.match(VALUE.sub("", segment)))
         joined = joined.strip() if joined.strip() in ("&&", "||", "|") or not block else "?"
         exists = EXISTS.fullmatch(segment)
@@ -595,7 +637,7 @@ def classify_shell(command, base):
             head = GH_HEAD.search(m.group(1) or "")
             # `--head owner:branch` names a fork's branch: the branch is after the owner.
             value = head.group(1).rsplit(":", 1)[-1] if head else ""
-            if value and value != "Q" and ONE_TOKEN.fullmatch(value):
+            if value and ONE_TOKEN.fullmatch(value):
                 steps = [("", here, None, (value, "forced", None))]
             return ("pr", here, steps) if here else None
     return None
