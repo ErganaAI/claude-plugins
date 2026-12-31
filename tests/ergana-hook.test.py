@@ -982,8 +982,12 @@ subprocess.run(GIT_C + "commit -q --allow-empty -m a && git remote add origin " 
 
 
 def own(command, number):
-    """What Ergana is told after `command` ran between the two hooks, as (branch, repo) pairs, and the hook's output."""
+    """What Ergana is told after `command` ran between the two hooks, as (branch, repo) pairs, and the hook's output,
+    with the failures it wrote to its log (`logged`): Claude Code shows nobody the stderr of an async hook."""
     srv.calls = []
+    log = os.path.join(TMP, "own-data", "checks", "report.log")
+    if os.path.exists(log):
+        os.remove(log)
     env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
            "ERGANA_ORIGIN": srv.origin, "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": made,
            "CLAUDE_PLUGIN_DATA": os.path.join(TMP, "own-data")}
@@ -998,6 +1002,7 @@ def own(command, number):
     hook.update({"hook_event_name": "PostToolUseFailure", "error": ran.stdout + ran.stderr} if ran.returncode else
                 {"hook_event_name": "PostToolUse", "tool_response": {"stdout": ran.stdout, "stderr": ran.stderr}})
     after = call("post")
+    after.logged = [line.split(" ", 1)[1].strip() for line in open(log, encoding="utf-8")] if os.path.exists(log) else []
     told = [c["body"]["params"]["arguments"] for c in srv.calls]
     return [(a.get("branch"), a.get("repo")) for a in told if a.get("shell") == "committed"], len(told), after
 
@@ -1024,7 +1029,7 @@ for number, (name, command, branch) in enumerate([
     check("committed-" + name, told == ([(branch, ORIGIN)] if branch else []) and calls == len(told)
           and (after.returncode, after.stdout, after.stderr) == (0, "", ""), (told, calls, after))
 subprocess.run(["git", "config", "--unset", "core.logAllRefUpdates"], cwd=made, check=True)
-# an Ergana from before "committed" refuses the call, and the person sees nothing of it; any other failure is shown
+# an Ergana from before "committed" refuses the call, and the person sees nothing of it; any other failure is logged
 for number, (name, answer, line) in enumerate([
     ("old-server", (200, ok_body("Some arguments aren't valid: shell.", True), []), ""),
     ("refused", (200, ok_body("Some arguments aren't valid: branch.", True), []), "Some arguments aren't valid: branch.\n"),
@@ -1032,13 +1037,13 @@ for number, (name, answer, line) in enumerate([
 ], 90):
     srv.mcp = answer
     told, calls, after = own(C, number)
-    check("committed-" + name, calls == 1 and (after.returncode, after.stdout, after.stderr) == (1 if line else 0, "", line),
-          (told, after))
+    check("committed-" + name, calls == 1 and (after.returncode, after.stdout) == (0, "")
+          and after.logged == line.splitlines(), (told, after, after.logged))
 store(srv.origin, access="OLD", expires_in=-10)
 srv.renew_delay = 6
 told, calls, after = own(C, 94)
-check("committed-slow-sign-in", calls == 0 and (after.returncode, after.stderr)
-      == (1, "Ergana › the commit's branch was not recorded\n"), (told, after))
+check("committed-slow-sign-in", calls == 0 and after.logged == ["Ergana › the commit's branch was not recorded"],
+      (told, after, after.logged))
 srv.renew_delay = 0
 store(srv.origin)
 # a repository of another workspace: its branch and address never go with this session's token
@@ -1052,7 +1057,7 @@ for number, workspace in enumerate(("acme", "other"), 96):
           and (after.returncode, after.stderr) == (0, ""), (told, calls, after))
 srv.mcp = lambda handler: time.sleep(8)
 told, calls, after = own(C, 95)
-check("committed-too-slow", (after.returncode, after.stderr) == (1, "Ergana › server too slow\n"), after)
+check("committed-too-slow", after.logged == ["Ergana › server too slow"], (after, after.logged))
 srv.mcp = (200, ok_body(), [("Content-Type", "application/json")])
 
 # The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.

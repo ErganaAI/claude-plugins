@@ -773,9 +773,9 @@ def post(hook, sid):
         os.remove(path)
     except OSError:
         pass
-    failures = [tell_branch(hook, top, sha) for top, sha in commits]  # last: a slow answer costs the record nothing
-    if any(failures):  # shown as the hook before the command shows its own: nothing is refused
-        sys.exit("\n".join(filter(None, failures)))
+    # last: a slow answer costs the record nothing. A failure is logged: nobody sees the stderr of an async hook
+    for line in filter(None, [tell_branch(hook, top, sha) for top, sha in commits]):
+        load("repo-checks.py")["log"](line)
 
 
 def start(hook, sid):
