@@ -699,17 +699,17 @@ def committing(hook, sid):
 def committed(hook, sid):
     """After it: the HEAD it made, when HEAD moved and git's answer names that commit ("[branch 1a2b3c4] ..."), or when
     the call succeeded and the commit was quiet, piped or redirected, so that nothing names it: another session's
-    commit meanwhile is not this one's. Any doubt keeps nothing."""
-    tool_use = hook.get("tool_use_id")
+    commit meanwhile is not this one's. Any doubt keeps nothing. The (checkout, HEAD) of each it kept."""
+    tool_use, made_now = hook.get("tool_use_id"), []
     if not (isinstance(tool_use, str) and ID.fullmatch(tool_use)):
-        return
+        return made_now
     before = kept("own", sid + ".calls", tool_use + ".commit")
     if not before:
-        return
+        return made_now
     try:
         os.remove(commit_file(sid, tool_use))
     except OSError:
-        return
+        return made_now
     command = (hook.get("tool_input") or {}).get("command")
     silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
         and SILENT.search(load("ergana-hook.py")["unquoted"](command)) is not None
@@ -718,6 +718,27 @@ def committed(hook, sid):
         now = head_of(top)
         if now is not None and now[0] != was and (silent or re.search(r"\[[^\]]* %s[0-9a-f]*\]" % now[0][:7], said)):
             mark(sid, [top, "+%s %s" % (now[0], top)])
+            made_now.append((top, now[0]))
+    return made_now
+
+
+def tell_branch(hook, top, sha):
+    """Tells Ergana the branch the commit `sha` was made on (before_edit, `shell` "committed"), as git says it once the
+    command ended. HEAD's reflog, read after the branch, must have that commit as its last move: a line that left the
+    branch since, a detached HEAD or no reflog tells nothing. An older Ergana refuses the call, and nobody is told."""
+    until = time.monotonic() + GIT_SECONDS
+    try:
+        found = load("ergana-hook.py")["checkout_of"](top, until)
+        moves = moves_of(top, "HEAD", until)
+        if not (found and found[1] and found[2] and moves and moves[0][1] == sha and moves[0][2].startswith("commit")):
+            return
+        said = {key: hook.get(key) for key in ("session_id", "cwd", "agent_type", "agent_id")}
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "ergana-hook.py"), "before_edit", "5", "shell=committed",
+                        *("%s=.%s" % (key, key) for key in ("agent_type", "agent_id", "branch", "repo"))],
+                       input=json.dumps(dict(said, branch=found[1], repo=found[2])), capture_output=True, text=True,
+                       timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
 
 
 def post(hook, sid):
@@ -730,7 +751,7 @@ def post(hook, sid):
             base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else "/"
             mark(sid, [top_of(os.path.join(base, path))])
         return
-    committed(hook, sid)
+    commits = committed(hook, sid)
     tool_use = hook.get("tool_use_id")
     path = os.path.join(calls(sid), tool_use) if isinstance(tool_use, str) and ID.fullmatch(tool_use) else None
     states = settle(sid, path)[0] if path else None
@@ -745,6 +766,8 @@ def post(hook, sid):
         os.remove(path)
     except OSError:
         pass
+    for top, sha in commits:  # last: a slow answer costs the record nothing
+        tell_branch(hook, top, sha)
 
 
 def start(hook, sid):

@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.56.2 (2026-12-31)
+
+- A commit on a line that switches branch first (`git switch -c new && git commit`) is now kept on the branch it was made on: the plugin asks git once the command has ended.
+
 ## 0.56.1 (2026-12-30)
 
 - The Dashboard's cards about your computer (Claude tokens, CPU) no longer keep saying that Claude is not signed in after an update removed the folder their helper ran from.

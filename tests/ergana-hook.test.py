@@ -972,6 +972,63 @@ for name, command in (("push", "git push"), ("commit-then-push", "git commit -m 
           and c["body"]["params"]["name"] == "before_edit" and "pack_folders" not in c["body"]["params"]["arguments"],
           (p.stdout, p.stderr, n, c))
 
+# The branch a commit was made on, told once the command ended (own-work.py): git's word, never the command's.
+OWN = os.path.join(ROOT, "plugins", "ergana", "scripts", "own-work.py")
+GIT_C = "git -c user.name=t -c user.email=t@t "
+made = repo()
+ORIGIN = "git@github.com:acme/made.git"
+subprocess.run(GIT_C + "commit -q --allow-empty -m a && git remote add origin " + ORIGIN + " && git branch there",
+               shell=True, cwd=made, check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+
+
+def own(command, number):
+    """What Ergana is told after `command` ran between the two hooks, as (branch, repo) pairs, and the hook's output."""
+    srv.calls = []
+    env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
+           "ERGANA_ORIGIN": srv.origin, "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": made,
+           "CLAUDE_PLUGIN_DATA": os.path.join(TMP, "own-data")}
+    hook = {"session_id": "s9", "cwd": made, "tool_name": "Bash", "tool_use_id": "t%d" % number, "agent_type": "main",
+            "tool_input": {"command": command}}
+
+    def call(mode):
+        return subprocess.run([sys.executable, "-I", OWN, mode], input=json.dumps(hook), capture_output=True, text=True,
+                              env=env, timeout=30)
+    call("pre")
+    ran = subprocess.run(command, shell=True, cwd=made, capture_output=True, text=True, env=env)
+    hook.update({"hook_event_name": "PostToolUseFailure", "error": ran.stdout + ran.stderr} if ran.returncode else
+                {"hook_event_name": "PostToolUse", "tool_response": {"stdout": ran.stdout, "stderr": ran.stderr}})
+    after = call("post")
+    told = [c["body"]["params"]["arguments"] for c in srv.calls]
+    return [(a.get("branch"), a.get("repo")) for a in told if a.get("shell") == "committed"], len(told), after
+
+
+C = GIT_C + "commit --allow-empty -m x"
+Q = GIT_C + "commit -q --allow-empty -m x"
+srv.mcp = (200, ok_body(), [("Content-Type", "application/json")])
+for number, (name, command, branch) in enumerate([
+    ("own-branch", C, "main"),
+    ("new", "git switch -c feat/one && " + C, "feat/one"),
+    ("quiet", "git switch -c feat/two && " + Q, "feat/two"),
+    ("variable", "B=there; git switch $B && " + C, "there"),
+    ("failed-switch", "git switch nowhere; " + C, "there"),
+    ("failed-after", "git switch main && " + C + " && false", "main"),
+    ("several", "git switch feat/one && git switch feat/two && " + C, "feat/two"),
+    ("left", C + " && git switch main", None),
+    ("left-quiet", "git switch there && " + Q + " && git switch main", None),
+    ("left-same-commit", C + " && git switch -c feat/three", None),
+    ("detached", "git switch --detach && " + C, None),
+    ("nothing-to-commit", "git switch main; " + GIT_C + "commit -m x", None),
+    ("no-reflog", "git config core.logAllRefUpdates false; rm -r .git/logs; " + C, None),
+]):
+    told, calls, after = own(command, number)
+    check("committed-" + name, told == ([(branch, ORIGIN)] if branch else []) and calls == len(told)
+          and (after.returncode, after.stdout, after.stderr) == (0, "", ""), (told, calls, after))
+subprocess.run(["git", "config", "--unset", "core.logAllRefUpdates"], cwd=made, check=True)
+# an Ergana from before this field refuses the call: the person sees nothing of it
+srv.mcp = json_reply(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid arguments"}})
+told, calls, after = own(C, 99)
+check("committed-old-server", calls == 1 and (after.returncode, after.stdout, after.stderr) == (0, "", ""), (told, after))
+
 # The tokens of a session (session-tokens.py): only to the workspace they are of, and a refusal's code comes back.
 where = repo()
 store(srv.origin)
