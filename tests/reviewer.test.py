@@ -511,6 +511,80 @@ git(repo, "update-index", "--index-info", input=b"100644 " + blob.encode() + b"\
 git(repo, "commit", "-qm", "latin")
 check("a-name-that-is-no-utf8-is-shown", "+latin = 1" in begin(repo)[1])
 
+# A large file that git hands whole for a few changed lines: 10 lines around each change, and the file says so.
+TEXTS = [f'  "key_{n:04}": "some words that fill the line {n:04}",' for n in range(1_000)]
+
+
+def handed(repo, agent="A1", **typed):
+    """(what is sent, {path: what the Reviewer reads of it}), from its parts inline or in files."""
+    sent, text = begin(repo, agent=agent, **typed)
+    if isinstance(sent, str):  # refused
+        return sent, {}
+    files = re.findall(r"^(/\S*part-\d+\.md)$", text, re.M)
+    whole = "".join(open(each, encoding="utf-8").read() for each in files) or text
+    assert proves(sent, text)
+    pieces = re.split(r"^diff --git a/.* b/(.*)$", whole.split("<code-to-review>", 1)[1], flags=re.M)
+    return sent, dict(zip(pieces[1::2], pieces[2::2]))
+
+
+def texts(**changed):
+    return "{\n" + "\n".join(changed.get(f"at_{n}", line) for n, line in enumerate(TEXTS)) + "\n}\n"
+
+
+SHORT = "Shortened: only 10 lines around each change are shown"
+wide = "w" * 30_000
+body = "".join(f"    value_{n} = {n}\n" for n in range(1_500))
+repo = repository(**{
+    "en.json": texts(), "moved.json": texts(at_0='  "moved": 1,'), "gone.json": "".join(f"  gone {n * 7} for good, and its whole line {n}\n" for n in range(1_000)),
+    "small.json": '{\n  "a": 1\n}\n', "func.py": f"def one():\n{body}    return 1\n\n\ndef two():\n    return 2\n",
+    "most.json": texts(at_1='  "most": 1,'), "line.json": f'{{\n  "wide": "{wide}",\n  "b": 1\n}}\n',
+    "far.json": texts(at_900=f'  "wide": "{wide}",'),
+})
+write(repo, "en.json", texts(at_500='  "changed": "here",', at_800=""))
+git(repo, "mv", "moved.json", "renamed.json")
+write(repo, "renamed.json", texts(at_0='  "moved": 1,', at_500='  "renamed": "here",'))
+git(repo, "rm", "-q", "gone.json")
+commit(repo, **{
+    "new.json": "".join(f"  new {n * 3} at last, and its whole line {n}\n" for n in range(1_000)), "small.json": '{\n  "a": 2\n}\n', "data.zip": b"\0" * 30_000,
+    "func.py": f"def one():\n{body}    return 11\n\n\ndef two():\n    return 2\n",
+    "most.json": texts(at_1='  "most": 1,', **{f"at_{n}": f'  "other": {n},' for n in range(0, 1_000, 30) if n}),
+    "line.json": f'{{\n  "wide": "{wide}",\n  "b": 2\n}}\n', "far.json": texts(at_900=f'  "wide": "{wide}",', at_100='  "near": 1,'),
+    "api.ts": "// @generated\n" + "".join(f"  export type Api{n} = string | number;\n" for n in range(1_000)),
+})
+sent, read = handed(repo, agent="O1")
+told = read["en.json"]
+check("a-few-lines-of-a-large-file-come-with-10-around", SHORT in told and len(told) < 5_000, told[:600])
+check("with-every-changed-line", all(line in told.split("\n") for line in (
+    '+  "changed": "here",', "-" + TEXTS[500], "-" + TEXTS[800], "+", " " + TEXTS[490], " " + TEXTS[510])), told[:600])
+check("and-nothing-past-10-lines", TEXTS[489] not in told and TEXTS[511] not in told, told[:600])
+check("a-large-function-too", SHORT in read["func.py"] and "+    return 11" in read["func.py"] and "value_9 " not in read["func.py"])
+check("a-renamed-file-too", SHORT in read["renamed.json"] and "rename from moved.json" in read["renamed.json"]
+      and '+  "renamed": "here",' in read["renamed.json"] and len(read["renamed.json"]) < 5_000, read["renamed.json"][:600])
+check("a-long-line-far-from-the-change-too", SHORT in read["far.json"] and '+  "near": 1,' in read["far.json"] and "www" not in read["far.json"])
+check("new-and-deleted-files-stay-whole", all(SHORT not in read[path] and read[path].count(f"\n{sign}  ") == 1_000 for path, sign in (
+    ("new.json", "+"), ("gone.json", "-"), ("api.ts", "+"))))
+check("a-file-changed-everywhere-stays-whole", SHORT not in read["most.json"] and TEXTS[15] in read["most.json"])
+check("a-long-line-beside-the-change-stays-whole", SHORT not in read["line.json"] and read["line.json"].count("w") > 30_000)
+check("a-small-or-binary-file-is-as-before", SHORT not in read["small.json"] and "its content is not shown" in read["data.zip"])
+check("a-shortened-file-has-its-digest", sorted(sent["digests"]) == expected(
+    repo, "en.json", "moved.json", "renamed.json", "gone.json", "small.json", "func.py", "most.json", "line.json", "far.json",
+    "new.json", "data.zip", "api.ts"), sent["digests"])
+recorded(repo, agent="O1")
+commit(repo, **{"en.json": texts(at_500='  "changed": "again",', at_800="")})
+sent, read = handed(repo, agent="O2")
+check("read-before-and-moved-again-it-is-short-again", sent["digests"] == expected(repo, "en.json") and SHORT in read["en.json"]
+      and '+  "changed": "again",' in read["en.json"] and "-" + TEXTS[800] in read["en.json"], read["en.json"][:600])
+side = os.path.join(home, "side")
+git(repo, "worktree", "add", "-q", "-b", "side", side, "origin/main")
+commit(side, **{"en.json": texts(at_700='  "side": "here",')})
+sent, read = handed(repository(), agent="O3", checkout=side)
+check("in-another-checkout-too", list(read) == ["en.json"] and SHORT in read["en.json"] and '+  "side": "here",' in read["en.json"], list(read))
+commit(side, **{"en.json": "".join(f'  "line {n}": "{"x" * 90}",\n' for n in range(12_000))})
+git(side, "update-ref", "refs/remotes/origin/big", "side")
+commit(side, **{"en.json": "".join(f'  "line {n}": "{"x" * 90 if n != 9 else "y"}",\n' for n in range(12_000))})
+sent, read = handed(repo, agent="O4", checkout=side, base="big")
+check("past-a-million-characters-it-is-no-longer-unread", SHORT in read.get("en.json", ""), list(read))
+
 # Which commit it is compared with.
 repo = repository()
 commit(repo, **{"a.py": "a = 2\n"})
