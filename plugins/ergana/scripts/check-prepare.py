@@ -24,7 +24,7 @@ What is prepared (DR-0208.D1, DR-0211.D1, DR-0212.D1, DR-0213.D1, DR-0214.D1):
 - a new file that is binary (a NUL byte in its first 8,000 bytes) and whose extension is not a
   source code one (an extensionless file is judged as text) is shown by its header only, as git prints a binary file; any other file is
   judged as text, whatever bytes it holds (`--text`);
-- a deleted file is its header alone. Past 1,200 files to check, the deleted ones of one folder and extension go
+- a deleted file is its header alone. Past 1,200 files to check, or a list too long to send, the deleted ones of one folder and extension go
   together under the first one's path, the largest folders first, until the change fits: every name stays shown;
 - each file's part of `git diff --function-context`, the changed functions whole; a file whose part
   passes 1,000,000 characters is left out (`why` "oversized", with its `chars`), never refusing the check;
@@ -49,6 +49,8 @@ import time
 
 MAX_FILE_CHARS = 1_000_000
 MAX_FILES = 1_200  # what Ergana's begin_check takes
+LIST_BYTES = 120_000  # of the 240,000 check-input.py sends at most, for the list of files: the rest and the verdicts need room
+ENTRY_BYTES = 110  # one file of that list, its path aside
 MAX_CANDIDATES = 5_000  # changed files looked at before refusing, the deleted ones aside
 MAX_PATH_CHARS = 1_024  # what Ergana's begin_check takes
 LEFT_OUT_SHOWN = 50
@@ -421,16 +423,21 @@ def suppression_diff(judged):
     return "\n".join(chunks) + "\n" if needed else None
 
 
-def together(deleted, room):
-    """The deleted files ({path: its part}) in at most ``room`` groups when they can: [[path, ...]]. One a file, then the
-    files of one folder and extension go together, the largest folders first, until they fit. Never across folders: a
+def listed_bytes(paths):
+    """What these files take in the list sent to Ergana, as check-input.py writes it."""
+    return sum(len(json.dumps(path)) + ENTRY_BYTES for path in paths)
+
+
+def together(deleted, room, room_bytes):
+    """The deleted files ({path: its part}) in at most ``room`` groups and ``room_bytes`` of list when they can: [[path, ...]].
+    One a file, then the files of one folder and extension go together, the largest folders first, until they fit. Never across folders: a
     rule is picked by the path of a group's first file, and an area's rule must not miss a file of its own."""
     alike = {}
     for path in deleted:
         alike.setdefault((os.path.dirname(path), extension(path)), []).append(path)
-    groups, count = [], len(deleted)
+    groups, count, size = [], len(deleted), listed_bytes(deleted)
     for paths in sorted(alike.values(), key=len, reverse=True):
-        if count <= room:
+        if count <= room and size <= room_bytes:
             groups += [[path] for path in paths]
             continue
         held, chars = [], MAX_FILE_CHARS
@@ -442,6 +449,7 @@ def together(deleted, room):
             chars += len(deleted[path])
         groups += held
         count -= len(paths) - len(held)
+        size -= listed_bytes(paths) - listed_bytes(group[0] for group in held)
     return groups
 
 
@@ -516,7 +524,8 @@ def prepare(top, base):
     parts = split_parts(diff)
     deleted = {p: parts.get(p) or f"diff --git a/{p} b/{p}\n" for p in judged if files[p]["status"] == "D"}
     kept = len(judged) - len(deleted)
-    groups = {group[0]: group for group in together(deleted, MAX_FILES - kept)}
+    room_bytes = LIST_BYTES - listed_bytes(p for p in judged if p not in deleted)
+    groups = {group[0]: group for group in together(deleted, MAX_FILES - kept, room_bytes)}
     if kept + len(groups) > MAX_FILES:
         raise Refused(
             f"the change holds {kept + len(groups)} files to check, more than the {MAX_FILES} a check"

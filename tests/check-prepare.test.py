@@ -408,6 +408,16 @@ code, out = prepare(repo, os.path.join(root, "data"))
 check("removed-folders-are-never-mixed", code == 1 and "1201 files to check" in out["error"], out)
 shutil.rmtree(root)
 
+# Long names fill the request to Ergana before the count does: their folders go together too.
+long = [f"{'d' * 90}{n % 30:02}/{'f' * 20}{n:04}.txt" for n in range(1_500)]
+root, repo = fresh({"k.txt": "k\n", **{path: f"{path}\n" for path in long}})
+for path in long:
+    os.unlink(os.path.join(repo, path))
+code, out = prepare(repo, os.path.join(root, "data"))
+check("long-names-leave-room-in-the-request", code == 0 and len(json.dumps(out["files"]).encode()) < 130_000
+      and len(out["files"]) > 30, out.get("error") or len(json.dumps(out["files"])))
+shutil.rmtree(root)
+
 # A folder whose names alone pass what one file may hold is handed in several, none left out.
 flat = [f"flat/{'n' * 190}{n:05}.txt" for n in range(2_400)]
 root, repo = fresh({"k.txt": "k\n", **{path: "" if n % 2 else f"{n}\n" for n, path in enumerate(flat)}})
