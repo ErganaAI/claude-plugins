@@ -67,6 +67,11 @@ BINARY = tuple(
     ".7z .bz2 .class .db .dll .doc .docx .dylib .eot .exe .gz .jar .mo .o .parquet .pdf .pkl .ppt .pptx .pyc .so"
     " .sqlite .tar .tgz .wasm .whl .xls .xlsx .xz .zip .zst".split()
 )
+# A file whose changed functions make a diff this long, and this many times longer than the ordinary one, is handed as
+# the ordinary one: git takes the whole file for one function where it sees none (data, texts, generated types).
+LONG_CHARS = 20_000
+LONG_TIMES = 4
+AROUND = 10  # lines of context of the ordinary diff
 # A control character shown by its picture: raw, one could cut a line or hide what follows it.
 CONTROLS = {code: 0x2400 + code for code in range(32) if chr(code) not in "\t\n\r"}
 
@@ -359,9 +364,18 @@ def copied(blobs, store):
     return heads
 
 
+def fitting(functions, ordinary):
+    """One file's diff with the changed functions whole, or the ``ordinary`` one, which says so, when they are far longer."""
+    if len(functions) <= LONG_CHARS or len(functions) <= LONG_TIMES * len(ordinary):
+        return functions
+    header, hunk, rest = ordinary.partition("\n@@")
+    return f"{header}\nShortened: only {AROUND} lines around each change are shown. Open the file to read more of it.{hunk}{rest}"
+
+
 def diffs_of(files, store):
-    """{path: its diff}, the changed functions whole. A binary file of a known kind is named, not shown. Git compares two
-    trees of ``store`` that hold these files alone, from contents it has just hashed."""
+    """{path: its diff}, the changed functions whole unless that is far longer than the change (``fitting``). A binary
+    file of a known kind is named, not shown. Git compares two trees of ``store`` that hold these files alone, from
+    contents it has just hashed."""
     os.makedirs(store)
     apart(store, "init", "-q", "--bare", "--template=")
     sides = [[(path, *side) for path, *both in files for side in [both[at]] if side != ABSENT] for at in (1, 2)]
@@ -377,13 +391,16 @@ def diffs_of(files, store):
             if "took too long" in str(error):
                 raise
             raise Refused(f"one of git's objects is damaged: its content is not what its name says ({error})") from None
-    flags = [flag for flag in check["DIFF_FLAGS"] if flag not in ("-M", "--irreversible-delete")]
+    flags = [flag for flag in check["DIFF_FLAGS"] if flag not in ("-M", "--function-context", "--irreversible-delete")]
     drivers = f"core.attributesFile={check['DRIVERS_FILE']}"
 
     def diff(renames, *path):
-        return text_of(apart(store, "-c", drivers, "diff", renames, *flags, *trees, "--", *path))
+        """The same diff twice: with the changed functions whole, and the ordinary one."""
+        return [text_of(apart(store, "-c", drivers, "diff", renames, *flags, context, *trees, "--", *path))
+                for context in ("--function-context", f"-U{AROUND}")]
 
-    parts = check["split_parts"](diff("-M"))
+    whole, ordinary = map(check["split_parts"], diff("-M"))
+    parts = {path: fitting(text, ordinary[path]) for path, text in whole.items()}
     moved = {}  # the old name of a file renamed: its new one
     for path, text in list(parts.items()):
         header = text.split("\n@@", 1)[0].split("\n")
@@ -405,7 +422,7 @@ def diffs_of(files, store):
             continue
         # A file that became a link comes in two pieces, and a name that is no UTF-8 under another one.
         text = parts.get(path) if status != "T" else None
-        text = text or diff("--no-renames", f":(top,literal){path}")
+        text = text or fitting(*diff("--no-renames", f":(top,literal){path}"))
         if not text.strip():
             raise Refused(f"git shows nothing of {visible(path)}")
         if after == ABSENT and len(text) > check["MAX_FILE_CHARS"]:  # its name is what there is to judge

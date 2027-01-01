@@ -285,7 +285,9 @@ workspace has a voice, only the script's words are sent to be spoken.
   (`claude --agents`). From 0.54.0 the Reviewer's key is any short name in lowercase letters, digits and hyphens: Ergana
   refuses the ones it does not know, and nothing is then handed over. For a Reviewer that does not read all the code,
   Ergana's tool list says which ends of names and which folders are its own (`scripts/server-fields.py`, asked at most
-  once an hour); while it says nothing, the Reviewer is handed all the code.
+  once an hour); while it says nothing, the Reviewer is handed all the code. From 0.57.6 a file's changed
+  functions come whole unless they pass 20,000 characters and 4 times the ordinary diff: the Reviewer is then handed the
+  ordinary diff, with 10 lines around each change, and a line that says so.
 - From 0.35.0 the widgets of Ergana's Dashboard can show figures read on your own computer. A widget's script is yours:
   `~/.ergana/widgets/<read>/read.py`. Without one, nothing starts: no process, no open port, no file.
   - **What starts, and when.** With one script installed, a session's start runs `scripts/widgets-helper.py` in the
