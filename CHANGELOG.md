@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.2 (2026-12-31)
+
+- Ergana now sees a commit, a push or a pull request wherever it stands in a command: after a variable (`FOO=1 git push`), in a group, in an `if` or in `bash -c "..."`.
+- A pull request opened with a quoted branch name (`gh pr create --head 'fix/x'`) is counted on that branch.
+
 ## 0.57.1 (2026-12-31)
 
 - A session is no longer asked to check old files of the folder it was started in when it left that folder as it was, even after running a command in the background there.

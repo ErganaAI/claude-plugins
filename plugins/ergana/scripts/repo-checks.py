@@ -17,7 +17,7 @@ be sent, no setup offered. There is no fallback to another branch.
 
 Other lines are not this script's. Callers load it by its path (with `__file__`) and use `read`, `plan` (one check's command for a
 list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
-commits of a command line), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
+commits of a command line), `told` (its commits, pushes and pull requests, for Ergana), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
 question dialog: `asked` and `answered` read their answer (DR-0492.D1).
 
@@ -349,8 +349,8 @@ WRAPPERS = {"time": ({"-p"}, {"-f", "-o", "--format", "--output"}, False),
             "timeout": ({"--foreground", "--preserve-status", "-v", "--verbose"},
                         {"-k", "--kill-after", "-s", "--signal"}, True)}
 WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
-#: The commands `commits` reads itself, and the verbs that add to the index.
-READ = {"git", "cd", "pushd", "popd", "eval"}
+#: The commands `read_line` reads itself, and the verbs that add to the index.
+READ = {"git", "gh", "cd", "pushd", "popd", "eval"}
 ADDS = ("add", "stage")
 DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
 #: Programs that only print or search the words they are given, and those of which it is only sure when they come
@@ -442,8 +442,7 @@ def heredoc_word(text, i):
 
 def without_heredocs(command):
     """The command with every heredoc's body and closing line dropped. `<<` counts only where a shell reads it as
-    one: not in quotes, a comment or arithmetic. A heredoc whose closing line is missing drops nothing. ergana-hook.py
-    reads its commands through this too."""
+    one: not in quotes, a comment or arithmetic. A heredoc whose closing line is missing drops nothing."""
     out, start, i = [], 0, 0
     # what is open, innermost last: ["(", heredocs whose body comes], ['"'] or ["((", its open parentheses]
     opened = [["(", []]]
@@ -851,14 +850,38 @@ def commits(command, base):
     """The commits of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
     `adds` being the `git add`s before it, each (folder, words after `add`), None for what the text does not tell.
     `folder` is None for one the text shows without telling its folder."""
-    line = {"adds": [], "commits": [], "base": base}
+    return line_of(command, base)["commits"]
+
+
+def told(command, base):
+    """What Ergana is told of a command line, in order: (kind, folder, branch), `kind` being `commit`, `push` or `pr`
+    (`gh pr create`), `folder` None when the text does not tell it, and `branch` the one `--head` names, if any."""
+    return line_of(command, base)["told"]
+
+
+def line_of(command, base):
+    """What `read_line` finds in this command line, run from `base`."""
+    line = {"adds": [], "commits": [], "told": [], "base": base}
     if isinstance(command, str):
         read_line(command, base, line)
-    return line["commits"]
+    return line
+
+
+def branch_named(words):
+    """The branch `gh pr create` names with `--head` or `-H`, without a fork's owner; None when it names none, or
+    when the text does not tell."""
+    for i, (word, known) in enumerate(words):
+        name, equals, value = word.partition("=")
+        if word in ("--head", "-H") and i + 1 < len(words):
+            value, known = words[i + 1]
+        elif name not in ("--head", "-H") or not equals:
+            continue
+        return value.rsplit(":", 1)[-1] or None if known else None
+    return None
 
 
 def read_line(command, base, line, depth=0, read=True):
-    """Adds to `line` (commits) what this command holds. `read` is False behind a program that is not read through:
+    """Adds to `line` (commits, told) what this command holds. `read` is False behind a program that is not read through:
     nothing is placed."""
     if depth > 3:
         return
@@ -891,6 +914,8 @@ def read_line(command, base, line, depth=0, read=True):
                 here = None
         elif name == "git":
             git_words(values, followed)
+        elif name == "gh" and [v[0] for v in values[1:3]] == ["pr", "create"]:
+            line["told"].append(("pr", here if followed else None, branch_named(expanded(values[3:]))))
 
     def git_words(values, followed):
         """Reads one git command."""
@@ -911,6 +936,8 @@ def read_line(command, base, line, depth=0, read=True):
         verb = values[i][0] if i < len(values) else None
         where = where if followed else None
         after = expanded(values[i + 1:])
+        if verb in ("commit", "push"):
+            line["told"].append((verb, where, None))
         if verb in ADDS:
             line["adds"].append((where, add_words(after)))
         elif verb == "commit":

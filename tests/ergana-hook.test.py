@@ -766,6 +766,23 @@ for name, command, cwd, kind, top, branch, origin in [
      "git@github.com:acme/work.git"),
     ("shell-commit-options", "git -c user.name=x --no-pager commit -m x", work, "commit", work, "feat/work",
      "git@github.com:acme/work.git"),
+    # read as the shell reads it: what stands before, around or inside the command hides nothing
+    ("shell-commit-variable", "FOO=1 git commit -m x", work, "commit", work, "feat/work", "git@github.com:acme/work.git"),
+    ("shell-push-variable", "FOO=1 git push", work, "push", work, "feat/work", "git@github.com:acme/work.git"),
+    ("shell-commit-group", "(cd other && git commit -m x)", work, "commit", other, "feat/other",
+     "https://github.com/acme/other.git"),
+    ("shell-commit-if", "if true; then git commit -m x; fi", work, "commit", work, "feat/work",
+     "git@github.com:acme/work.git"),
+    ("shell-push-bash-c", "bash -c 'cd other && git push'", work, "push", other, "feat/other",
+     "https://github.com/acme/other.git"),
+    ("shell-push-quoted-folder", 'git -C "other" push', work, "push", other, "feat/other",
+     "https://github.com/acme/other.git"),
+    ("shell-commit-nested-quotes", 'V="$(jq -r ".version" p.json)" && cd other && git commit -m x', work, "commit", other,
+     "feat/other", "https://github.com/acme/other.git"),
+    ("shell-push-after-unknown", "(cd $HOME && git push); git push", work, "push", work, "feat/work",
+     "git@github.com:acme/work.git"),
+    ("shell-pr-head-equals", "gh pr create --fill --head=fix/named", work, "pr", work, "fix/named",
+     "git@github.com:acme/work.git"),
 ]:
     p, c, n = shell(command, cwd)
     a = c["body"]["params"]["arguments"] if c else {}
@@ -783,8 +800,11 @@ check("shell-no-command-anywhere", "secret-word" not in json.dumps(c["body"]) an
 p, c, n = shell('gh pr create --title t --body "run it with -H secret-123"')
 a = c["body"]["params"]["arguments"] if c else {}
 check("shell-pr-body-is-data", n == 1 and a.get("branch") == "feat/work" and "secret-123" not in json.dumps(c["body"]), a)
-# a quoted --head falls back to the checkout's branch; a fork's owner:branch sends the branch alone
-for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "feat/work"),
+# a quoted --head is read as the shell passes it, one the text does not tell falls back to the checkout's branch, and
+# a fork's owner:branch sends the branch alone
+for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "fix/x"),
+                              ("shell-pr-head-unknown", 'gh pr create --head "$B" --fill', "feat/work"),
+                              ("shell-pr-head-spaces", "gh pr create --head 'not a branch' --fill", "feat/work"),
                               ("shell-pr-head-fork", "gh pr create --head acme:fix/x --fill", "fix/x")):
     p, c, n = shell(command)
     a = c["body"]["params"]["arguments"] if c else {}
@@ -802,13 +822,15 @@ srv.token_calls = 0
 for command in ["ls -la", "git status", "echo commit-message", "git log --oneline | head", "cd other && git diff",
                 "gh pr view 3", "cd $HOME && git commit -m x", "git --git-dir=x commit",
                 "git -C $X push", "git commit-tree abc", "gitx push", "echo \"git commit\" > notes.txt",
-                "cat > deploy.sh <<'EOF'\ngit push origin main\nEOF", "echo \"done; git commit -m y\""]:
+                "cat > deploy.sh <<'EOF'\ngit push origin main\nEOF", "echo \"done; git commit -m y\"",
+                "GIT_DIR=x git push", "echo git push", "gh issue create --body 'git push'",
+                'echo "$(git log "--format=%s;git commit -m z")"', "# git push"]:
     p, c, n = shell(command, extra={"PATH": shim + os.pathsep + os.environ["PATH"]})
     check("shell-plain-" + command, p.returncode == 0 and p.stdout == "" and p.stderr == "" and n == 0
           and srv.token_calls == 0 and not os.path.exists(log), (p.stdout, p.stderr, n, srv.token_calls))
 store(srv.origin)
-# a commit behind a variable is not told to Ergana either; it only starts the repository's own checks (repo-checks.py)
-p, c, n = shell("FOO=1 git commit -m x")
+# a commit whose folder the text does not tell is not told to Ergana; it only starts the repository's own checks
+p, c, n = shell("sudo -u x git commit -m x")
 check("shell-commit-only-checks", p.returncode == 0 and n == 0 and p.stderr == "" and p.stdout == "",
       (p.stdout, p.stderr, n))
 # `<<` in quotes or arithmetic is no heredoc: the push after it is still sent
