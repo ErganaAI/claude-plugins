@@ -4,7 +4,7 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 
 ## 0.57.7 (2027-01-01)
 
-- On a busy computer, the demo video tool no longer gives up on a browser that refuses one picture: it asks again. When the browser still gives none, the message says so and no longer asks for a font.
+- When the demo video tool checks the browser, it asks again for a picture a busy computer refused. When the browser still gives none, the message says so and no longer asks for a font.
 
 ## 0.57.6 (2027-01-01)
 

@@ -1325,11 +1325,11 @@ class Probe(unittest.TestCase):
     setUp, repo, env, pids, kill_left = Commit.setUp, Commit.repo, Commit.env, Commit.pids, Commit.kill_left
     JOBS = "Ergana: 1 Ideation job waits for this person."
     VIDEO = "its video tool is not installed"
-    #: The probe with longer limits than a session start's 5 s: on a busy machine the hook alone can take them all
+    #: The probe with three times its limits, a session start's 5 s in all: on a busy machine the hook alone can take them all
     #: before it calls Ergana. A slow call answers long after them.
     RELAXED = ("import sys\npath = sys.argv.pop(1)\nscope = {'__name__': 'relaxed', '__file__': path}\n"
                "exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), scope)\n"
-               "scope.update(PROBE_SECONDS=14, SETTINGS_SECONDS=9, VIDEO_SECONDS=3)\n"
+               "scope.update({name: scope[name] * 3 for name in ('PROBE_SECONDS', 'SETTINGS_SECONDS', 'VIDEO_SECONDS')})\n"
                "sys.exit(scope['probe'](sys.stdin.read()))")
 
     def probe(self, slow=None):
@@ -1347,6 +1347,12 @@ class Probe(unittest.TestCase):
         self.assertEqual(sorted(one["name"] for one in self.stub.received), ["plugin_settings", "report_repo_setup"],
                          p.stderr)
         return p.stdout
+
+    def test_the_real_limits_leave_each_part_its_time(self):
+        limits = load()
+        self.assertLessEqual(limits["PROBE_SECONDS"], 5)
+        self.assertGreaterEqual(limits["VIDEO_SECONDS"], 0.5)  # the offer needs 0.2 s left, and some to be decided
+        self.assertLess(limits["SETTINGS_SECONDS"], limits["PROBE_SECONDS"] - limits["VIDEO_SECONDS"])
 
     def test_each_line_shows_when_the_other_call_is_slow(self):
         self.top = self.repo()
