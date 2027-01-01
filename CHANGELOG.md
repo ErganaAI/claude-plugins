@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.6 (2027-01-01)
+
+- A review of a few changed lines in a very large file (translations, generated types) reads those lines and 10 around each, no longer the whole file.
+- The Reviewer is told when a file is shortened, and can open it to read more. Every changed line is still handed over.
+
 ## 0.57.5 (2027-01-01)
 
 - The plugin no longer knows the names of the former rule packs' tools, which Ergana removed on 30 December 2026. Nothing changes in your sessions.
