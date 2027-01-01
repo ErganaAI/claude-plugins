@@ -1059,7 +1059,8 @@ class Commit(unittest.TestCase):
                 self.assertIn("LINT-BROKEN in ./sub/c.py", ran.stdout)
 
     #: Commits seen, in a folder the text does not tell.
-    UNPLACED = ('cd "$X" && git commit -m x', "git -C $X commit -m x", "pushd sub && git commit -m x",
+    UNPLACED = ('cd "$X" && git commit -m x', "git -C $X commit -m x", "pushd +1 && git commit -m x",
+                "popd; git commit -m x", "pushd sub && popd -n && git commit -m x",
                 "cd - && git commit -m x", "sudo git commit -m x", "sudo -u bob git -C /tmp commit -m x",
                 "echo a | xargs -I {} git commit -m {}", 'timeout "$T" git commit -m x', "env -C sub git commit -m x",
                 "git --git-dir=.git commit -m x", "git --work-tree . commit -m x", "git $OPTIONS commit -m x",
@@ -1248,6 +1249,7 @@ class Commit(unittest.TestCase):
         ("eval 'cd W && git commit -m x'", ["W"]),
         ("eval git commit -m x", ["."]),
         ("eval \"$(ssh-agent -s)\" && git commit -m x", ["."]),
+        ("eval \"$(fnm env --use-on-cd)\" && git commit -m x", ["."]),
         ("printf $'it\\'s\\n'; git commit -am x", ["."]),
         ("X=$(printf $'it\\'s )'); git commit -m x", ["."]),
         ("echo $'it\\'s << b'\ngit commit -m x", ["."]),

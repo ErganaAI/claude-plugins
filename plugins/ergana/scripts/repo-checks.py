@@ -17,7 +17,7 @@ be sent, no setup offered. There is no fallback to another branch.
 
 Other lines are not this script's. Callers load it by its path (with `__file__`) and use `read`, `plan` (one check's command for a
 list of changed files), `changed_line` (tells the developer, once, that the merged list changed), `commits` (the
-commits of a command line), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
+commits of a command line), `told` (its commits, pushes and pull requests, for Ergana), `worth_checking` (those that may have checks), `without_heredocs` and `gate` (runs the checks of those commits and says whether they are refused,
 DR-0490.D1). A refused commit stays refused until the check passes, or the person allows that one commit in the
 question dialog: `asked` and `answered` read their answer (DR-0492.D1).
 
@@ -349,8 +349,8 @@ WRAPPERS = {"time": ({"-p"}, {"-f", "-o", "--format", "--output"}, False),
             "timeout": ({"--foreground", "--preserve-status", "-v", "--verbose"},
                         {"-k", "--kill-after", "-s", "--signal"}, True)}
 WRAPPERS["gtimeout"] = WRAPPERS["timeout"]
-#: The commands `commits` reads itself, and the verbs that add to the index.
-READ = {"git", "cd", "pushd", "popd", "eval"}
+#: The commands `read_line` reads itself, and the verbs that add to the index.
+READ = {"git", "gh", "cd", "pushd", "popd", "eval"}
 ADDS = ("add", "stage")
 DURATION = re.compile(r"[0-9]+(\.[0-9]*)?[smhd]?")
 #: Programs that only print or search the words they are given, and those of which it is only sure when they come
@@ -442,8 +442,7 @@ def heredoc_word(text, i):
 
 def without_heredocs(command):
     """The command with every heredoc's body and closing line dropped. `<<` counts only where a shell reads it as
-    one: not in quotes, a comment or arithmetic. A heredoc whose closing line is missing drops nothing. ergana-hook.py
-    reads its commands through this too."""
+    one: not in quotes, a comment or arithmetic. A heredoc whose closing line is missing drops nothing."""
     out, start, i = [], 0, 0
     # what is open, innermost last: ["(", heredocs whose body comes], ['"'] or ["((", its open parentheses]
     opened = [["(", []]]
@@ -851,21 +850,63 @@ def commits(command, base):
     """The commits of a command line, in order: {"folder", "base", "all", "include", "paths", "unknown", "adds"},
     `adds` being the `git add`s before it, each (folder, words after `add`), None for what the text does not tell.
     `folder` is None for one the text shows without telling its folder."""
-    line = {"adds": [], "commits": [], "base": base}
+    return line_of(command, base)["commits"]
+
+
+def told(command, base):
+    """What Ergana is told of a command line, in order: (kind, folder, branch), `kind` being `commit`, `push` or `pr`
+    (`gh pr create`), `folder` None when the text does not tell it, and `branch` the one `--head` names, if any."""
+    return line_of(command, base)["told"]
+
+
+def line_of(command, base):
+    """What `read_line` finds in this command line, run from `base`."""
+    line = {"adds": [], "commits": [], "told": [], "base": base}
     if isinstance(command, str):
         read_line(command, base, line)
-    return line["commits"]
+    return line
+
+
+#: The options of `gh pr create` that take a value, attached or the next word.
+PR_VALUED = {"assignee": "a", "base": "B", "body": "b", "body-file": "F", "head": "H", "label": "l", "milestone": "m",
+             "project": "p", "recover": "", "repo": "R", "reviewer": "r", "template": "T", "title": "t"}
+
+
+def branch_named(words):
+    """The branch `gh pr create` names with `--head` or `-H`, without a fork's owner; None when it names none, or
+    when the text does not tell. The value of another option is never read as one."""
+    named, rest = None, iter(words)
+    for word, known in rest:
+        option = None
+        if word == "--":
+            break
+        if word.startswith("--"):
+            name, attached, value = word[2:].partition("=")
+            option = name if name in PR_VALUED else None
+        elif word.startswith("-"):
+            at = next((i for i, letter in enumerate(word) if i and letter in PR_VALUED.values()), None)
+            if at is not None:
+                option = next(name for name, letter in PR_VALUED.items() if letter == word[at])
+                value = word[at + 1:].removeprefix("=")
+                attached = len(word) > at + 1
+        if option is None:
+            continue
+        if not attached:
+            value, known = next(rest, ("", False))
+        if option == "head":
+            named = value.rsplit(":", 1)[-1] or None if known else None
+    return named
 
 
 def read_line(command, base, line, depth=0, read=True):
-    """Adds to `line` (commits) what this command holds. `read` is False behind a program that is not read through:
+    """Adds to `line` (commits, told) what this command holds. `read` is False behind a program that is not read through:
     nothing is placed."""
     if depth > 3:
         return
-    here, outer, words = base, [], []
+    here, outer, words, stack = base, [], [], []  # `stack`: the folders pushd left, for popd
 
     def segment():
-        nonlocal here
+        nonlocal here, stack
         if not words:
             return
         values, followed = unwrapped(list(words))
@@ -877,8 +918,13 @@ def read_line(command, base, line, depth=0, read=True):
         if name == "cd":
             args = [v for v in values[1:] if v[0] == "-" or not v[0].startswith("-")]
             here = folder_after(here, args[0], here) if args else os.path.expanduser("~")
-        elif name in ("pushd", "popd"):
-            here = None
+        elif name == "pushd" and len(values) == 2 and values[1][0][:1] not in ("-", "+"):
+            stack.append(here)
+            here = folder_after(here, values[1], here)
+        elif name == "popd" and len(values) == 1:
+            here = stack.pop() if stack else None
+        elif name in ("pushd", "popd"):  # the stack turned, or one of its folders dropped
+            here, stack = None, []
         elif name in SHELLS:
             script = script_of(values)
             if script:
@@ -887,10 +933,13 @@ def read_line(command, base, line, depth=0, read=True):
             told = followed and all(v[2] is not None for v in values)
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
             read_line(text, here, line, depth + 1, told)
-            if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
-                here = None
+            # It runs in this shell: a cd in it may have changed the folder (an option such as --use-on-cd has not).
+            if re.search(r"(?<![\w-])(cd|pushd|popd)(?![\w-])", text):
+                here, stack = None, []
         elif name == "git":
             git_words(values, followed)
+        elif name == "gh" and [v[0] for v in values[1:3]] == ["pr", "create"]:
+            line["told"].append(("pr", here if followed else None, branch_named(expanded(values[3:]))))
 
     def git_words(values, followed):
         """Reads one git command."""
@@ -911,6 +960,8 @@ def read_line(command, base, line, depth=0, read=True):
         verb = values[i][0] if i < len(values) else None
         where = where if followed else None
         after = expanded(values[i + 1:])
+        if verb in ("commit", "push"):
+            line["told"].append((verb, where, None))
         if verb in ADDS:
             line["adds"].append((where, add_words(after)))
         elif verb == "commit":
@@ -927,9 +978,9 @@ def read_line(command, base, line, depth=0, read=True):
             continue
         segment()
         if token[1] == "(":
-            outer.append(here)
+            outer.append((here, list(stack)))
         elif token[1] == ")" and outer:
-            here = outer.pop()
+            here, stack = outer.pop()
     segment()
 
 

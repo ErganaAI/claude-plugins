@@ -755,7 +755,8 @@ def committed(hook, sid):
         return made_now
     command = (hook.get("tool_input") or {}).get("command")
     silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
-        and SILENT.search(load("ergana-hook.py")["unquoted"](command)) is not None
+        and SILENT.search(load("review-gate.py")["QUOTED"].sub(
+            "Q", load("repo-checks.py")["without_heredocs"](command))) is not None
     said = json.dumps([hook.get("tool_response"), hook.get("error")])  # `error`: a failed call's output
     for was, _, top in (line.partition(" ") for line in before.split("\n")):
         now = head_of(top)

@@ -242,9 +242,9 @@ workspace has a voice, only the script's words are sent to be spoken.
   yet (see the check paragraph under "While you work"). It needs the server of 5 Dec 2026 or later.
 - From 0.23.0 a commit, a push or a pull request run from the shell (`git commit`, `git push`, `gh pr create`) reaches
   Ergana's rules before an edit does: a `PreToolUse` hook on `Bash` (`scripts/shell-gate.sh`, beside the check agent's
-  read-only gate) looks for those words in the command, and `scripts/ergana-hook.py` sorts it with fixed patterns
-  (`git [-C dir | -c k=v] commit|push`, `gh pr create [--head branch]`, the checkout found through `-C` or a leading
-  `cd`). On a branch that holds no change it is refused once with the path rules; the agent records its change and
+  read-only gate) looks for those words in the command, and `scripts/repo-checks.py` reads it as the shell
+  does (from 0.57.3: after a variable, in a group, an `if` or `bash -c "..."` too), with the checkout `-C` or a `cd`
+  gives; a folder its text does not tell sends nothing. On a branch that holds no change it is refused once with the path rules; the agent records its change and
   runs the command again. Any other command runs nothing and sends nothing. Only `shell` (`commit`, `push` or `pr`),
   the checkout's branch, origin without credentials and the sha256 of its root go; never the command line.
 - From 0.25.1 the rules check runs in Claude Code's auto mode, which refuses a call whose input a hook changed after
