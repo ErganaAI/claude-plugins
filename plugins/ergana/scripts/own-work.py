@@ -522,11 +522,23 @@ def written(command):
     (claude-plugins#368): a variable is told only when the whole command gives it once, in a plain assignment outside
     any `if`, loop, function or subshell, a literal or `mktemp`'s answer, or when it is HOME or TMPDIR and is never
     given. A variable that is only read is no matter; what a program not in WRITERS writes is not seen."""
-    return written_plainly(command) if isinstance(command, str) and suspect(command) else []
+    found = written_plainly(command) if isinstance(command, str) and suspect(command) else []
+    return found and [path for path, _ in found]
+
+
+def copied(line):
+    """The names that `cp`, `mv`, `ln` or `install` gives what it writes in the folder it ends with, or None when a
+    source is no literal name. An option's value may be among them: who reads them looks for each in the folder."""
+    if not line or os.path.basename(line[0][0]) not in ("cp", "mv", "ln", "install"):
+        return None
+    sources = [(value, literal) for value, literal in line[1:-1] if value[:1] != "-"]
+    told = sources and all(literal for _, literal in sources)
+    return frozenset(os.path.basename(value) for value, _ in sources) if told else None
 
 
 def written_plainly(command):
-    """`written` of any command, whether or not something in it hides a path."""
+    """`written` of any command, whether or not something in it hides a path: each path with the names of what is
+    written there when it is a folder (`copied`), or None."""
     if len(command) > READ_AT_MOST:
         return None
     try:
@@ -560,8 +572,10 @@ def written_plainly(command):
                     gives = []
                     while line and (line[0][0] in shell["LEADING"] or shell["ASSIGNMENT"].match(line[0][0])):
                         gives.append(line.pop(0)[0])
-                    for word, literal in found + targets(line, shell, text != command):
-                        paths.append(word if literal else told(word, known))
+                    found = found + targets(line, shell, text != command)
+                    for word, literal in found:
+                        names = copied(line) if line and (word, literal) == found[-1] == line[-1] else None
+                        paths.append((word if literal else told(word, known), names))
                     after = token[0] + (tokens[n + 1][1] if tokens[n + 1][0] == "op" else "")
                     plain = before[-1:] != "|" and (after[0] not in "|&" or after in ("||", "&&"))
                     if plain and not line and not nested:
@@ -574,7 +588,7 @@ def written_plainly(command):
                     line, files = [], []
 
         read(text, False)
-        return [path for path in paths if path and "\0" not in path]
+        return [each for each in dict.fromkeys(paths) if each[0] and "\0" not in each[0]]
     except Exception:  # a path not told, or a command this reading fails on
         return None
 
@@ -741,7 +755,8 @@ def committed(hook, sid):
         return made_now
     command = (hook.get("tool_input") or {}).get("command")
     silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
-        and SILENT.search(load("ergana-hook.py")["unquoted"](command)) is not None
+        and SILENT.search(load("review-gate.py")["QUOTED"].sub(
+            "Q", load("repo-checks.py")["without_heredocs"](command))) is not None
     said = json.dumps([hook.get("tool_response"), hook.get("error")])  # `error`: a failed call's output
     for was, _, top in (line.partition(" ") for line in before.split("\n")):
         now = head_of(top)

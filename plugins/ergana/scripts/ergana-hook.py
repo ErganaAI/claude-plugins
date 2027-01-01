@@ -245,58 +245,12 @@ def fill_checkout(arguments, top, branch, origin):
         arguments["repo"] = origin
 
 
-#: A literal directory: no variable, substitution, glob, quote, escape or operator.
-PLAIN_DIR = r"[^\s$`*?\[\]{}~\"'\\;&|<>()#!]+"
-SEGMENTS = re.compile(r"&&|\|\||;|\||\n")
-CD = re.compile(r"cd\s+(" + PLAIN_DIR + r")")
-GIT_SHELL = re.compile(
-    r"git((?:\s+(?:-C\s+" + PLAIN_DIR + r"|-c\s+[^\s$`'\"\\]+|--no-pager"
-    r"|--paginate|-p|-P))*)\s+(commit|push)(?:\s.*)?")
-GIT_C = re.compile(r"-C\s+(" + PLAIN_DIR + r")")
-GH_PR = re.compile(r"gh\s+pr\s+create(\s.*)?")
-GH_HEAD = re.compile(r"(?:^|\s)(?:--head|-H)(?:\s+|=)(\S+)")
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-
-
-def unquoted(command):
-    """The command with every heredoc's body dropped and every quoted string replaced by a bare Q: data the
-    command only writes or prints (a script in a heredoc, a commit message, a PR body) is never read as a
-    command, never splits a segment, and never reaches a request."""
-    if "<<" in command:
-        command = load("repo-checks.py")["without_heredocs"](command)
-    return QUOTED.sub("Q", command)
-
-
-def classify_shell(command, base):
-    """(kind, directory, branch or None) of a shell command that commits, pushes or opens a pull request, or None.
-    Fixed anchored patterns on each segment (split on && ; || |): `git [global options, -C dir] commit|push`,
-    `gh pr create [--head branch]`. The directory is the -C directory, else the last plain `cd dir` before it,
-    else `base`, each relative to the one before; a directory that is not a literal path gives None."""
-    if not isinstance(command, str):
-        return None
-    here = base
-    for segment in SEGMENTS.split(unquoted(command)):
-        segment = segment.strip()
-        m = CD.fullmatch(segment)
-        if m:
-            here = None if here is None else os.path.normpath(os.path.join(here, m.group(1)))
-            continue
-        if re.fullmatch(r"cd(\s.*)?", segment):
-            here = None  # a directory the hook cannot read from the text
-            continue
-        m = GIT_SHELL.fullmatch(segment)
-        if m:
-            where = here
-            for d in GIT_C.findall(m.group(1)):
-                where = None if where is None else os.path.normpath(os.path.join(where, d))
-            return (m.group(2), where, None) if where else None
-        m = GH_PR.fullmatch(segment)
-        if m:
-            head = GH_HEAD.search(m.group(1) or "")
-            # `--head owner:branch` names a fork's branch: the branch is after the owner.
-            value = head.group(1).rsplit(":", 1)[-1] if head else ""
-            branch = value if value and value != "Q" and ONE_TOKEN.fullmatch(value) else None
-            return ("pr", here, branch) if here else None
+def classify_shell(told):
+    """(kind, directory, branch or None) of the first commit, push or pull request of a command line whose directory
+    its text tells, from what repo-checks.py reads in it (`told`), or None."""
+    for kind, folder, branch in told:
+        if folder:
+            return kind, folder, branch if branch and ONE_TOKEN.fullmatch(branch) else None
     return None
 
 
@@ -645,9 +599,9 @@ def main():
         if arguments.get("agent_type") == "ergana:check":
             return 0  # the check agent's Bash is read-only already
         base = hook.get("cwd") if isinstance(hook.get("cwd"), str) and os.path.isabs(hook["cwd"]) else os.getcwd()
-        shell = classify_shell(command, base)
+        checks = load("repo-checks.py")
+        shell = classify_shell(checks["told"](command, base))
         if isinstance(command, str) and "commit" in command:
-            checks = load("repo-checks.py")
             found = checks["worth_checking"](checks["commits"](command, base),
                                              os.environ.get("CLAUDE_PROJECT_DIR") or base, base)
         if shell is None and not found:
