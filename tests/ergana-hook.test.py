@@ -781,6 +781,11 @@ for name, command, cwd, kind, top, branch, origin in [
      "feat/other", "https://github.com/acme/other.git"),
     ("shell-push-after-unknown", "(cd $HOME && git push); git push", work, "push", work, "feat/work",
      "git@github.com:acme/work.git"),
+    ("shell-push-pushd", "pushd other && git push", work, "push", other, "feat/other", "https://github.com/acme/other.git"),
+    ("shell-push-popd", "pushd other && npm run build && popd && git push", work, "push", work, "feat/work",
+     "git@github.com:acme/work.git"),
+    ("shell-push-popd-in-group", "pushd other; (pushd $X; popd; popd); git push", work, "push", other, "feat/other",
+     "https://github.com/acme/other.git"),
     ("shell-pr-head-equals", "gh pr create --fill --head=fix/named", work, "pr", work, "fix/named",
      "git@github.com:acme/work.git"),
 ]:

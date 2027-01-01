@@ -903,10 +903,10 @@ def read_line(command, base, line, depth=0, read=True):
     nothing is placed."""
     if depth > 3:
         return
-    here, outer, words = base, [], []
+    here, outer, words, stack = base, [], [], []  # `stack`: the folders pushd left, for popd
 
     def segment():
-        nonlocal here
+        nonlocal here, stack
         if not words:
             return
         values, followed = unwrapped(list(words))
@@ -918,8 +918,13 @@ def read_line(command, base, line, depth=0, read=True):
         if name == "cd":
             args = [v for v in values[1:] if v[0] == "-" or not v[0].startswith("-")]
             here = folder_after(here, args[0], here) if args else os.path.expanduser("~")
-        elif name in ("pushd", "popd"):
-            here = None
+        elif name == "pushd" and len(values) == 2 and values[1][0][:1] not in ("-", "+"):
+            stack.append(here)
+            here = folder_after(here, values[1], here)
+        elif name == "popd" and len(values) == 1:
+            here = stack.pop() if stack else None
+        elif name in ("pushd", "popd"):  # the stack turned, or one of its folders dropped
+            here, stack = None, []
         elif name in SHELLS:
             script = script_of(values)
             if script:
@@ -929,7 +934,7 @@ def read_line(command, base, line, depth=0, read=True):
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
             read_line(text, here, line, depth + 1, told)
             if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
-                here = None
+                here, stack = None, []
         elif name == "git":
             git_words(values, followed)
         elif name == "gh" and [v[0] for v in values[1:3]] == ["pr", "create"]:
@@ -972,9 +977,9 @@ def read_line(command, base, line, depth=0, read=True):
             continue
         segment()
         if token[1] == "(":
-            outer.append(here)
+            outer.append((here, list(stack)))
         elif token[1] == ")" and outer:
-            here = outer.pop()
+            here, stack = outer.pop()
     segment()
 
 
