@@ -1249,6 +1249,7 @@ class Commit(unittest.TestCase):
         ("eval 'cd W && git commit -m x'", ["W"]),
         ("eval git commit -m x", ["."]),
         ("eval \"$(ssh-agent -s)\" && git commit -m x", ["."]),
+        ("eval \"$(fnm env --use-on-cd)\" && git commit -m x", ["."]),
         ("printf $'it\\'s\\n'; git commit -am x", ["."]),
         ("X=$(printf $'it\\'s )'); git commit -m x", ["."]),
         ("echo $'it\\'s << b'\ngit commit -m x", ["."]),

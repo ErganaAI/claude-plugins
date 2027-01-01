@@ -933,7 +933,8 @@ def read_line(command, base, line, depth=0, read=True):
             told = followed and all(v[2] is not None for v in values)
             text = " ".join(w for v in values[1:] for w in (v[2] if told else [v[0]]))
             read_line(text, here, line, depth + 1, told)
-            if re.search(r"\b(cd|pushd|popd)\b", text):  # it runs in this shell: the folder may have changed
+            # It runs in this shell: a cd in it may have changed the folder (an option such as --use-on-cd has not).
+            if re.search(r"(?<![\w-])(cd|pushd|popd)(?![\w-])", text):
                 here, stack = None, []
         elif name == "git":
             git_words(values, followed)
