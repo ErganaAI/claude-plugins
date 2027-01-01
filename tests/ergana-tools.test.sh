@@ -171,11 +171,10 @@ for tool in report open_change report_change abandon_change; do
   hasnt "agent-id-$tool-main" "$(CLAUDE_PLUGIN_DATA= raw $tool '{"session_id":"x","agent_id":"evil","change_id":"c"}')" agent_id
 done
 has subagent-stop-denied "$(call subagent_stop "")" "Ergana's subagent_stop is called by Ergana's hooks only, never directly."
-# The rule packs' tools are the hooks' own too (0.25.0): the checks of a push, the session-start probe, the install answer.
-# The repository checks' two reports too; answer_repo_checks is the agent's to call.
+# The repository checks' two reports are the hooks' own too; answer_repo_checks is the agent's to call.
 # session_process too (lifecycle L1): session-proof.py's call, at a session's start and end of turn; and
 # report_session_tokens: session-tokens.py's.
-for tool in report_pack_checks report_pack_tools answer_pack_install report_repo_checks report_repo_setup session_process report_session_tokens; do
+for tool in report_repo_checks report_repo_setup session_process report_session_tokens; do
   has "$tool-denied" "$(call $tool "")" "Ergana's $tool is called by Ergana's hooks only, never directly."
 done
 git -C "$repo" checkout -q -b feat/login

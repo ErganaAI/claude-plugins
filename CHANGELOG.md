@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.5 (2027-01-01)
+
+- The plugin no longer knows the names of the former rule packs' tools, which Ergana removed on 30 December 2026. Nothing changes in your sessions.
+
 ## 0.57.4 (2027-01-01)
 
 - Removing a large folder no longer blocks the rules check: past 1,200 files, the deleted ones of a folder are judged together, every name still shown.
