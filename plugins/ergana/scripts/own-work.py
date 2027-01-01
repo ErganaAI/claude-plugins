@@ -13,7 +13,8 @@ names (its cwd, a plain or quoted `cd X`, `pushd X` or `-C X`, any word with a s
 whose checkout the call may make (`made_here`), in data/own/<session id>.calls/<tool use id>; `post` (PostToolUse and
 PostToolUseFailure Bash) compares and appends each checkout whose state moved to the record. A Bash in the background
 (or a Monitor), a state lost, a git error, a call that left the shell in a checkout pre did not see, or a pre whose
-post never came with the checkout changed since: changed (Q256: silence never proves nothing changed). A folder no
+post never came with the checkout changed since: changed (Q256: silence never proves nothing changed), unless it is
+the folder the session started in, still as it started, whose HEAD never moved since (`untouched`). A folder no
 reading can tell (`cd $W`, or a write whose path the command does not plainly tell, through a variable, a glob,
 `xargs` or a `find`: `written`, claude-plugins#368) makes the record claim no checkout unchanged but the cwd's when it
 is as the session's start kept it (`as_started`), and one its start did not write begins "partial". A `git commit`
@@ -391,14 +392,14 @@ def fingerprint_from(top, base, until):
 
 
 def as_started(sid, top, fingerprint, until):
-    """Whether the cwd's checkout is as the session's start left it, for a record that began there but could not read
-    a command's folder (server#3270). Its fingerprint, which hashes the checkout's path, is the start's; so is its
-    HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it was), and no branch
-    of origin came to it since (a push); or its HEAD only followed origin's default branch (`only_pulled`): a tracked
-    file edited before the start then gives another fingerprint, since the pull moved the base it hashes, so the same
-    edits on the start's HEAD are compared too (claude-plugins#338). An edit
-    fully undone, with no commit, leaves nothing of this session to check: it counts as unchanged. Once
-    `until` is past, nothing is."""
+    """Whether this checkout is as the session's start left it, for a record that began there but could not read a
+    command's folder (server#3270) or holds it (`untouched`). Its fingerprint, which hashes the checkout's path, is the
+    start's; so is its HEAD (a commit of edits from before, or a commit and its revert, leaves the fingerprint as it
+    was), and no branch of origin came to it since (a push); or its HEAD only followed origin's default branch
+    (`only_pulled`): a tracked file edited before the start then gives another fingerprint, since the pull moved the
+    base it hashes, so the same edits on the start's HEAD are compared too (claude-plugins#338). An edit fully undone,
+    with no commit, leaves nothing of this session to check: it counts as unchanged. Once `until` is past, nothing
+    is."""
     begun = kept("start", sid)
     if kept("own", sid).split("\n")[0] != "complete" \
             or not all(re.fullmatch(r"[0-9a-f]{64}", f or "") for f in (fingerprint, begun)):
@@ -410,6 +411,25 @@ def as_started(sid, top, fingerprint, until):
         return fingerprint == begun and now[1] <= set(was[1:])
     return only_pulled(sid, top, was, now, until) and (
         fingerprint == begun or fingerprint_from(top, was[0], until) == begun)
+
+
+def untouched(sid, top, fingerprint, until):
+    """Whether a checkout the record holds, on a doubt perhaps (a command in the background), is the folder the session
+    started in with none of its work (claude-plugins#397): as it started, and its HEAD never moved since. A commit made
+    on another branch, then a switch back, leaves the folder as it was, and the record may not have seen it: git wrote
+    each move in its reflog, whose file is then newer than the start. The file's time, not the entries': those take the
+    date a command sets (GIT_COMMITTER_DATE), so a pull, told by its entries alone, counts as a change here. No reflog
+    proves nothing."""
+    if not as_started(sid, top, fingerprint, until):
+        return False
+    try:
+        began = os.lstat(os.path.join(data(), "own", sid + ".head")).st_mtime_ns
+        log = subprocess.run(GIT + ["-C", top, "rev-parse", "--git-path", "logs/HEAD"], capture_output=True, text=True,
+                             errors="surrogateescape", timeout=git_time(until), env=git_env())
+        return log.returncode == 0 and \
+            os.stat(os.path.join(top, log.stdout.rstrip("\n"))).st_mtime_ns < began
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def suspect(text):
@@ -867,7 +887,7 @@ def checkouts(sid, cwd, until, checkout_of, fingerprints, fingerprint=None):
         if top in done or not complete or given:
             entry["fingerprint"], entry["empty"] = fingerprints(top, until, given)
         if top in done:
-            entry["changed"] = True
+            entry["changed"] = not untouched(sid, top, entry.get("fingerprint"), until)
         elif complete or (top == own[0] and as_started(sid, top, entry.get("fingerprint"), until)):
             entry["changed"] = False
         listed.append(entry)

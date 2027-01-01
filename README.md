@@ -170,7 +170,8 @@ workspace has a voice, only the script's words are sent to be spoken.
   command the plugin compares the state of the checkouts it names (its folder, a plain or quoted `cd X`, `pushd X`
   or `-C X`), so a pull, a fetch or another session's write in the same checkout is not this session's work; an
   edit, a command in the background, a Monitor, a state it lost or a checkout the command leaves the shell in
-  unseen counts as a change. The record stays in the plugin's data folder (`own/`),
+  unseen counts as a change, except in the folder the session started in while it is still as it started.
+  The record stays in the plugin's data folder (`own/`),
   and Ergana receives only each checkout's branch, origin, fingerprint and whether it changed, once its tool list
   takes the field (`checkouts`). A session started before the plugin had it sends no `changed`, which Ergana counts as
   changed. It adds about 60 ms before each shell command on a checkout of 4,000 files.

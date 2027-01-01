@@ -438,6 +438,78 @@ with open(os.path.join(mine, "before.txt"), "a") as f:
 check("a checkout that moved since the start is not claimed unchanged", "changed" not in listed(sid="v21")[0])
 os.remove(os.path.join(mine, "before.txt"))
 
+# The folder a session started in, recorded on a doubt (a command in the background), is asked for no check while it is
+# as it started, from there and from a worktree; the session's own work there still is (claude-plugins#397).
+def home_of(sid, start=True):
+    """A clone with a file from before, a worktree of it, and a session started in the clone."""
+    home, away = os.path.join(TMP, "home-" + sid), os.path.join(TMP, "away-" + sid)
+    clone("home-" + sid)
+    git(home, "config", "user.name", "t")
+    git(home, "config", "user.email", "t@t")
+    git(home, "worktree", "add", "-q", "-b", "away-" + sid, away, "origin/main")
+    with open(os.path.join(home, "old.txt"), "w") as f:
+        f.write("from before the session\n")
+    if start:
+        started(sid, home)
+    return home, away
+
+
+def of_home(sid, cwd):
+    return [e.get("changed") for e in listed(sid=sid, cwd=cwd) if e.get("branch") == "main"]
+
+
+home, away = home_of("h1")
+bash("cd %s && echo x > new.txt" % away, sid="h1", cwd=home, background=True)
+check("a background command leaves the starting folder unchanged, seen from it", of_home("h1", home) == [False],
+      listed(sid="h1", cwd=home))
+check("and seen from a worktree", of_home("h1", away) == [False], listed(sid="h1", cwd=away))
+check("while the worktree it wrote in is changed", listed(sid="h1", cwd=away)[0].get("changed") is True)
+bash("echo x > written.txt", sid="h1", cwd=home, background=True)
+check("a background write in the starting folder is changed", of_home("h1", home) == [True] and
+      of_home("h1", away) == [True], listed(sid="h1", cwd=away))
+
+home, away = home_of("h2")
+hook("post", {"session_id": "h2", "cwd": home, "tool_name": "Edit", "tool_use_id": "toolu_h2",
+              "tool_input": {"file_path": os.path.join(home, "old.txt")}})
+with open(os.path.join(home, "old.txt"), "a") as f:
+    f.write("edited\n")
+check("an edit of a file from before is changed", of_home("h2", away) == [True], listed(sid="h2", cwd=away))
+
+SIDE = "git switch -q -c side-%s; echo x > side.txt; git add side.txt; git commit -qm side; git switch -q main"
+DATED = "export GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'; "
+for sid, background, before in (("h3", False, ""), ("h4", True, ""), ("h7", True, DATED)):
+    home, away = home_of(sid)
+    bash("sleep 0", sid=sid, cwd=home, background=True)
+    bash(before + SIDE % sid, sid=sid, cwd=home, background=background)
+    head = subprocess.run(["git", "-C", home, "log", "-1", "--format=%s", "side-" + sid], capture_output=True, text=True)
+    # h3 in the foreground, h4 in the background, h7 with a date from before the session
+    check("the commit was made (%s)" % sid, head.stdout.strip() == "side", head)
+    check("a commit on another branch, then back, stays changed (%s)" % sid,
+          of_home(sid, home) == [True], listed(sid=sid, cwd=home))
+
+# The same, then a pull that moves main: its entries alone cannot tell the commit, whose dates are from before.
+home, away = home_of("h8")
+git(seed, "fetch", "-q", "origin")
+git(seed, "reset", "-q", "--hard", "origin/main")
+with open(os.path.join(seed, "landed.txt"), "a") as f:
+    f.write("x\n")
+git(seed, "add", "landed.txt")
+git(seed, "commit", "-qm", "landed for h8")
+git(seed, "push", "-q", "origin", "HEAD:main")
+bash(DATED + SIDE % "h8", sid="h8", cwd=home, background=True)
+bash("git pull -q --ff-only", sid="h8", cwd=home)
+check("the pull moved main", os.path.exists(os.path.join(home, "landed.txt")))
+check("a backdated commit then a pull stays changed", of_home("h8", home) == [True], listed(sid="h8", cwd=home))
+
+home, away = home_of("h5")
+shutil.rmtree(os.path.join(home, ".git", "logs"))
+bash("sleep 0", sid="h5", cwd=home, background=True)
+check("without a reflog, a doubt stays a change", of_home("h5", home) == [True], listed(sid="h5", cwd=home))
+
+home, away = home_of("h6", start=False)
+bash("sleep 0", sid="h6", cwd=home, background=True)
+check("a record with no start proves nothing", False not in of_home("h6", home), listed(sid="h6", cwd=home))
+
 # A pull that only moves HEAD along origin's default branch is no change of the session's, whoever ran it, in a checkout
 # that holds files from before (claude-plugins#337); a commit, a push or any other move of HEAD since the start is.
 PULLED = [0]
