@@ -122,8 +122,8 @@ workspace has a voice, only the script's words are sent to be spoken.
   and prepares each other file's diff with git's function context (every changed function whole). A new binary file
   (not a source code extension) shows its header only. The prepared code is kept in the plugin's data folder
   (`check/<session>.<checkout>/`, readable by you alone), handed to the `ergana:check` subagent with Ergana's answer
-  (or as a file it reads, `work.md`, past 40,000 characters; a file past 1,000,000 characters refuses the check, naming
-  it), read by nothing else (the subagent's tools are Read, limited to that folder, and Ergana's two check tools), and
+  (or as a file it reads, `work.md`, past 40,000 characters; a file past 1,000,000 characters is left out, and named;
+  past 1,200 files, the deleted ones go together, folder by folder), read by nothing else (the subagent's tools are Read, limited to that folder, and Ergana's two check tools), and
   deleted after the check is recorded, or within a day. A verdict that does not carry the nonce of the code the subagent
   was handed is refused. So is one recorded while a line of `work.md` was not shown to it: the plugin compares the file
   with the subagent's own transcript, on your machine, and names the lines left to read; when it cannot read

@@ -2,6 +2,11 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.4 (2027-01-01)
+
+- Removing a large folder no longer blocks the rules check: past 1,200 files, the deleted ones are judged together, folder by folder, every name still shown.
+- A review takes the deletion of a very large file: the Reviewer reads its name and length instead of refusing it.
+
 ## 0.57.3 (2027-01-01)
 
 - Ergana now sees a commit, a push or a pull request wherever it stands in a command: after a variable (`FOO=1 git push`), in a group, in an `if` or in `bash -c "..."`.
