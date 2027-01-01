@@ -103,7 +103,6 @@ FIELDS = {"1": 8, "2": 9, "u": 10, "?": 1}
 GIT_SECONDS = 3
 #: A commit of this session, in its record: the HEAD it made and its checkout.
 MADE = re.compile(r"\+([0-9a-f]{40,64}) (/.*)")
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 #: A commit whose answer does not reach the hook whole: `-q`, a pipe (not `||`) or a file, quoted text taken out.
 SILENT = re.compile(r"\bcommit\b(?:[^;&|>\n]|\d?>&\d)*?(?:\s(?:-[a-zA-Z]*q[a-zA-Z]*|--quiet)\b|\|(?!\|)|&?>(?!&))")
 #: A stop looks closely at this many other worktrees at most, and leaves one with nothing to ask alone this long.
@@ -742,7 +741,8 @@ def committed(hook, sid):
         return made_now
     command = (hook.get("tool_input") or {}).get("command")
     silent = hook.get("hook_event_name") != "PostToolUseFailure" and isinstance(command, str) \
-        and SILENT.search(QUOTED.sub("Q", load("repo-checks.py")["without_heredocs"](command))) is not None
+        and SILENT.search(load("review-gate.py")["QUOTED"].sub(
+            "Q", load("repo-checks.py")["without_heredocs"](command))) is not None
     said = json.dumps([hook.get("tool_response"), hook.get("error")])  # `error`: a failed call's output
     for was, _, top in (line.partition(" ") for line in before.split("\n")):
         now = head_of(top)
