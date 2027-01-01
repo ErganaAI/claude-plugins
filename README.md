@@ -550,8 +550,8 @@ sh tests/release.test.sh
 ## A release
 
 On the change's branch, once `CHANGELOG.md` holds the version's entry, `sh scripts/release.sh <x.y.z> "<what it brings>"` sets the version in
-`plugin.json`, opens and merges the pull request once its required checks pass, tags the merge commit
-`v<x.y.z>` and prints the block for the server's `bench/plugin.toml`.
+`plugin.json`, opens and merges the pull request once its required checks pass and tags the merge commit
+`v<x.y.z>`.
 
 ## Testing the hooks by hand
 

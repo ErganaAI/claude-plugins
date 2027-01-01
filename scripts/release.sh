@@ -7,8 +7,7 @@
 # Sets plugins/ergana/.claude-plugin/plugin.json to <x.y.z> (higher than main's; .claude-plugin/
 # marketplace.json carries no version), commits "ergana <x.y.z>: <summary>", pushes, opens the pull
 # request (or reuses the branch's), waits for its required checks, squash-merges it, tags the merge
-# commit v<x.y.z> ("ergana <x.y.z>", as the release tags ruleset expects) and prints the block of the
-# server's bench/plugin.toml. RELEASE_DRY_RUN=1 stops after the local commit.
+# commit v<x.y.z> ("ergana <x.y.z>", as the release tags ruleset expects). RELEASE_DRY_RUN=1 stops after the local commit.
 set -eu
 version=${1:-}
 summary=${2:-}
@@ -51,12 +50,4 @@ sha=$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)
 git fetch -q origin main
 git tag -a "v$version" -m "ergana $version" "$sha"
 git push -q origin "v$version"
-cat <<TOML
-Merged #$pr as $sha, tagged v$version. The server's bench/plugin.toml:
-repo = "ErganaAI/claude-plugins"
-version = "$version"
-tag = "v$version"
-tag_exists = true
-sha = "$sha"
-path = "plugins/ergana"
-TOML
+echo "Merged #$pr as $sha, tagged v$version."
