@@ -867,17 +867,35 @@ def line_of(command, base):
     return line
 
 
+#: The options of `gh pr create` that take a value, attached or the next word.
+PR_VALUED = {"assignee": "a", "base": "B", "body": "b", "body-file": "F", "head": "H", "label": "l", "milestone": "m",
+             "project": "p", "recover": "", "repo": "R", "reviewer": "r", "template": "T", "title": "t"}
+
+
 def branch_named(words):
     """The branch `gh pr create` names with `--head` or `-H`, without a fork's owner; None when it names none, or
-    when the text does not tell."""
-    for i, (word, known) in enumerate(words):
-        name, equals, value = word.partition("=")
-        if word in ("--head", "-H") and i + 1 < len(words):
-            value, known = words[i + 1]
-        elif name not in ("--head", "-H") or not equals:
+    when the text does not tell. The value of another option is never read as one."""
+    named, rest = None, iter(words)
+    for word, known in rest:
+        option = None
+        if word == "--":
+            break
+        if word.startswith("--"):
+            name, attached, value = word[2:].partition("=")
+            option = name if name in PR_VALUED else None
+        elif word.startswith("-"):
+            at = next((i for i, letter in enumerate(word) if i and letter in PR_VALUED.values()), None)
+            if at is not None:
+                option = next(name for name, letter in PR_VALUED.items() if letter == word[at])
+                value = word[at + 1:].removeprefix("=")
+                attached = len(word) > at + 1
+        if option is None:
             continue
-        return value.rsplit(":", 1)[-1] or None if known else None
-    return None
+        if not attached:
+            value, known = next(rest, ("", False))
+        if option == "head":
+            named = value.rsplit(":", 1)[-1] or None if known else None
+    return named
 
 
 def read_line(command, base, line, depth=0, read=True):

@@ -803,6 +803,10 @@ check("shell-pr-body-is-data", n == 1 and a.get("branch") == "feat/work" and "se
 # a quoted --head is read as the shell passes it, one the text does not tell falls back to the checkout's branch, and
 # a fork's owner:branch sends the branch alone
 for name, command, branch in (("shell-pr-head-quoted", "gh pr create --head 'fix/x' --fill", "fix/x"),
+                              ("shell-pr-head-attached", "gh pr create -fHfix/x", "fix/x"),
+                              ("shell-pr-head-last", "gh pr create --head fix/a -H=fix/x", "fix/x"),
+                              ("shell-pr-head-in-title", "gh pr create --title '--head=fix/x' --body x", "feat/work"),
+                              ("shell-pr-head-in-body", "gh pr create -b --head=secret -t -Hsecret", "feat/work"),
                               ("shell-pr-head-unknown", 'gh pr create --head "$B" --fill', "feat/work"),
                               ("shell-pr-head-spaces", "gh pr create --head 'not a branch' --fill", "feat/work"),
                               ("shell-pr-head-fork", "gh pr create --head acme:fix/x --fill", "fix/x")):
