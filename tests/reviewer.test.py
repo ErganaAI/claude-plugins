@@ -263,6 +263,16 @@ blob = git(repo, "rev-parse", "HEAD:a.py")
 git(repo, "replace", blob, git(repo, "hash-object", "-w", "--stdin", input=b"nothing to see\n"))
 check("a-replaced-object-hides-nothing", "+    return 3" in begin(repo)[1])
 
+# A deletion too long to show is handed by its name: the change can be proven.
+repo = repository(**{"bench/results.json": ("y" * 79 + "\n") * 13_000, "small.py": "s = 1\n"})
+git(repo, "rm", "-q", "bench/results.json", "small.py")
+git(repo, "commit", "-qm", "removed")
+sent, text = begin(repo)
+check("a-huge-deletion-is-handed", sorted(sent["digests"]) == expected(repo, "bench/results.json", "small.py"), sent)
+check("by-its-name-and-length", "deleted file mode" in text and "Deleted whole, 13,000 lines" in text and "yyyy" not in text)
+check("a-small-one-is-shown", "-s = 1" in text, text[-500:])
+
+
 # What no Reviewer could read is told to an Ergana that takes it: too large, or not committed.
 def takes(*names, **files):
     """What server-fields.py keeps of an Ergana whose begin_review takes these fields."""

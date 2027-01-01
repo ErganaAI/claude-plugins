@@ -368,6 +368,70 @@ check("a-file-past-the-limit-is-left-out-and-the-rest-handed-over",
       and [f["path"] for f in out["files"]] == ["fixtures/big.json"], out)
 shutil.rmtree(root)
 
+# A folder removed never holds a change back: past the limit its files go together, every name still shown.
+gone = [f"bench/docs/run{n % 3}/case{n}.{'json' if n % 2 else 'py'}" for n in range(1_300)]
+root, repo = fresh({"k.txt": "k\n", "old.py": "o = 1\n", **{path: f"{path}\n" for path in gone}})
+data = os.path.join(root, "data")
+shutil.rmtree(os.path.join(repo, "bench"))
+put(repo, "k.txt", "k2\n")
+code, out = prepare(repo, data)
+parts = {}
+for item in out.get("files", []):
+    with open(os.path.join(folder_of(data), item["sha256"] + ".diff"), encoding="utf-8") as handle:
+        parts[item["path"]] = handle.read()
+check("a-large-removal-is-taken", code == 0 and len(parts) < 1_200 and "+k2" in parts["k.txt"], out.get("error") or list(parts))
+check("its-files-go-by-folder-and-extension", all(
+    path in gone and len({(os.path.dirname(p), p[-3:]) for p in re.findall(r"^diff --git a/(\S+)", part, re.M)}) == 1
+    for path, part in parts.items() if path != "k.txt"), list(parts))
+check("every-deleted-name-is-shown", sorted(re.findall(r"^diff --git a/(\S+)", "".join(parts.values()), re.M))
+      == sorted([*gone, "k.txt"]) and "".join(parts.values()).count("deleted file mode") == 1_300)
+check("a-folder-goes-together-only-when-needed", any(path != "k.txt" and part.count("diff --git") == 1
+      for path, part in parts.items()), len(parts))
+git(repo, "checkout", "-q", ".")
+os.unlink(os.path.join(repo, gone[0]))
+os.unlink(os.path.join(repo, gone[3]))
+code, out = prepare(repo, data)
+check("a-small-removal-goes-file-by-file", sorted(f["path"] for f in out["files"]) == sorted([gone[0], gone[3]]), out)
+git(repo, "checkout", "-q", ".")
+for n in range(1_201):
+    put(repo, f"new/n{n}.txt", "n\n")
+code, out = prepare(repo, data)
+check("too-many-files-to-read-still-refuse", code == 1 and "1201 files to check" in out["error"], out)
+shutil.rmtree(root)
+
+# Files of different folders are never judged as one: a rule of one folder would miss its own.
+apart = [f"area{n}/old.py" for n in range(1_201)]
+root, repo = fresh({"k.txt": "k\n", **{path: f"{path}\n" for path in apart}})
+for path in apart:
+    os.unlink(os.path.join(repo, path))
+code, out = prepare(repo, os.path.join(root, "data"))
+check("removed-folders-are-never-mixed", code == 1 and "1201 files to check" in out["error"], out)
+shutil.rmtree(root)
+
+# Long names fill the request to Ergana before the count does: their folders go together too.
+long = [f"{'d' * 90}{n % 30:02}/{'f' * 20}{n:04}.txt" for n in range(1_500)]
+root, repo = fresh({"k.txt": "k\n", **{path: f"{path}\n" for path in long}})
+for path in long:
+    os.unlink(os.path.join(repo, path))
+code, out = prepare(repo, os.path.join(root, "data"))
+check("long-names-leave-room-in-the-request", code == 0 and len(json.dumps(out["files"]).encode()) < 130_000
+      and len(out["files"]) > 30, out.get("error") or len(json.dumps(out["files"])))
+shutil.rmtree(root)
+
+# A folder whose names alone pass what one file may hold is handed in several, none left out.
+flat = [f"flat/{'n' * 190}{n:05}.txt" for n in range(2_400)]
+root, repo = fresh({"k.txt": "k\n", **{path: "" if n % 2 else f"{n}\n" for n, path in enumerate(flat)}})
+data = os.path.join(root, "data")
+shutil.rmtree(os.path.join(repo, "flat"))
+code, out = prepare(repo, data)
+text = ""
+for item in out.get("files", []):
+    with open(os.path.join(folder_of(data), item["sha256"] + ".diff"), encoding="utf-8") as handle:
+        text += handle.read()
+check("a-very-large-folder-is-shown-whole", code == 0 and out["left_out_count"] == 0 and len(out["files"]) > 1
+      and sorted(re.findall(r"^diff --git a/(\S+)", text, re.M)) == flat, out.get("error") or len(out["files"]))
+shutil.rmtree(root)
+
 root, repo = fresh({"k.txt": "k\n"})
 data = os.path.join(root, "data")
 put(repo, "bad\tname.txt", "x\n")
