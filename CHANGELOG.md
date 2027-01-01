@@ -2,10 +2,16 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
-## 0.57.2 (2026-12-31)
+## 0.57.3 (2027-01-01)
 
 - Ergana now sees a commit, a push or a pull request wherever it stands in a command: after a variable (`FOO=1 git push`), in a group, in an `if` or in `bash -c "..."`.
 - A pull request opened with a quoted branch name (`gh pr create --head 'fix/x'`) is counted on that branch.
+
+## 0.57.2 (2027-01-01)
+
+- When Ergana's Reviewer searches the code, it now also finds lines with accents in files that are not UTF-8.
+- It tells better which uncommitted files your session wrote: also names written with backslashes or a range (`shard_{1..3}.py`), no longer those a command only runs or reads.
+- A review no longer fails because the folder holds thousands of files git does not know.
 
 ## 0.57.1 (2026-12-31)
 

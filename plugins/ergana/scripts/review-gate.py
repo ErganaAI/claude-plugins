@@ -51,9 +51,25 @@ SEARCH_FLAG = re.compile(
 SEARCH_VALUE = re.compile(r"(-[EFGPWchilnoprvw]*)([ABCem])")
 EXCLUDED = re.compile(r":(?:[!^]|\(exclude\))")
 #: Claude Code keeps an output of more than 30,000 characters in a file that the Reviewer may not open.
-BOUNDED = " 2>&1 | LC_ALL=C tr '\\000' '\\n' | LC_ALL=C awk " + shlex.quote(
+LINES = " 2>&1 | LC_ALL=C tr '\\000' '\\n' | LC_ALL=C awk "
+BOUNDED = LINES + shlex.quote(
     'size > 20000 { cut = 1; exit } length($0) > 500 { $0 = substr($0, 1, 500) " [line cut]" } { size += length($0) + 1; print }'
     ' END { if (cut) print "[Cut here, there is more: name a folder or a longer pattern]"; else if (!NR) print "Nothing found." }')
+#: A search is run twice, each line marked with its run: letter by letter, then byte by byte, where a letter of another
+#: encoding, no letter for the first, still matches a dot. Of the second run, only what the first could miss is kept: a
+#: line that is not UTF-8, git's word on a file it takes for binary, and every line (`all`) where the match is not on it
+#: (-l, -c, the lines around it).
+TWICE = shlex.quote(r"""{ run = substr($0, 1, 1); $0 = substr($0, 2) }
+run == 1 { seen[$0]; print; next }
+$0 in seen { next }
+all || /^Binary file .* matches$/ { print; next }
+/[\200-\377]/ {
+  rest = $0
+  gsub(/[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, "", rest)
+  if (rest ~ /[\200-\377]/) print
+}""")
+ELSEWHERE = re.compile(r"-[A-Za-z]*[lcpABCW][A-Za-z]*\d*|-\d+|--count|--files-with-matches|--function-context|--show-function|"
+                       r"--(?:after-|before-)?context=\d+")
 PLAIN = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
 #: A quoted text, ended where the shell ends it: between double quotes, a backslash keeps the quote after it in the text.
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.S)
@@ -213,13 +229,21 @@ def git_read(command, top, cwd, own):
             if word.startswith("-") and not GIT_OPTION.fullmatch(word) and not (words[1] == "log" and PICKAXE.fullmatch(word)):
                 return None
     submodules = ["--ignore-submodules=dirty"] if words[1] in ("diff", "show", "log", "status") else []
+
+    def run(*reading):
+        return 'env -i PATH="$PATH" ' + shlex.join([
+            f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", *reading, "git", "--no-pager", "-C", top, f"--git-dir={own}",
+            f"--work-tree={top}", "-c", "core.quotePath=false", words[1], *submodules, *words[2:]])  # a submodule has a configuration of its own
+
+    if words[1] != "grep":
+        return run() + (BOUNDED if words[1] == "ls-files" else "")
     # Which files are text is read in the commit too: an attribute written since could hide one from a search. And a letter
     # with an accent is one letter, in both its cases.
-    reading = ["GIT_ATTR_SOURCE=HEAD", "LC_CTYPE=C.UTF-8"] if words[1] == "grep" else []
-    return 'env -i PATH="$PATH" ' + shlex.join([
-        f"HOME={own}", "GIT_CONFIG_NOSYSTEM=1", *reading, "git", "--no-pager", "-C", top, f"--git-dir={own}",
-        f"--work-tree={top}", "-c", "core.quotePath=false", words[1], *submodules, *words[2:]]) + (  # a submodule has a configuration of its own
-        BOUNDED if words[1] in ("grep", "ls-files") else "")
+    runs = [run("GIT_ATTR_SOURCE=HEAD", f"LC_CTYPE={letters}") + LINES + f"'{{ print {n} $0 }}'"
+            for n, letters in ((1, "C.UTF-8"), (2, "C"))]
+    options = words[2 : words.index("--")]
+    every = any(ELSEWHERE.fullmatch(word) for at, word in enumerate(options) if not at or not SEARCH_VALUE.fullmatch(options[at - 1]))
+    return f"{{ {runs[0]}; {runs[1]}; }} | LC_ALL=C awk -v all={int(every)} {TWICE}" + BOUNDED
 
 
 def reviewer(hook, tool, asked):
