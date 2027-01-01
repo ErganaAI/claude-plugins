@@ -843,7 +843,8 @@ for tool in ("Write", "Edit", "Read"):
 repo = repository(**{"app/old.py": "def gone():\n    return token\n"})
 os.remove(os.path.join(repo, "app/old.py"))
 commit(repo, **{"app/pay.py": "def pay():\n    return charge('/api/pay')  # $5!\n\n\ndef refund():\n    return 1\n",
-                "app/ui.js": "pay()\nsay(\"later\")\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"), "wide.txt": "wide " * 2_000 + "\n",
+                "app/ui.js": "pay()\nsay(\"later\")\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"),
+                "latin.dat": "caf\xe9 blob\n".encode("latin-1"), ".gitattributes": "*.dat -diff\n","wide.txt": "wide " * 2_000 + "\n",
                 "many.txt": "many lines of it\n" * 5_000, **{f"names/{n:04}-{'n' * 60}.txt": "" for n in range(600)}})
 os.symlink("app", os.path.join(repo, "inner"))
 os.symlink(home, os.path.join(repo, "outer"))
@@ -881,6 +882,15 @@ for command, want in (
     ("git grep -ni 'écrit'", "accent.txt:1:Écrit ici\n"),
     ("git grep -n '^.crit'", "accent.txt:1:Écrit ici\n"),
     ("git grep -n latin", "latin.txt:1:caf\ufffd latin\n"),
+    # An accented letter of another encoding matches a dot; what is found once is said once, and no letter counts for two.
+    ("git grep -n 'caf. latin'", "latin.txt:1:caf\ufffd latin\n"),
+    ("git grep -nE '^caf.( latin|e)$'", "latin.txt:1:caf\ufffd latin\n"),
+    ("git grep -n -e '^.crit' -e 'caf. latin'", "accent.txt:1:Écrit ici\nlatin.txt:1:caf\ufffd latin\n"),
+    ("git grep -n '^..crit'", "Nothing found.\n"),
+    ("git grep -n -e '^..crit' -e -l", "Nothing found.\n"),
+    ("git grep -l 'caf. latin'", "latin.txt\n"),
+    ("git grep -c 'caf. latin'", "latin.txt:1\n"),
+    ("git grep -n 'caf. blob'", "Binary file latin.dat matches\n"),
     ("git grep -n token main -- app", "main:app/old.py:2:    return token\n"),
     (f"git grep -n token {base}", f"{base}:app/old.py:2:    return token\n"),
     ("git grep -n token HEAD app", "Nothing found.\n"),
