@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.7 (2027-01-01)
+
+- On a busy computer, the demo video tool no longer gives up on a browser that refuses one picture: it asks again. When the browser still gives none, the message says so and no longer asks for a font.
+
 ## 0.57.6 (2027-01-01)
 
 - A review of a few changed lines in a very large file (translations, generated types) reads those lines and 10 around each, no longer the whole file.

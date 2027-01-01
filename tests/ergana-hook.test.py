@@ -36,8 +36,19 @@ def check(name, cond, detail=""):
         failed.append(name)
 
 
+#: The server's last call before the latest run(), and that run's process.
+ran = {"before": None, "process": None}
+
+
 def last(srv):
-    return srv.calls[-1] if srv.calls else {"body": {"params": {"arguments": {}}}, "headers": {}}
+    """The call the latest run() sent; a failed check, and an empty call, when none reached the server: never the call
+    of a run before it."""
+    call = srv.calls[-1] if srv.calls else None
+    if call is not None and call is not ran["before"]:
+        return call
+    p = ran["process"]
+    check("the run's call reached the server", False, p and (p.args[3:], p.returncode, p.stderr))
+    return {"body": {"params": {"arguments": {}}}, "headers": {}}
 
 
 class Fake:
@@ -114,16 +125,18 @@ def repo(workspace="acme"):
     return p
 
 
-def run(origin, cwd, args, lang="en", timeout=10, hook=None, extra_env=None, tool="before_edit"):
+def run(origin, cwd, args, lang="en", timeout=30, hook=None, extra_env=None, tool="before_edit"):
     env = {"PATH": os.environ["PATH"], "HOME": HOME, "ERGANA_AUTH_TEST": "1", "ERGANA_AUTH_KEYCHAIN": "0",
            "ERGANA_ORIGIN": origin, "LANG": lang, "GIT_CONFIG_GLOBAL": "/dev/null", "CLAUDE_PROJECT_DIR": cwd}
     env.update(extra_env or {})
     hook = {"session_id": "s1", "cwd": cwd, "tool_input": {"file_path": "/x/y.py"}, "agent_type": "main"} \
         if hook is None else hook
+    ran["before"] = srv.calls[-1] if srv.calls else None
     t0 = time.monotonic()
     p = subprocess.run([sys.executable, "-I", SCRIPT, tool, str(timeout)] + args,
                        input=json.dumps(hook), capture_output=True, text=True, env=env, cwd=cwd,
                        timeout=timeout + 10)
+    ran["process"] = p
     return p, time.monotonic() - t0
 
 
@@ -720,8 +733,12 @@ check("end-only-sessionend-empty", "empty" not in last(srv)["body"]["params"]["a
 with open(os.path.join(home, "notes.txt"), "w") as f:
     f.write("draft\n")
 check("end-untracked-not-empty", ended().get("empty") is False)
-os.remove(os.path.join(home, ".ergana"))
+os.remove(os.path.join(home, "notes.txt"))
+with open(os.path.join(home, ".ergana"), "a") as f:
+    f.write("\n")
 check("end-uncommitted-not-empty", ended().get("empty") is False)
+with open(os.path.join(home, "notes.txt"), "w") as f:
+    f.write("draft\n")
 for cmd in (["checkout", "-q", ".ergana"], ["checkout", "-q", "-b", "fix/x"], ["add", "notes.txt"],
             ["commit", "-q", "-m", "work"]):
     subprocess.run(["git", "-C", home] + cmd, check=True, env=git_env)
