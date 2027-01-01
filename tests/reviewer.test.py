@@ -899,6 +899,7 @@ repo = repository(**{"app/old.py": "def gone():\n    return token\n"})
 os.remove(os.path.join(repo, "app/old.py"))
 commit(repo, **{"app/pay.py": "def pay():\n    return charge('/api/pay')  # $5!\n\n\ndef refund():\n    return 1\n",
                 "app/ui.js": "pay()\nsay(\"later\")\n", "docs/a b.md": "Pay here\n", "accent.txt": "Écrit ici\n", "latin.txt": "caf\xe9 latin\n".encode("latin-1"),
+                "noir.txt": "caf\xe9 noir\nthen\nlast\n".encode("latin-1"), "odd.txt": b"ab\xed\xa0\x80cd odd\n",
                 "latin.dat": "caf\xe9 blob\n".encode("latin-1"), ".gitattributes": "*.dat -diff\n","wide.txt": "wide " * 2_000 + "\n",
                 "many.txt": "many lines of it\n" * 5_000, **{f"names/{n:04}-{'n' * 60}.txt": "" for n in range(600)}})
 os.symlink("app", os.path.join(repo, "inner"))
@@ -945,6 +946,12 @@ for command, want in (
     ("git grep -n -e '^..crit' -e -l", "Nothing found.\n"),
     ("git grep -l 'caf. latin'", "latin.txt\n"),
     ("git grep -c 'caf. latin'", "latin.txt:1\n"),
+    # Bytes that only look like a letter are none; the lines asked for around a line come with it.
+    ("git grep -n 'ab.*cd'", "odd.txt:1:ab\ufffd\ufffd\ufffdcd odd\n"),
+    ("git grep -n -A 1 'caf. noir'", "noir.txt:1:caf\ufffd noir\nnoir.txt-2-then\n"),
+    ("git grep -nC1 'caf. noir'", "noir.txt:1:caf\ufffd noir\nnoir.txt-2-then\n"),
+    ("git grep -n -2 'caf. noir'", "noir.txt:1:caf\ufffd noir\nnoir.txt-2-then\nnoir.txt-3-last\n"),
+    ("git grep -n --after-context=1 'caf. noir'", "noir.txt:1:caf\ufffd noir\nnoir.txt-2-then\n"),
     ("git grep -n 'caf. blob'", "Binary file latin.dat matches\n"),
     ("git grep -n token main -- app", "main:app/old.py:2:    return token\n"),
     (f"git grep -n token {base}", f"{base}:app/old.py:2:    return token\n"),

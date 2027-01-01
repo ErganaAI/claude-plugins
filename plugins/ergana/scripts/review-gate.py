@@ -57,17 +57,19 @@ BOUNDED = LINES + shlex.quote(
     ' END { if (cut) print "[Cut here, there is more: name a folder or a longer pattern]"; else if (!NR) print "Nothing found." }')
 #: A search is run twice, each line marked with its run: letter by letter, then byte by byte, where a letter of another
 #: encoding, no letter for the first, still matches a dot. Of the second run, only what the first could miss is kept: a
-#: line that is not UTF-8, git's word on a file it takes for binary, and every line (`all`) where none is code (-l, -c).
+#: line that is not UTF-8, git's word on a file it takes for binary, and every line (`all`) where the match is not on it
+#: (-l, -c, the lines around it).
 TWICE = shlex.quote(r"""{ run = substr($0, 1, 1); $0 = substr($0, 2) }
 run == 1 { seen[$0]; print; next }
 $0 in seen { next }
 all || /^Binary file .* matches$/ { print; next }
 /[\200-\377]/ {
   rest = $0
-  gsub(/[\302-\337][\200-\277]|[\340-\357][\200-\277][\200-\277]|[\360-\364][\200-\277][\200-\277][\200-\277]/, "", rest)
+  gsub(/[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, "", rest)
   if (rest ~ /[\200-\377]/) print
 }""")
-NO_CODE = re.compile(r"-[A-Za-z]*[lc][A-Za-z]*\d*|--count|--files-with-matches")
+ELSEWHERE = re.compile(r"-[A-Za-z]*[lcpABCW][A-Za-z]*\d*|-\d+|--count|--files-with-matches|--function-context|--show-function|"
+                       r"--(?:after-|before-)?context=\d+")
 PLAIN = re.compile(r"[A-Za-z0-9\x80-\U0010ffff _./:@=,+%^~{}*?|()<>#;&'\"\[\]-]+")
 #: A quoted text, ended where the shell ends it: between double quotes, a backslash keeps the quote after it in the text.
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.S)
@@ -240,7 +242,7 @@ def git_read(command, top, cwd, own):
     runs = [run("GIT_ATTR_SOURCE=HEAD", f"LC_CTYPE={letters}") + LINES + f"'{{ print {n} $0 }}'"
             for n, letters in ((1, "C.UTF-8"), (2, "C"))]
     options = words[2 : words.index("--")]
-    every = any(NO_CODE.fullmatch(word) for at, word in enumerate(options) if not at or not SEARCH_VALUE.fullmatch(options[at - 1]))
+    every = any(ELSEWHERE.fullmatch(word) for at, word in enumerate(options) if not at or not SEARCH_VALUE.fullmatch(options[at - 1]))
     return f"{{ {runs[0]}; {runs[1]}; }} | LC_ALL=C awk -v all={int(every)} {TWICE}" + BOUNDED
 
 
