@@ -47,6 +47,9 @@ SHOWN = 30
 WROTE_SECONDS = 20  # of the 60 a call has: a transcript may be a gigabyte
 #: Where a command sends its output, for one too long or too hidden to be read whole (own-work.py, `written`).
 REDIRECTED = re.compile(r"""(?:>[>|]?|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'$`;|&<>()]+)\1""")
+#: What a name is looked up by, and a brace that may make one.
+RUN = re.compile(r"[A-Za-z0-9_.\-\x80-\U0010ffff]+")
+BRACE = re.compile(r"\{[^{}\s\"]*(?:,|\w\.\.-?\w)[^{}\s\"]*\}")
 
 # The files each Reviewer is due for, exactly as Ergana counts them (its app/work/review_state.py, `file_entry`): a
 # file handed over beside them costs its reading, and one missing leaves the change unproven. A Reviewer that reads
@@ -186,24 +189,42 @@ def wrote(names, top, hook):
     if not left or not placed:
         return found
     until = time.monotonic() + WROTE_SECONDS
-    bases = {os.path.basename(name) for name in left}
     own["load"] = functools.lru_cache(maxsize=None)(own["load"])  # one reading of the shell's grammar, not one a command
-    # A command names a file whole, or through a brace; its line is searched first, as the transcript writes it.
-    names = [re.escape(base) for base in {os.path.basename(name) for name in left}]
-    brace = r"\{[^{}\s\"]*,[^{}\s\"]*\}"
-    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(names)})(?![\w-])|{brace}")
-    raw = [re.escape(json.dumps(os.path.basename(name), ensure_ascii=False)[1:-1]) for name in left]
-    in_line = re.compile("|".join([*raw, brace]).encode("utf-8", "surrogateescape"))
+    # Each file is looked up by the longest run of plain characters of its name: thousands of files cost no more than one.
+    places = {}
+    for name in left:
+        folder, base = os.path.split(name)
+        plain = base.replace("\\", "")
+        places.setdefault((folder, max(RUN.findall(plain), key=len, default="")), []).append((name, plain))
+    known = {key for _, key in places}
+    real, is_folder = functools.lru_cache(maxsize=None)(os.path.realpath), functools.lru_cache(maxsize=None)(os.path.isdir)
 
-    def tell(folder, path, command=None):
+    def in_time():
+        if time.monotonic() > until:
+            raise Refused(f"{len(left):,} files git does not know lie here, and telling which ones this session"
+                          " wrote took too long: commit those of the change, and remove or ignore the others")
+
+    def names_one(text):
+        """Whether the text may name one of the files: whole, through a brace, or one whose name has no plain character."""
+        return "" in known or not known.isdisjoint(RUN.findall(text)) or BRACE.search(text)
+
+    def tell(folder, path, names=None, command=None):
+        in_time()
         full = os.path.normpath(os.path.join(folder, path))
-        full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-        if command and os.path.isdir(full):  # `cp x.py folder/`
-            below = os.path.relpath(full, top)
-            found.update(name for name in left if os.path.dirname(name) == ("" if below == "." else below)
-                         and re.search(rf"(?<![\w.-]){re.escape(os.path.basename(name))}(?![\w-])", command))
-        elif full.startswith(top + "/") and full[len(top) + 1 :] in left:
+        full = os.path.join(real(os.path.dirname(full)), os.path.basename(full))
+        if full.startswith(top + "/") and full[len(top) + 1 :] in left:
             found.add(full[len(top) + 1 :])
+        elif command and (full + "/").startswith(top + "/") and is_folder(full):  # `cp x.py folder/`
+            below = full[len(top) + 1 :]
+            inside = [os.path.join(full, name) for name in names or ()]
+            if inside and all(os.path.lexists(each) and not os.path.isdir(each) for each in inside):
+                found.update(left.intersection(each[len(top) + 1 :] for each in inside))
+                return
+            # What it put there is not plainly told: any file there whose name the command says.
+            said = set(RUN.findall(command))
+            for key in {*said, ""}:
+                found.update(name for name, plain in places.get((below, key), ())
+                             if (said.issuperset(RUN.findall(plain)) if key else plain in command))
 
     for name in [placed[1], *transcripts["agents_of"](*placed)[0]]:
         handle, _ = transcripts["open_transcript"](placed[0], name)
@@ -213,10 +234,10 @@ def wrote(names, top, hook):
             for line in lines:
                 if found == left:
                     return found
-                if time.monotonic() > until:
-                    raise Refused(f"{len(left):,} files git does not know lie here, and telling which ones this session"
-                                  " wrote took too long: commit those of the change, and remove or ignore the others")
-                if b'"tool_use"' not in line or not in_line.search(line):
+                in_time()
+                # As the transcript writes it: a backslash of the command is two, and another sign's is none of it.
+                if b'"tool_use"' not in line or not names_one(
+                        re.sub(r"\\.", " ", line.decode("utf-8", "surrogateescape").replace("\\\\", ""))):
                     continue
                 try:
                     row = json.loads(line)
@@ -227,14 +248,15 @@ def wrote(names, top, hook):
                             tell(cwd, typed.get("file_path") or typed["notebook_path"])
                         elif used["name"] in ("Bash", "Monitor"):
                             command = typed["command"]
-                            if not named.search(command):
+                            plain = command.replace("\\", "")
+                            if not names_one(plain):
                                 continue
                             paths = own["written_plainly"](command)
                             if paths is None:
-                                paths = [each[1] for each in REDIRECTED.findall(command)]
+                                paths = [(each[1], None) for each in REDIRECTED.findall(command)]
                             for folder in own["paths_named"](cwd, command) if paths else ():
-                                for path in paths:
-                                    tell(folder, path, command)
+                                for path, names in paths:
+                                    tell(folder, path, names, plain)
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue  # no call this reading knows
     return found
