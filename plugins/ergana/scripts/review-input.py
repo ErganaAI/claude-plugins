@@ -386,6 +386,10 @@ def diffs_of(files, store):
         text = text or diff("--no-renames", f":(top,literal){path}")
         if not text.strip():
             raise Refused(f"git shows nothing of {visible(path)}")
+        if after == ABSENT and len(text) > check["MAX_FILE_CHARS"]:  # its name is what there is to judge
+            head, _, body = text.partition("\n@@")
+            lines = body.count("\n-")
+            text = f"{head}\nDeleted whole, {lines:,} lines: too long to show. Say what may still need it.\n"
         shown[path] = text.translate(CONTROLS)
     return shown
 
