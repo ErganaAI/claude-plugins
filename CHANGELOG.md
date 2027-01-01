@@ -5,8 +5,7 @@ What changed in Ergana's Claude Code plugin, for the people who use it. The plug
 ## 0.57.2 (2027-01-01)
 
 - When Ergana's Reviewer searches the code, it now also finds lines with accents in files that are not UTF-8.
-- A new file your session wrote but did not commit is now recognised even when its command writes the name with backslashes or a range (`shard_{1..3}.py`).
-- A file that the same command only runs or reads is no longer counted as written by your session, as `app/a.py` in `cp b.py app/ && python app/a.py`.
+- It tells better which new, uncommitted files your session wrote: also when a command writes the name with backslashes or a range (`shard_{1..3}.py`), and no longer those that the command only runs or reads.
 - A review no longer fails because the folder holds thousands of files git does not know.
 
 ## 0.57.1 (2026-12-31)
