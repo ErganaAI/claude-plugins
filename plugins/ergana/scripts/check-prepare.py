@@ -25,7 +25,7 @@ What is prepared (DR-0208.D1, DR-0211.D1, DR-0212.D1, DR-0213.D1, DR-0214.D1):
   source code one (an extensionless file is judged as text) is shown by its header only, as git prints a binary file; any other file is
   judged as text, whatever bytes it holds (`--text`);
 - a deleted file is its header alone. Past 1,200 files to check, the deleted ones of one folder and extension go
-  together under the first one's path, then those of its parent folder, until the change fits: every name stays shown;
+  together under the first one's path, the largest folders first, until the change fits: every name stays shown;
 - each file's part of `git diff --function-context`, the changed functions whole; a file whose part
   passes 1,000,000 characters is left out (`why` "oversized", with its `chars`), never refusing the check;
 - `diff` (read by Ergana's linter detection, never other code): each judged file's `+++ b/` line, the
@@ -422,15 +422,26 @@ def suppression_diff(judged):
 
 
 def together(deleted, room):
-    """The deleted files in at most ``room`` groups: [[path, ...]], one a file when they fit, else one for each folder and
-    extension, the folders cut one level higher until they do, never above the repository's top folders."""
-    groups = [[path] for path in deleted]
-    depth = max((path.count("/") for path in deleted), default=0)
-    while len(groups) > room and depth > 0:
-        found = {}
-        for path in deleted:
-            found.setdefault(("/".join(path.split("/")[:-1][:depth]), extension(path)), []).append(path)
-        groups, depth = list(found.values()), depth - 1
+    """The deleted files ({path: its part}) in at most ``room`` groups when they can: [[path, ...]]. One a file, then the
+    files of one folder and extension go together, the largest folders first, until they fit. Never across folders: a
+    rule is picked by the path of a group's first file, and an area's rule must not miss a file of its own."""
+    alike = {}
+    for path in deleted:
+        alike.setdefault((os.path.dirname(path), extension(path)), []).append(path)
+    groups, count = [], len(deleted)
+    for paths in sorted(alike.values(), key=len, reverse=True):
+        if count <= room:
+            groups += [[path] for path in paths]
+            continue
+        held, chars = [], MAX_FILE_CHARS
+        for path in paths:  # a group stays short enough to be shown, its first line included
+            if chars + len(deleted[path]) > MAX_FILE_CHARS - 2 * MAX_PATH_CHARS:
+                held.append([])
+                chars = 0
+            held[-1].append(path)
+            chars += len(deleted[path])
+        groups += held
+        count -= len(paths) - len(held)
     return groups
 
 
@@ -488,14 +499,6 @@ def prepare(top, base):
         elif b"\0" in head:
             why[path] = "binary"
     judged = [p for p in paths if p not in why]
-    deleted = [p for p in judged if files[p]["status"] == "D"]
-    kept = len(judged) - len(deleted)
-    groups = {group[0]: group for group in together(deleted, MAX_FILES - kept)}
-    if kept + len(groups) > MAX_FILES:
-        raise Refused(
-            f"the change holds {kept + len(groups)} files to check, more than the {MAX_FILES} a check"
-            " takes; commit or remove the files that are not part of it"
-        )
     locks = [f":(exclude,glob)**/{name}" for name in LOCK_FILES]
     diff = text_of(
         git(
@@ -511,11 +514,19 @@ def prepare(top, base):
         )
     )
     parts = split_parts(diff)
+    deleted = {p: parts.get(p) or f"diff --git a/{p} b/{p}\n" for p in judged if files[p]["status"] == "D"}
+    kept = len(judged) - len(deleted)
+    groups = {group[0]: group for group in together(deleted, MAX_FILES - kept)}
+    if kept + len(groups) > MAX_FILES:
+        raise Refused(
+            f"the change holds {kept + len(groups)} files to check, more than the {MAX_FILES} a check"
+            " takes; commit or remove the files that are not part of it"
+        )
     prepared = []
     oversized = []
     for path in judged:
         entry = files[path]
-        if entry["status"] == "D" and path not in groups:
+        if path in deleted and path not in groups:
             continue  # shown with the first of its group
         new_file = entry["status"] in ("A", "?")
         head = read_head(path) if new_file else b""
@@ -524,9 +535,11 @@ def prepare(top, base):
             part = binary_header(path, entry["mode"] if entry["status"] == "A" else None)
         elif entry["status"] == "?":
             part = untracked_part(path)
+        elif path not in deleted:
+            part = parts.get(path) or f"diff --git a/{path} b/{path}\n"
         else:
-            group = groups.get(path, [path])
-            part = "".join(parts.get(p) or f"diff --git a/{p} b/{p}\n" for p in group)
+            group = groups[path]
+            part = "".join(deleted[p] for p in group)
             if len(group) > 1:
                 part = f"{len(group)} deleted files, judged together: a verdict on any of them names {path}.\n{part}"
         if len(part) > MAX_FILE_CHARS:
