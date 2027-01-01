@@ -5,14 +5,17 @@ ergana-tools.sh as Claude Code calls it, and what review-gate.sh lets it, and th
     python3 tests/reviewer.test.py
 """
 import hashlib
+import itertools
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import zlib
 
 sys.dont_write_bytecode = True
@@ -362,6 +365,48 @@ began = time.time()
 sent = begin(repo)[0]
 check("a-stray-short-name-costs-nothing", isinstance(sent, dict) and len(sent["unread"]) == 2 and time.time() - began < 15, sent)
 os.unlink(os.path.join(repo, "out"))
+# A copy into a folder is known by what it copies: the rest of the line only reads, and a longer name is another file.
+did(repo)
+base = len(begin(repo)[0]["unread"])  # the subagent's own file, still in its transcript
+outside = os.path.join(home, "made")
+os.makedirs(os.path.join(outside, "gen"), exist_ok=True)
+for name in ("one/a.py", "one/b.py", "one/a.py.bak", "one/gen/g.py"):
+    write(repo, name, "x = 1\n")
+for command, more in (
+    ("cp /x/b.py one/ && python one/a.py", 1),
+    ("cp /x/a.py.bak one/", 1),
+    ("mv /x/b.py /x/a.py.bak one && cat one/a.py", 2),
+    ("cp /x/{a,b}.py one/", 2),
+    ("cp /x/b.py one/; cp $X one/; python one/a.py", 2),
+    # What the line does not plainly tell counts as before: the words of the whole command.
+    (f"cp {outside}/*.py one/ && python one/a.py", 1),
+    (f"rsync -a {outside}/ one/ && python one/a.py", 1),
+    (f"cp -R {outside}/. one/ && python one/a.py", 1),
+    ("mv /x/gen one && ruff check one/a.py", 1),
+    ("tar cf - b.py | tar xf - -C one", 1),
+    ("find /x -name b.py -exec cp {} one/ \\;", 1),
+    ('for f in b.py; do cp "$f" one/; done', 1),
+    ("cp /x/gone.py one/ && python one/a.py", 1),
+):
+    did(repo, ("Bash", {"command": command}))
+    check(f"a-copy-counts-what-it-copies: {command.replace(outside, '/made')}", len(begin(repo)[0]["unread"]) == base + more, begin(repo)[0]["unread"])
+shutil.rmtree(os.path.join(repo, "one"))
+# A name the shell's own signs hide: a backslash, a range.
+for name, command in (("app/[id].tsx", "echo x > app/\\[id\\].tsx"), ("two words.py", "touch two\\ words.py"), ("it's.py", "touch 'it'\\''s.py'"),
+                      ("shard_2.py", "touch shard_{1..3}.py"), ("one/two words.py", "cp /x/two\\ words.py one/")):
+    write(repo, name, "x = 1\n")
+    did(repo, ("Bash", {"command": command}))
+    check(f"a-name-the-shell-hides-is-found: {command}", len(begin(repo)[0]["unread"]) == base + 1)
+    os.unlink(os.path.join(repo, name))
+# Thousands of files git does not know cost no more than one.
+for n in range(20_000):
+    write(repo, f"data/{n % 50}/row-{n}.json", "")
+did(repo, *[("Bash", {"command": f"cp /x/{n}.txt $OUT/{n}.txt && cat <<'E' > /tmp/{n}\n{'x y ' * 200}\nE"}) for n in range(8_000)],
+    ("Write", {"file_path": os.path.join(repo, "typed.py")}))
+began = time.time()
+sent = begin(repo)[0]
+check("many-unknown-files-cost-nothing", isinstance(sent, dict) and len(sent["unread"]) == base + 1 and time.time() - began < 15, (time.time() - began, str(sent)[:300]))
+shutil.rmtree(os.path.join(repo, "data"))
 # A long session: its last write is found behind thousands of commands that name none of these files.
 did(repo, *[("Bash", {"command": f"cp /x/{n}.txt $OUT/{n}.txt && cat <<'E' > /tmp/{n}\n{'x' * 900}\nE"}) for n in range(8_000)],
     ("Write", {"file_path": os.path.join(repo, "typed.py")}))
@@ -385,6 +430,16 @@ try:
 except script["Refused"] as error:
     told = str(error)
 check("a-reading-cut-short-is-said", isinstance(told, str) and "2 files" in told, told)
+# One command alone may name thousands of folders and files: the limit holds inside it too.
+did(repo, ("Bash", {"command": " && ".join([f"cd {n}/a" for n in range(300)] + [f"touch {n}/scratch.py" for n in range(300)])}))
+script["WROTE_SECONDS"], clock, ticks = 20, script["time"], itertools.count(0, 0.05)
+script["time"] = types.SimpleNamespace(monotonic=lambda: next(ticks))
+try:
+    told = script["wrote"](["typed.py", "scratch.py"], repo, hook_)
+except script["Refused"] as error:
+    told = str(error)
+script["time"] = clock
+check("one-long-command-is-cut-short-too", isinstance(told, str) and "2 files" in told, told)
 script["wrote"] = lambda *_: {"gone-since.py"}
 here_ = os.getcwd()
 os.chdir(repo)
