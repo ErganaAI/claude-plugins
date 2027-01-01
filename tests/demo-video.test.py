@@ -124,6 +124,9 @@ class Page:
         if flags.get("font_crash") and "Ergana" in html:
             raise Exception("Page.set_content: Target page, context or browser has been closed\nCall log:\n  - setting")
     def screenshot(self):
+        call("screenshot")
+        if flags.get("no_picture", 0) >= sum('"screenshot"' in line for line in open(W + "/calls")):
+            raise Exception("Page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot\nCall log:")
         return b"blank" if flags.get("no_font") or "Ergana" not in self.text else b"text"
 
 class Browser:
@@ -391,6 +394,21 @@ def test_5_starts():
     r = w.run("check")
     check("5 one that dies drawing text: a font is asked for",
           r.returncode == 5 and re.search(r"browser: missing.*cannot draw.*font", r.stdout), r.all)
+
+    w = World()
+    w.run("install", "--yes")
+    w.forget()
+    w.flags(browsers={"chrome": "ok"}, no_picture=2)
+    r = w.run("check")
+    check("5 a picture a busy machine refuses twice: asked again, the same browser",
+          r.returncode == 0 and len(w.calls("launch")) == 1 and len(w.calls("screenshot")) == 4, (r.all, w.calls("screenshot")))
+    w.forget()
+    w.flags(browsers={"chrome": "ok"}, no_picture=1000)
+    shutil.rmtree(w.env + "/browsers", ignore_errors=True)
+    r = w.run("check")
+    check("5 one that never gives a picture: said so, no font asked for",
+          r.returncode == 5 and re.search(r"browser: missing.*gives no picture.*Unable to capture", r.stdout)
+          and "font" not in r.stdout, r.all)
 
     w = World(browsers={"chrome": "closes"})
     w.run("install", "--yes")

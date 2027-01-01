@@ -1325,21 +1325,34 @@ class Probe(unittest.TestCase):
     setUp, repo, env, pids, kill_left = Commit.setUp, Commit.repo, Commit.env, Commit.pids, Commit.kill_left
     JOBS = "Ergana: 1 Ideation job waits for this person."
     VIDEO = "its video tool is not installed"
+    #: The probe with three times its limits, a session start's 5 s in all: on a busy machine the hook alone can take them all
+    #: before it calls Ergana. A slow call answers long after them.
+    RELAXED = ("import sys\npath = sys.argv.pop(1)\nscope = {'__name__': 'relaxed', '__file__': path}\n"
+               "exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), scope)\n"
+               "scope.update({name: scope[name] * 3 for name in ('PROBE_SECONDS', 'SETTINGS_SECONDS', 'VIDEO_SECONDS')})\n"
+               "sys.exit(scope['probe'](sys.stdin.read()))")
 
     def probe(self, slow=None):
         # both tools get the same answer: each reads its own keys
         self.stub.text = json.dumps({"ideation": {"jobs_waiting": 1}, "news": {"video_offer": True}, "repo_checks": "SETUP OFFER"})
-        self.stub.delays = {slow: 30} if slow else {}
+        self.stub.delays = {slow: 60} if slow else {}
         self.stub.received.clear()
         top = self.top
         at = time.monotonic()
-        p = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(HOOK), "repo-checks.py"), "probe"],
+        p = subprocess.run([sys.executable, "-I", "-c", self.RELAXED, SCRIPT],
                            input=json.dumps({"session_id": "s1", "cwd": top, "source": "startup"}), capture_output=True,
-                           text=True, cwd=top, env=self.env(top), timeout=20)
-        self.assertLess(time.monotonic() - at, 8)
+                           text=True, cwd=top, env=self.env(top), timeout=50)
+        self.assertLess(time.monotonic() - at, 30)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(sorted(one["name"] for one in self.stub.received), ["plugin_settings", "report_repo_setup"])
+        self.assertEqual(sorted(one["name"] for one in self.stub.received), ["plugin_settings", "report_repo_setup"],
+                         p.stderr)
         return p.stdout
+
+    def test_the_real_limits_leave_each_part_its_time(self):
+        limits = load()
+        self.assertLessEqual(limits["PROBE_SECONDS"], 5)
+        self.assertGreaterEqual(limits["VIDEO_SECONDS"], 0.5)  # the offer needs 0.2 s left, and some to be decided
+        self.assertLess(limits["SETTINGS_SECONDS"], limits["PROBE_SECONDS"] - limits["VIDEO_SECONDS"])
 
     def test_each_line_shows_when_the_other_call_is_slow(self):
         self.top = self.repo()

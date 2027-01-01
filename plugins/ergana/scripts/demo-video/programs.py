@@ -55,10 +55,20 @@ NO_LIBRARY = re.compile(r"missing dependencies to run browsers|error while loadi
 LIBRARY = re.compile(r"\blib[A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*?\.so(?:\.\d+)*")
 
 #: Run by the environment's python: launch.py's path, kind ("path", "channel" or "own"), its value, "1" for the sandbox. A browser
-#: passes when a line of text changes what it draws: a machine without any font draws nothing.
+#: passes when a line of text changes what it draws: a machine without any font draws nothing. On a busy machine Chromium
+#: can refuse a picture it gives a moment later: it is asked three times.
 PROBE = r"""
-import json, shutil, sys
+import json, shutil, sys, time
+REFUSED = "Unable to capture screenshot"
 started, folder = False, None
+def picture(page):
+    for left in (2, 1, 0):
+        try:
+            return page.screenshot()
+        except Exception as e:
+            if not left or REFUSED not in str(e):
+                raise
+            time.sleep(1)
 try:
     from playwright.sync_api import sync_playwright
     path, kind, value, sandbox = sys.argv[1:5]
@@ -71,15 +81,16 @@ try:
         started = True
         page = browser.new_page(viewport={"width": 200, "height": 60})
         page.set_content("<body></body>")
-        blank = page.screenshot()
+        blank = picture(page)
         page.set_content("<body style='font-size:32px'>Ergana</body>")
-        drawn = page.screenshot()
+        drawn = picture(page)
         browser.close()
     error = "" if blank != drawn else "it draws no text: this system has no font, install one"
 except Exception as e:
     error = str(e) or type(e).__name__
     if started:
-        error = "it starts but cannot draw a line of text (is a font installed?): " + error.splitlines()[0]
+        what = "gives no picture: " if REFUSED in error else "cannot draw a line of text (is a font installed?): "
+        error = "it starts but " + what + error.splitlines()[0]
 if folder:
     shutil.rmtree(folder, ignore_errors=True)
 print(json.dumps({"error": error}))
