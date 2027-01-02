@@ -23,7 +23,8 @@ relay_key "$id"
 
 # impeccable, when the company turns it on (impeccable.py): its installer's path for the agent's shell (the review's
 # design pass runs `sh "$ERGANA_IMPECCABLE" install <version>`), then the company's setting read and applied in the
-# background, detached, so the session never waits on it. Then the plugin's own update (self-update.py), after it:
+# background, detached (3>&-: this script's own output is kept on 3, and whoever reads it waits for the last one who
+# holds it), so the session never waits on it. Then the plugin's own update (self-update.py), after it:
 # both write Claude Code's list of installed plugins.
 installer="$(cd "$(dirname "$0")" && pwd)/impeccable.sh"
 case "$installer" in
@@ -31,7 +32,7 @@ case "$installer" in
   *) [ -n "${CLAUDE_ENV_FILE:-}" ] && printf "export ERGANA_IMPECCABLE='%s'\n" "$installer" >>"$CLAUDE_ENV_FILE" ;;
 esac
 (nohup sh -c 'printf "%s" "$1" | python3 -I "$2/impeccable.py" refresh
-printf "%s" "$1" | python3 -I "$2/self-update.py"' sh "$input" "${installer%/*}" >/dev/null 2>&1 &) >/dev/null 2>&1
+printf "%s" "$1" | python3 -I "$2/self-update.py"' sh "$input" "${installer%/*}" >/dev/null 2>&1 3>&- &) >/dev/null 2>&1
 
 cwd=$(printf '%s' "$input" | sed -n 's/.*[{,]"cwd":"\([^"\\]*\)".*/\1/p')
 here=$(cd "$(dirname "$0")" && pwd)
@@ -100,7 +101,7 @@ gh_state() {
   out=$(mktemp) || { echo unknown; return; }
   gh auth status --active --json hosts >"$out" 2>/dev/null &
   pid=$!
-  (sleep 2 && kill "$pid") >/dev/null 2>&1 &
+  (sleep 2 && kill "$pid") >/dev/null 2>&1 3>&- & # its sleep outlives it: see 3>&- above
   watch=$!
   wait "$pid"
   code=$?

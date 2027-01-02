@@ -2,6 +2,10 @@
 
 What changed in Ergana's Claude Code plugin, for the people who use it. The plugin updates itself from 0.32.0.
 
+## 0.57.8 (2027-01-01)
+
+- A session starts up to 2 seconds sooner: its start no longer waits for the work Ergana does in the background, such as reading the company's settings or updating the plugin.
+
 ## 0.57.7 (2027-01-01)
 
 - When the demo video tool checks the browser, it asks again for a picture a busy computer refused. When the browser still gives none, the message says so and no longer asks for a font.
