@@ -272,16 +272,63 @@ p = quiet.run("refresh", stdin=hook)
 check("no-origin-nothing", p.returncode == 0 and open(quiet.log).read() == ""
       and not os.path.exists(os.path.join(quiet.data, "impeccable", "setting.json")), open(quiet.log).read())
 
-# 8 session start: the installer's path for the agent's shell, and the refresh started without waiting on it
+# 8 session start: the installer's path for the agent's shell, and nothing it leaves running holds the session back.
+# The refresh and the sleep of gh's 2 s guard are held until the test lets them go (or for 20 s, when the session waits
+# on them): no clock is read, since the session's own questions to gh and Ergana may take seconds on a slow machine.
+HOLD = '''hold() {
+  : >"$HELD/$1-started"
+  n=0
+  while [ ! -e "$HELD/go" ] && [ "$n" -lt 200 ]; do /bin/sleep 0.1; n=$((n + 1)); done
+  : >"$HELD/$1-ended"
+  exit 0
+}
+'''
+COMMANDS = {
+    "python3": HOLD + '''case "$*" in
+*/self-update.py*) exit 0 ;;
+*"/impeccable.py refresh"*) hold refresh ;;
+esac
+exec "$REAL_PYTHON" "$@"
+''',
+    "sleep": HOLD + '''[ "$1" = 2 ] && hold guard
+exec /bin/sleep "$@"
+''',
+    # long enough for the guard to start its sleep
+    "gh": '''n=0
+while [ ! -e "$HELD/guard-started" ] && [ "$n" -lt 100 ]; do /bin/sleep 0.1; n=$((n + 1)); done
+''',
+}
+
+
+def appears(path):
+    for _ in range(300):
+        if os.path.exists(path):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 w = World("session")
 envfile = os.path.join(w.dir, "env")
-started = time.monotonic()
+held = os.path.join(w.dir, "held")
+os.makedirs(held)
+for name, body in COMMANDS.items():
+    with open(os.path.join(held, name), "w") as f:
+        f.write("#!/bin/sh\n" + body)
+    os.chmod(os.path.join(held, name), 0o755)
 p = subprocess.run(["/bin/sh", os.path.join(SCRIPTS, "session-context.sh")], input='{"session_id":"abc-1"}',
-                   capture_output=True, text=True, timeout=30,
-                   env=w.env(CLAUDE_ENV_FILE=envfile, PATH="/usr/bin:/bin:" + os.environ["PATH"]))
+                   capture_output=True, text=True, timeout=60,
+                   env=w.env(CLAUDE_ENV_FILE=envfile, HELD=held, REAL_PYTHON=sys.executable,
+                             PATH=held + ":/usr/bin:/bin:" + os.environ["PATH"]))
+waited = [f for f in sorted(os.listdir(held)) if f.endswith("-ended")]
 check("env-file", open(envfile).read().split("\n")[0] == "export ERGANA_IMPECCABLE='%s'" % os.path.join(SCRIPTS, "impeccable.sh"),
       open(envfile).read() if os.path.exists(envfile) else None)
-check("session-start-fast", p.returncode == 0 and time.monotonic() - started < 8, time.monotonic() - started)
+check("session-start-does-not-wait", p.returncode == 0 and not waited, (p.returncode, waited))
+check("session-start-starts-the-refresh", appears(os.path.join(held, "refresh-started")), os.listdir(held))
+check("session-start-guards-gh", appears(os.path.join(held, "guard-started")), os.listdir(held))
+open(os.path.join(held, "go"), "w").close()
+for name in ("refresh", "guard"):  # nothing of the test is left running
+    appears(os.path.join(held, name + "-ended"))
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failed:
